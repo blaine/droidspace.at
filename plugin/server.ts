@@ -1,0 +1,1172 @@
+import {
+  timelinePairs,
+  identity,
+  addMirror,
+  mirrorIndex,
+  registerMirror,
+  mirrorWatches,
+  watchUpdates,
+  resolveMirrors,
+} from './mirrors.ts'
+import { collectionsFor } from '../src/namespace.mjs'
+import { conversationActions, request } from './actions.ts'
+import { createHash, randomUUID } from 'node:crypto'
+import { createSafeFetch } from '@atproto-labs/fetch-node'
+import { createIdentityResolver } from '@atproto-labs/identity-resolver'
+import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
+import { pairing, pairContract } from './pair.ts'
+import { loginTarget } from '../src/profile.mjs'
+import { invitations, invitation, result as invitationResult } from './invite.ts'
+import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk'
+import { z } from 'zod'
+import { beginRepair } from '../src/repair.mjs'
+import { bounded } from '../src/bounded.mjs'
+import { build } from '../src/build.mjs'
+import { openProject } from '../src/client.mjs'
+import { cacheKey, snapshotCache } from '../src/cache.mjs'
+import { historyVault } from '../src/vault.mjs'
+import {
+  groups,
+  sharedKey,
+  destination as scope,
+  type Client,
+  type Member,
+} from './group.ts'
+const str = z.string().min(1)
+const local = { projectId: str, id: str }
+const destination = {
+  connectionId: str.optional(),
+  space: str,
+  did: str,
+  readers: z.array(str),
+  writer: z.boolean(),
+}
+const policy = z.strictObject({
+  secret: z.enum(['redact', 'skip']),
+  'private-address': z.enum(['share', 'redact', 'skip']),
+  'local-path': z.enum(['share', 'redact', 'skip']),
+})
+const target = z.object({ connectionId: str, space: str, did: str })
+const shortcut = z.object({ id: str, space: str, identifier: str })
+const review = z.object({
+  manage: z.boolean().optional(),
+  token: str,
+  readers: z.array(str),
+  writer: z.boolean(),
+  handles: z.record(str, str),
+})
+const view = z.object({
+  canManage: z.boolean().optional(),
+  saved: z.array(shortcut).optional(),
+  target: target.optional(),
+  handles: z.record(str, str).optional(),
+  status: z.enum(['connected', 'setup', 'unavailable']),
+  groups: z.array(
+    z.object({
+      projectId: str,
+      space: str,
+      did: str,
+      name: str,
+      sectionId: str,
+      enabled: z.boolean(),
+      anyProject: z.boolean().optional(),
+      note: z.string(),
+      policy: policy.optional(),
+      recent: z
+        .array(
+          z.object({
+            state: str,
+            updatedAt: z.number(),
+            turnKey: str,
+            reason: z.string().optional(),
+            removed: z.array(z.string()).optional(),
+          }),
+        )
+        .optional(),
+    }),
+  ),
+  account: z.object(destination).nullable(),
+  mirrors: z
+    .array(
+      z.object({
+        ...local,
+        archived: z.boolean(),
+        native: z.boolean().optional(),
+        watching: z.boolean().optional(),
+        target: z.object({ space: str, repo: str, collection: str, rkey: str }),
+      }),
+    )
+    .optional(),
+  bindings: z.array(
+    z.object({
+      ...local,
+      target: z.object({ space: str, repo: str, collection: str, rkey: str }),
+    }),
+  ),
+  snapshot: z
+    .object({ space: str, omitted: z.number().optional(), records: z.array(z.json()) })
+    .nullable(),
+})
+const output = view.extend({ spaces: z.array(view).optional() })
+export type State = z.infer<typeof view>
+export const contract = defineRpcContract({
+  syncMirror: {
+    input: z.strictObject({
+      binding: target.strict(),
+      id: str,
+      projectId: str,
+      upgrade: z.boolean(),
+    }),
+    output: z.enum(['busy', 'more', 'interrupted', 'ready', 'unavailable']),
+  },
+  stopWatching: {
+    input: z.strictObject({ binding: target.strict(), ...local }),
+    output: z.boolean(),
+  },
+  mirror: {
+    input: z.strictObject({
+      binding: target.strict(),
+      projectId: str,
+      repo: str,
+      rkey: str,
+      watch: z.boolean().optional(),
+      title: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .regex(/^[^\p{Cc}\p{Cf}]+$/u),
+      consent: z.literal(true),
+    }),
+    output: z.object({ id: str, created: z.boolean(), archived: z.boolean() }).nullable(),
+  },
+  conversation: {
+    input: z.strictObject({ binding: target.strict(), request }),
+    output: z.json(),
+  },
+  repair: {
+    input: z.strictObject({
+      binding: target.strict(),
+      approval: z.strictObject({ id: str, callback: str.max(8192) }).optional(),
+    }),
+    output: z.object({
+      status: str,
+      url: str.optional(),
+      id: str.optional(),
+      readers: z.array(str).optional(),
+    }),
+  },
+  pair: pairContract,
+  invite: {
+    input: z.strictObject({ binding: target.strict(), request: invitation }),
+    output: invitationResult,
+  },
+  state: { input: z.null(), output },
+  disconnect: {
+    input: target.extend({ remember: z.boolean().optional() }).strict(),
+    output: z.boolean(),
+  },
+  reconnect: {
+    input: z.discriminatedUnion('action', [
+      z.strictObject({ action: z.literal('review'), id: str }),
+      z.strictObject({ action: z.literal('confirm'), id: str, token: str }),
+      z.strictObject({ action: z.literal('forget'), id: str }),
+    ]),
+    output: z.union([review, z.boolean()]),
+  },
+  enable: {
+    input: z.strictObject({
+      ...destination,
+      projectId: str,
+      consent: z.literal(true),
+    }),
+    output: z.boolean(),
+  },
+  scope: {
+    input: z.strictObject({
+      ...destination,
+      projectId: str,
+      sectionId: str,
+      anyProject: z.boolean(),
+      consent: z.literal(true),
+    }),
+    output: z.boolean(),
+  },
+  filter: {
+    input: z.strictObject({
+      ...destination,
+      projectId: str,
+      sectionId: str,
+      policy,
+      consent: z.literal(true),
+    }),
+    output: z.boolean(),
+  },
+  stop: {
+    input: z.strictObject({ projectId: str, sectionId: str.optional() }),
+    output: z.boolean(),
+  },
+})
+const base = { identifier: str, space: str }
+export function connection(secret: string) {
+  return z
+    .strictObject({
+      ...base,
+      profile: str.regex(/^[a-zA-Z0-9_-]{1,48}$/),
+      manage: z.literal(true).optional(),
+    })
+    .parse(JSON.parse(secret))
+}
+type Config = ReturnType<typeof connection>
+// Private project connection accepts the original object or an array of
+// those objects. Adding a Space preserves existing opt-ins. Disconnect
+// removes its opt-ins but keeps OAuth files and published copies.
+export function connections(secret = ''): Config[] {
+  if (!secret) return []
+  const raw = JSON.parse(secret)
+  const configs = (Array.isArray(raw) ? raw : [raw]).map((v) =>
+    connection(JSON.stringify(v)),
+  )
+  for (const [i, c] of configs.entries())
+    if (
+      configs
+        .slice(0, i)
+        .some(
+          (x) =>
+            x.profile === c.profile ||
+            (x.space === c.space && x.identifier === c.identifier),
+        )
+    )
+      throw Error()
+  return configs
+}
+const address = (c: Config) => ({
+  space: c.space,
+  did: c.identifier,
+  connectionId: createHash('sha256')
+    .update(JSON.stringify([c.profile, c.identifier, c.space]))
+    .digest('hex'),
+})
+type Address = { space: string; did: string; connectionId?: string }
+function matches(c: Config, b: Address) {
+  return (
+    c.identifier === b.did &&
+    c.space === b.space &&
+    (!b.connectionId || address(c).connectionId === b.connectionId)
+  )
+}
+type Session = Omit<Client, 'history'> & {
+  invite?: (
+    input: z.infer<typeof invitation>,
+    signal: AbortSignal,
+  ) => Promise<z.infer<typeof invitationResult>>
+  registration: Awaited<ReturnType<typeof openProject>>['registration']
+  perform: (input: z.infer<typeof request>) => Promise<unknown>
+  history: (
+    probe?: Parameters<NonNullable<Client['history']>>[0],
+  ) => Promise<{ space: string; omitted?: number; records: any[] }>
+  close?: () => Promise<void> | void
+}
+export default function plugin(bb: BbPluginApi) {
+  register(bb, openProject)
+}
+export function register(
+  bb: BbPluginApi,
+  open: typeof openProject,
+  resolveNames = true,
+  pair = pairing,
+) {
+  const replay = registerMirror(bb)
+  // Resolve only verified roster members, never identifiers from message text.
+  const names = new Map<string, { name: string; until: number }>()
+  async function labels(ids: string[]) {
+    if (!resolveNames) return {}
+    const people = [...new Set(ids)].slice(0, 24)
+    const missing = people.filter((id) => (names.get(id)?.until ?? 0) <= Date.now())
+    if (missing.length) {
+      const safe = createSafeFetch({ responseMaxSize: 256 * 1024 })
+      try {
+        const fetcher: typeof fetch = bounded(
+          (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
+            safe(url, { ...init, redirect: 'error' }),
+        )
+        const resolver = createIdentityResolver({
+          fetch: fetcher,
+          handleResolver: createHandleResolverNode({ fetch: fetcher }),
+        })
+        await Promise.all(
+          missing.map(async (id) => {
+            let name = ''
+            try {
+              const info = await resolver.resolve(id, {
+                signal: AbortSignal.timeout(2500),
+              })
+              if (info.did === id && info.handle !== 'handle.invalid')
+                name = '@' + info.handle
+            } catch {}
+            names.set(id, { name, until: Date.now() + 60000 })
+          }),
+        )
+      } finally {
+        await safe[Symbol.asyncDispose]()
+      }
+    }
+    return Object.fromEntries(people.map((id) => [id, names.get(id)?.name || '']))
+  }
+  const settings = bb.settings.define({
+    connection: {
+      type: 'string',
+      label: 'Private project connection',
+      description:
+        'One JSON object with profile, identifier (DID) and space, or an array of these objects. Use Disconnect before removing a Space.',
+      secret: true,
+    },
+  })
+  let disposed = false,
+    epoch = 0
+  let stateVersion = 0
+  const changed = () => {
+    stateVersion++
+    if (!disposed) bb.realtime.publish('changed', {})
+  }
+  const read = async () => connections((await settings.get()).connection)
+  const perform = conversationActions()
+  const invite = invitations()
+  let editing = false
+  let queue = Promise.resolve()
+  // Keep verified history, encrypted on disk, so that a refresh or a restart only
+  // downloads changes. Each read still needs fresh access from the authority.
+  // bb deletes this directory with the plugin. Older hosts use memory only.
+  const cache = snapshotCache({
+    vault: historyVault({ directory: () => bb.storage.experimental_directory() }),
+  })
+  const keep = (configs: Config[]) =>
+    void cache.retain(configs.map((c) => cacheKey(c.identifier, c.space)))
+  // Also clears what an interrupted disconnect left behind.
+  void read()
+    .then((configs) => {
+      if (!epoch && !disposed) keep(configs)
+    })
+    .catch(() => {})
+  async function connect<T>(fn: (client: Session) => Promise<T>, binding: Address) {
+    const revision = epoch
+    const next = queue.then(async () => {
+      const config = (await read()).find((c) => matches(c, binding))
+      if (!config || editing) throw Error()
+      if (disposed || revision !== epoch) throw Error()
+      const api = await open(config, { cache })
+      try {
+        if (disposed || revision !== epoch) throw Error()
+        if (api.did !== config.identifier || api.space !== config.space) throw Error()
+        const roster = await api.members()
+        const access = scope(config.space, api.did, roster)
+        if ('canPublish' in api && api.canPublish === false) access.writer = false
+        return await fn({
+          ...access,
+          ...address(config),
+          invite:
+            config.manage && api.canManage
+              ? (input, signal) =>
+                  invite(
+                    input,
+                    api,
+                    roster,
+                    revision + ':' + address(config).connectionId,
+                    async () =>
+                      (await read()).some((c) => matches(c, address(config))) &&
+                      !signal.aborted &&
+                      !editing &&
+                      !disposed &&
+                      epoch === revision,
+                  )
+              : undefined,
+          perform: (input) =>
+            perform(
+              input,
+              api,
+              access.writer,
+              revision + ':' + address(config).connectionId,
+              async () => {
+                const active = (await read()).some((c) => matches(c, address(config)))
+                return active && !editing && !disposed && epoch === revision
+              },
+            ),
+          registration: api.registration,
+          history: (probe) => api.history(probe),
+          append: (draft, allowed) =>
+            api.append(draft, async (roster: Member[]) => {
+              if (!(await read()).some((c) => matches(c, address(config)))) return false
+              if (!(await allowed(roster))) return false
+              return !disposed && !editing && revision === epoch
+            }),
+        })
+      } finally {
+        await api.close?.()
+      }
+    })
+    queue = next.then(
+      () => {},
+      () => {},
+    )
+    return next
+  }
+  // Only index sign-ins intentionally left available on this server.
+  // Never enumerate local CLI profiles or put OAuth credentials in bb.
+  const kv = bb.storage.kv
+  const watches = mirrorWatches(kv)
+
+  // A native reader turn becomes unread and follows bb's per-thread
+  // notification preferences. The foreground reader uses the same serialized
+  // connection and delivery receipts, so it can't import the same turn twice.
+  bb.background?.schedule('watch-incoming', '* * * * *', async () => {
+    const revision = epoch,
+      generation = watches.revision()
+    const current = () =>
+      !disposed && !editing && revision === epoch && generation === watches.revision()
+    const active = await watches.list()
+    if (!active.size || !current()) return
+    const index = await mirrorIndex(bb.sdk.threads)
+    const eligible = new Set<string>()
+    for (const [mirror, rows] of index)
+      for (const row of rows) {
+        const w = active.get(row.id)
+        if (
+          !row.archived &&
+          row.native &&
+          w?.mirror === mirror &&
+          w.projectId === row.projectId
+        )
+          eligible.add(w.connectionId)
+      }
+    let failed = false
+    for (const config of await read()) {
+      const binding = address(config)
+      if (!eligible.has(binding.connectionId) || !current()) continue
+      try {
+        await connect(async (api) => {
+          if (!current()) return
+          const snapshot = await api.history()
+          for (const row of resolveMirrors(index, api, snapshot)) {
+            const w = active.get(row.id)
+            if (!current()) return
+            if (
+              !w ||
+              row.archived ||
+              !row.native ||
+              w.projectId !== row.projectId ||
+              w.connectionId !== binding.connectionId ||
+              w.mirror !== identity(api, row.target)
+            )
+              continue
+            try {
+              const baseline = new Set(w.baseline)
+              const names = api.readers.includes(row.target.repo)
+                ? await labels([row.target.repo])
+                : {}
+              const updates = watchUpdates(
+                api,
+                row.target,
+                snapshot.records,
+                names[row.target.repo] || 'Collaborator',
+              ).filter((pair) => !baseline.has(pair.id))
+              if (!updates.length || !current()) continue
+              const result = await replay(row.id, row.projectId, w.mirror, updates, current)
+              if (result === 'interrupted') failed = true
+            } catch {
+              failed = true
+            }
+          }
+        }, binding)
+      } catch {
+        failed = true
+      }
+    }
+    if (failed && current()) throw Error('Could not refresh some watched conversations')
+  })
+  const key = (id: string) => 'reconnect:' + id
+  const approvals = new Map<string, { token: string; stamp: string; until: number }>()
+  async function savedConfig(id: string) {
+    if (!/^[a-f0-9]{64}$/.test(id)) throw Error()
+    const c = connection(JSON.stringify(await kv.get(key(id))))
+    if (address(c).connectionId !== id) throw Error()
+    return c
+  }
+  async function shortcuts(configs: Config[]) {
+    const rows = []
+    for (const k of await kv.list('reconnect:')) {
+      const id = k.slice('reconnect:'.length)
+      try {
+        const c = await savedConfig(id)
+        if (
+          !configs.some(
+            (x) =>
+              matches(x, address(c)) ||
+              x.profile === c.profile ||
+              (x.identifier === c.identifier && x.space === c.space),
+          )
+        )
+          rows.push({ id, identifier: c.identifier, space: c.space })
+      } catch {}
+    }
+    return rows
+  }
+  const sharing = groups(bb, connect, changed)
+  async function prepareRepair(api: Session, signal: AbortSignal) {
+    let stage = 'registration'
+    try {
+      const preview = await api.registration(signal)
+      if (preview.state !== 'missing') return { status: preview.state }
+      stage = 'oauth'
+      const plan = await beginRepair(preview, signal)
+      return { status: 'ready', plan, readers: preview.readers }
+    } catch (error) {
+      const code = error instanceof Error ? error.name : ''
+      const category = [
+        'TypeError',
+        'AbortError',
+        'TimeoutError',
+        'OAuthResponseError',
+        'XrpcResponseError',
+        'XrpcFetchError',
+        'SpaceRepoVerificationError',
+      ].includes(code)
+        ? code
+        : 'error'
+      return { status: stage + '-' + category }
+    }
+  }
+  const diagnostics = [
+    [
+      'status',
+      'Inspect the installed plugin build, local sharing and recent publication receipts for this thread only. No network access.',
+    ],
+    [
+      'check',
+      'Check the approved Space for this thread’s linked copy and recent record IDs. Read-only. Presence does not verify text.',
+    ],
+  ] as const
+  async function inspect(
+    remote: boolean,
+    {
+      projectId,
+      threadId,
+      signal,
+    }: { projectId?: string; threadId?: string; signal?: AbortSignal },
+  ) {
+    // Local status also says which source is installed. No network access.
+    const installed = remote ? {} : { build }
+    if (!projectId || !threadId)
+      return { error: 'Run inside a BB project thread.', ...installed }
+    try {
+      return {
+        ...(await sharing.inspect(projectId, threadId, remote, signal)),
+        ...installed,
+      }
+    } catch {
+      return {
+        ...installed,
+        error:
+          'Inspection unavailable. Check the current connection, audience and shared section.',
+      }
+    }
+  }
+  for (const [name, description] of diagnostics) {
+    bb.agents.registerTool({
+      name: 'droidspace_' + name,
+      description,
+      parameters: z.object({}).strict(),
+      execute: async (_, ctx) => JSON.stringify(await inspect(name === 'check', ctx)),
+    })
+  }
+  bb.cli.register({
+    name: 'droidspace',
+    summary: 'Inspect sharing for the current BB thread',
+    commands: [
+      ...diagnostics,
+      ['check-repair', 'Test registration and OAuth setup without sending a notice.'],
+    ].map(([name, summary]) => ({
+      name,
+      summary,
+      usage: 'bb droidspace ' + name,
+    })),
+    async run(argv, ctx) {
+      const [name] = argv
+      if (name === 'check-repair' && argv.length === 1 && ctx.projectId && ctx.threadId) {
+        try {
+          const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)
+          const result = await sharing.inspect(
+            ctx.projectId,
+            ctx.threadId,
+            true,
+            signal,
+            (binding) =>
+              connect(async (api) => {
+                if (
+                  !api.writer ||
+                  !binding.connectionId ||
+                  api.readers.join() !== binding.readers.join()
+                )
+                  return { status: 'denied' }
+                const { status } = await prepareRepair(api, signal)
+                return { status }
+              }, binding),
+          )
+          return { exitCode: 0, stdout: JSON.stringify(result) + '\n' }
+        } catch {
+          return { exitCode: 1, stderr: 'Repair preflight unavailable.\n' }
+        }
+      }
+      if (argv.length !== 1 || !diagnostics.some(([n]) => name === n)) {
+        const help = !argv.length || (argv.length === 1 && ['--help', '-h'].includes(name))
+        const usage = 'bb droidspace status | check | check-repair\n'
+        return help ? { exitCode: 0, stdout: usage } : { exitCode: 2, stderr: usage }
+      }
+      const result = await inspect(name === 'check', ctx)
+      return { exitCode: 'error' in result ? 1 : 0, stdout: JSON.stringify(result) + '\n' }
+    },
+  })
+  async function edit(transform: (configs: Config[]) => Config[]) {
+    if (disposed || editing) throw Error()
+    editing = true
+    const revision = ++epoch
+    try {
+      const before = await read()
+      const next = transform(before)
+      const connection = next.length
+        ? JSON.stringify(next.length === 1 ? next[0] : next)
+        : ''
+      connections(connection)
+      // An addition cannot revive orphaned consent. Revoke removals
+      // before writing settings, even if the settings write later fails.
+      await watches.retain(
+        new Set(
+          next
+            .filter((c) => before.some((b) => matches(b, address(c))))
+            .map((c) => address(c).connectionId),
+        ),
+      )
+      await sharing.reset(
+        (b) => before.some((c) => matches(c, b)) && next.some((c) => matches(c, b)),
+      )
+      if (
+        JSON.stringify(await read()) !== JSON.stringify(before) ||
+        disposed ||
+        revision !== epoch
+      )
+        throw Error()
+      await settings.experimental_set({ connection: connection || null })
+    } finally {
+      editing = false
+      changed()
+    }
+  }
+  const setup = pair(
+    async (candidate) => {
+      const configs = await read()
+      return (
+        !disposed &&
+        !editing &&
+        (!candidate ||
+          !configs.some(
+            (c) =>
+              c.profile === candidate.profile ||
+              matches(c, { space: candidate.space, did: candidate.identifier }),
+          ))
+      )
+    },
+    (value) => edit((configs) => [...configs, connection(value)]),
+  )
+  let repair:
+    | {
+        id: string
+        connectionId: string
+        until: number
+        finish: Awaited<ReturnType<typeof beginRepair>>['finish']
+      }
+    | undefined
+  bb.onDispose(() => {
+    repair = undefined
+    void setup.reset()
+    epoch++
+    disposed = true
+    cache.clear()
+  })
+  settings.onChange((next, previous) => {
+    repair = undefined
+    void setup.reset()
+    epoch++
+    cache.clear()
+    changed()
+    // Use the event snapshot so even a rapid remove/re-add revokes consent.
+    const configs = (async () => {
+      if (!next) return read()
+      const before = connections(previous?.connection)
+      return connections(next.connection).filter((c) =>
+        before.some((old) => matches(old, address(c))),
+      )
+    })().catch(() => [])
+    void configs.then(keep)
+    void configs
+      .then((rows) => watches.retain(new Set(rows.map((c) => address(c).connectionId))))
+      .catch(changed)
+    void sharing
+      .reset(async (b) => (await configs).some((c) => matches(c, b)))
+      .catch(changed)
+  })
+  bb.rpc.register(contract, {
+    async syncMirror({ binding, id, projectId, upgrade }, ctx) {
+      const revision = epoch
+      const current = () =>
+        !disposed && !editing && revision === epoch && !ctx.experimental_signal.aborted
+      if (ctx.experimental_caller.kind !== 'client' || !current())
+        return 'unavailable' as const
+      try {
+        return await connect(async (api) => {
+          const snapshot = await api.history()
+          const index = await mirrorIndex(bb.sdk.threads, projectId)
+          const row = resolveMirrors(index, api, snapshot).find(
+            (m) => m.id === id && !m.archived,
+          )
+          if (!row || !current()) throw Error()
+          if (!row.native) {
+            if (!upgrade) throw Error()
+            const t = await bb.sdk.threads.get({ threadId: id })
+            if (t.status !== 'idle' || t.providerId !== 'droidspace-mirror' || !current())
+              return 'busy' as const
+            await bb.sdk.threads.stop({ threadId: id })
+            if (!current()) throw Error()
+            await bb.sdk.threads.updatePluginMetadata({
+              threadId: id,
+              set: { native: true },
+            })
+            changed()
+          }
+          const names: Record<string, string> = api.readers.includes(row.target.repo)
+            ? await labels([row.target.repo])
+            : {}
+          const pairs =
+            row.target.repo === api.did
+              ? []
+              : timelinePairs(
+                  row.target,
+                  snapshot.records,
+                  names[row.target.repo] || 'Collaborator',
+                )
+          return replay(id, projectId, identity(api, row.target), pairs, current)
+        }, binding)
+      } catch {
+        return 'unavailable' as const
+      }
+    },
+    async stopWatching({ id, projectId, binding }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return false
+      const w = await watches.read(id)
+      if (!w || w.projectId !== projectId || w.connectionId !== binding.connectionId)
+        return false
+      await watches.stop(id)
+      changed()
+      return true
+    },
+    async mirror(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return null
+      const revision = epoch
+      try {
+        const result = await connect(async (api) => {
+          const snapshot = await api.history()
+          const current = async () =>
+            (await read()).some((c) => matches(c, input.binding)) &&
+            !disposed &&
+            !editing &&
+            revision === epoch &&
+            !ctx.experimental_signal.aborted
+          const [collection] = collectionsFor(api.space)
+          const ref = { repo: input.repo, collection, rkey: input.rkey }
+          const baseline = input.watch
+            ? watchUpdates(api, ref, snapshot.records, 'Collaborator').map(
+                (pair) => pair.id,
+              )
+            : []
+          const row = await addMirror(bb.sdk.threads, api, snapshot, input, current)
+          if (input.watch && !row.archived) {
+            if (!(await current())) throw Error()
+            await watches.start(row.id, {
+              projectId: input.projectId,
+              connectionId: input.binding.connectionId,
+              mirror: identity(api, ref),
+              baseline,
+            })
+            if (!(await current())) {
+              await watches.stop(row.id)
+              throw Error()
+            }
+          }
+          return row
+        }, input.binding)
+        if (result.created || input.watch) changed()
+        return result
+      } catch {
+        return null
+      }
+    },
+    async invite({ binding, request }, ctx) {
+      const unavailable = { stage: 'unavailable' as const }
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return unavailable
+      try {
+        const result = await connect(
+          async (api) => api.invite?.(request, ctx.experimental_signal) ?? unavailable,
+          binding,
+        )
+        if ('token' in request) changed()
+        return result
+      } catch {
+        return unavailable
+      }
+    },
+    async conversation({ binding, request }, ctx) {
+      if (
+        ctx.experimental_caller.kind !== 'client' ||
+        ctx.experimental_signal.aborted ||
+        request.me !== binding.did ||
+        request.target.space !== binding.space
+      )
+        return null
+      try {
+        const result = await connect((api) => api.perform(request), binding)
+        const json = z.json().parse(JSON.parse(JSON.stringify(result)))
+        if (result && typeof result === 'object' && 'published' in result) changed()
+        return json
+      } catch {
+        return null
+      }
+    },
+    async repair({ binding, approval }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return { status: 'denied' }
+      const signal = AbortSignal.any([ctx.experimental_signal, AbortSignal.timeout(60000)])
+      const revision = epoch
+      const active = () => !signal.aborted && !disposed && !editing && epoch === revision
+      try {
+        return await connect(async (api) => {
+          if (!active() || !api.writer) return { status: 'denied' }
+          if (approval) {
+            const job = repair
+            if (
+              !job ||
+              job.id !== approval.id ||
+              job.connectionId !== binding.connectionId ||
+              job.until <= Date.now()
+            )
+              return { status: 'expired' }
+            repair = undefined
+            const status = await job.finish(
+              approval.callback,
+              api.registration,
+              () => active() && Date.now() < job.until,
+              signal,
+            )
+            if (status === 'verified' || status === 'listed') changed()
+            return { status }
+          }
+          const result = await prepareRepair(api, signal)
+          if (!result.plan) return { status: result.status }
+          const { url, finish } = result.plan
+          if (!active()) throw Error()
+          const id = randomUUID()
+          repair = {
+            id,
+            connectionId: binding.connectionId,
+            until: Date.now() + 300000,
+            finish,
+          }
+          setTimeout(() => {
+            if (repair?.id === id) repair = undefined
+          }, 300000).unref()
+          return { status: 'approve', url, id, readers: result.readers }
+        }, binding)
+      } catch {
+        return { status: approval ? 'unconfirmed' : 'unavailable' }
+      }
+    },
+    async pair(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return { stage: 'error' as const }
+      if (input.action === 'describe') {
+        loginTarget(input.space, 'reader')
+        return {
+          stage: 'waiting' as const,
+          handles: await labels([input.space.split('/')[1]]),
+        }
+      }
+      const result = await setup.run(input)
+      const ids = [
+        ...(result.readers ?? []),
+        ...(result.details
+          ? [result.details.identifier, result.details.space.split('/')[1]]
+          : []),
+      ]
+      return { ...result, handles: await labels([...new Set(ids)]) }
+    },
+    async reconnect(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || disposed || editing) return false
+      const { id } = input
+      const revision = epoch
+      try {
+        const c = await savedConfig(id)
+        if (input.action === 'forget') {
+          approvals.delete(id)
+          await kv.delete(key(id))
+          changed()
+          return true
+        }
+        const previous = approvals.get(id)
+        approvals.delete(id)
+        if (
+          input.action === 'confirm' &&
+          (!previous || input.token !== previous.token || previous.until <= Date.now())
+        )
+          return false
+        const api = await open(c)
+        try {
+          if (api.did !== c.identifier || api.space !== c.space) return false
+          const { readers, writer } = scope(c.space, c.identifier, await api.members())
+          const access = {
+            readers,
+            writer: writer && api.canPublish !== false,
+            ...(api.canManage && { manage: true as const }),
+          }
+          const stamp = JSON.stringify(access)
+          await savedConfig(id)
+          if (
+            disposed ||
+            editing ||
+            revision !== epoch ||
+            ctx.experimental_signal.aborted
+          )
+            return false
+          if (input.action === 'review') {
+            const token = randomUUID()
+            const handles = await labels([
+              ...readers,
+              c.identifier,
+              c.space.split('/')[1],
+            ])
+            if (
+              disposed ||
+              editing ||
+              revision !== epoch ||
+              ctx.experimental_signal.aborted
+            )
+              return false
+            approvals.set(id, { stamp, token, until: Date.now() + 180000 })
+            return { ...access, token, handles }
+          }
+          if (!previous || previous.stamp !== stamp || previous.until <= Date.now())
+            return false
+          const { manage, ...base } = c
+          await edit((configs) => [
+            ...configs,
+            { ...base, ...(access.manage && { manage: access.manage }) },
+          ])
+          await kv.delete(key(id))
+          return true
+        } finally {
+          await api.close?.()
+        }
+      } catch {
+        return false
+      }
+    },
+    async disconnect(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return false
+      try {
+        const saved = (await read()).find((c) => matches(c, input))
+        if (!input.connectionId || !saved) return false
+        approvals.delete(input.connectionId)
+        await kv.delete(key(input.connectionId))
+        await edit((configs) => {
+          if (!configs.some((c) => matches(c, input))) throw Error()
+          return configs.filter((c) => !matches(c, input))
+        })
+        if (input.remember) {
+          await kv.set(key(input.connectionId), saved)
+          changed()
+        }
+        return true
+      } catch {
+        return false
+      }
+    },
+    async state(_, ctx): Promise<z.infer<typeof output>> {
+      const empty = {
+        account: null,
+        snapshot: null,
+        bindings: [],
+        groups: [],
+        status: 'unavailable' as const,
+      }
+      if (ctx.experimental_caller.kind !== 'client') return empty
+      const revision = epoch
+      const version = stateVersion
+      try {
+        const configs = await read()
+        const saved = await shortcuts(configs)
+        if (!configs.length)
+          return { ...empty, saved, status: 'setup', groups: await sharing.list() }
+        const spaces: State[] = []
+        // A failed sidebar lookup must not block access to Space history.
+        const mirrors = await mirrorIndex(bb.sdk.threads).catch(() => new Map())
+        const watched = await watches.list()
+        for (const config of configs) {
+          const target = address(config)
+          try {
+            const { snapshot, account, canManage } = await connect(async (api) => {
+              const snapshot = await api.history()
+              if (snapshot.space !== api.space) throw Error()
+              return {
+                snapshot,
+                canManage: !!api.invite,
+                account: {
+                  connectionId: target.connectionId,
+                  space: api.space,
+                  did: api.did,
+                  readers: api.readers,
+                  writer: api.writer,
+                },
+              }
+            }, target)
+            const bindings: State['bindings'] = []
+            const enabled = await sharing.list(account)
+            const [collection] = collectionsFor(account.space)
+            const targets = new Set(
+              snapshot.records
+                .filter((r) => r.collection === collection && r.repo === account.did)
+                .map((r) => r.rkey),
+            )
+            const sources = new Map<string, string[]>()
+            if (targets.size) {
+              for (const { projectId, sectionId } of await sharing.sources(account)) {
+                const sections = sources.get(projectId) ?? []
+                sections.push(sectionId)
+                sources.set(projectId, sections)
+              }
+            }
+            for (const [projectId, sections] of sources) {
+              // Prefer the current section when a local thread has several copies.
+              const current = enabled.find((g) => g.projectId === projectId)?.sectionId
+              sections.sort((a, b) => Number(a === current) - Number(b === current))
+              for (let offset = 0; ; offset += 100) {
+                const page = await bb.sdk.threads.list({
+                  projectId,
+                  offset,
+                  limit: 100,
+                  signal: ctx.experimental_signal,
+                })
+                for (const t of page) {
+                  if (t.visibility !== 'visible' || t.projectId !== projectId) continue
+                  for (const sectionId of sections) {
+                    const rkey = sharedKey({ projectId, sectionId, ...account }, t.id)
+                    if (!targets.has(rkey)) continue
+                    bindings.push({
+                      id: t.id,
+                      projectId,
+                      target: {
+                        space: account.space,
+                        repo: account.did,
+                        collection,
+                        rkey,
+                      },
+                    })
+                  }
+                }
+                if (page.length < 100) break
+              }
+            }
+            if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
+              return empty
+            const handles = await labels([
+              account.did,
+              account.space.split('/')[1],
+              ...account.readers,
+            ])
+            if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
+              return empty
+            spaces.push({
+              ...(canManage && { canManage }),
+              saved,
+              target,
+              handles,
+              status: 'connected',
+              account,
+              snapshot,
+              mirrors: resolveMirrors(mirrors, account, snapshot).map((row) => {
+                const w = watched.get(row.id)
+                return w?.connectionId === target.connectionId &&
+                  w.projectId === row.projectId &&
+                  w.mirror === identity(account, row.target)
+                  ? { ...row, watching: true }
+                  : row
+              }),
+              bindings,
+              groups: enabled,
+            })
+          } catch {
+            spaces.push({ ...empty, saved, target, groups: await sharing.list() })
+          }
+        }
+        const groups = await sharing.list()
+        if (JSON.stringify(await read()) !== JSON.stringify(configs)) return empty
+        if (
+          version !== stateVersion ||
+          disposed ||
+          editing ||
+          revision !== epoch ||
+          ctx.experimental_signal.aborted
+        )
+          return empty
+        return spaces.length === 1 ? spaces[0] : { ...empty, spaces, groups }
+      } catch {
+        return { ...empty, groups: await sharing.list() }
+      }
+    },
+    async enable(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return false
+      try {
+        if (input.consent !== true || editing) return false
+        await sharing.enable(input.projectId, input)
+        return true
+      } catch {
+        return false
+      }
+    },
+    async scope(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
+        return false
+      try {
+        await sharing.scope(input.projectId, input.sectionId, input, input.anyProject)
+        return true
+      } catch {
+        return false
+      }
+    },
+    async filter(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
+        return false
+      try {
+        await sharing.filter(input.projectId, input.sectionId, input, input.policy)
+        return true
+      } catch {
+        return false
+      }
+    },
+    async stop({ projectId, sectionId }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return false
+      try {
+        await sharing.stop(projectId, sectionId)
+        return true
+      } catch {
+        return false
+      }
+    },
+  })
+}

@@ -1,0 +1,56 @@
+{
+  "name": "droidspace",
+  "version": "0.10.0-preview.15",
+  "description": "Shared project history for developers and their agents",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "droidspace": "bin/droidspace.mjs"
+  },
+  "engines": {
+    "node": ">=24.11.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "demo": "node scripts/demo.mjs",
+    "check": "npm test && npm run demo",
+    "web": "node web/start.mjs",
+    "web:demo": "node web/start.mjs --demo"
+  },
+  "dependencies": {
+    "@atproto-labs/fetch-node": "^0.6.1",
+    "@atproto-labs/handle-resolver-node": "^0.2.22",
+    "@atproto-labs/identity-resolver": "^0.5.1",
+    "@atproto/did": "^0.5.7",
+    "@atproto/lex-cbor": "^0.1.12",
+    "@atproto/lex-schema": "^0.4.1",
+    "@atproto/lex-space": "^0.1.2",
+    "@atproto/oauth-client-node": "^0.6.0",
+    "@atproto/syntax": "0.8.0",
+    "proper-lockfile": "4.1.2"
+  },
+  "devDependencies": {
+    "@atproto-labs/did-resolver": "^0.4.1",
+    "@atproto/dev-env": "^0.9.1",
+    "@atproto/lex": "^0.8.3",
+    "@atproto/lex-password-session": "^0.4.0",
+    "@atproto/lex-resolver": "0.4.15",
+    "prettier": "^3.10.3"
+  },
+  "overrides": {
+    "fast-xml-parser": "5.12.1",
+    "minimatch": "11.0.22",
+    "nodemailer": "11.1.0",
+    "sharp": "0.35.6",
+    "@connectrpc/connect-node": {
+      "undici": "6.29.2"
+    },
+    "html-to-text": {
+      "domutils": "4.1.2"
+    },
+    "@did-plc/server": {
+      "kysely": "0.29.10"
+    }
+  }
+}

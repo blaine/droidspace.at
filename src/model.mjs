@@ -1,0 +1,184 @@
+import { collectionsFor, legacyNamespace, collectionsForType } from './namespace.mjs'
+import { isDeepStrictEqual } from 'node:util'
+
+import threadSchema from './thread.json' with { type: 'json' }
+import messageSchema from './message.json' with { type: 'json' }
+import gitLinkSchema from './gitLink.json' with { type: 'json' }
+import defsSchema from './defs.json' with { type: 'json' }
+import spaceSchema from './space.json' with { type: 'json' }
+
+const definitions = (name) =>
+  ({
+    thread: threadSchema,
+    message: messageSchema,
+    gitLink: gitLinkSchema,
+    defs: defsSchema,
+    space: spaceSchema,
+  })[name].defs
+const schemas = new Map(
+  [...definitions('space').main.collections, ...collectionsForType(legacyNamespace)].map(
+    (id) => [id, definitions(id.split('.').at(-1)).main.record],
+  ),
+)
+const reference = definitions('defs').recordRef
+const segmenter = new Intl.Segmenter('en')
+
+function check(ok, reason = 'Invalid project record') {
+  if (!ok) throw new TypeError(reason)
+}
+function exact(value, keys, required = keys) {
+  check(value && typeof value === 'object' && !Array.isArray(value))
+  check(
+    Object.keys(value).every((k) => keys.includes(k)) &&
+      required.every((k) => Object.hasOwn(value, k)),
+  )
+}
+function did(s) {
+  check(
+    typeof s === 'string' &&
+      s.length <= 2048 &&
+      /^did:[a-z]+:(?:[a-zA-Z0-9._:-]|%[0-9A-Fa-f]{2})+$/.test(s) &&
+      !s.endsWith(':'),
+  )
+}
+function key(s) {
+  check(
+    typeof s === 'string' && /^[a-zA-Z0-9._~:-]{1,512}$/.test(s) && s !== '.' && s !== '..',
+  )
+}
+
+// Closed subset used by these proposals. Space syntax belongs to the transport.
+function validate(schema, v) {
+  switch (schema.type) {
+    case 'ref':
+      // wire.mjs has already verified and separated CIDs from logical edges.
+      check(
+        [
+          'at.droidspace.project.defs#recordRef',
+          'at.droidspace.project.defs#pinnedRef',
+        ].includes(schema.ref),
+      )
+      return validate(reference, v)
+    case 'object':
+      exact(v, Object.keys(schema.properties), schema.required)
+      for (const [k, field] of Object.entries(v)) validate(schema.properties[k], field)
+      return
+    case 'array':
+      check(
+        Array.isArray(v) && v.length >= schema.minLength && v.length <= schema.maxLength,
+      )
+      for (const item of v) validate(schema.items, item)
+      return
+    case 'string':
+      check(typeof v === 'string' && v.isWellFormed() && v.trim().length > 0)
+      if (schema.maxLength) check(Buffer.byteLength(v) <= schema.maxLength)
+      if (schema.minLength) check(Buffer.byteLength(v) >= schema.minLength)
+      if (schema.maxGraphemes)
+        check([...segmenter.segment(v)].length <= schema.maxGraphemes)
+      if (schema.enum) check(schema.enum.includes(v))
+      switch (schema.format) {
+        case 'did':
+          return did(v)
+        case 'record-key':
+          return key(v)
+        case 'nsid':
+          return check(schemas.has(v))
+        case 'datetime':
+          return check(
+            /^\d{4}-/.test(v) &&
+              Number.isFinite(Date.parse(v)) &&
+              new Date(v).toISOString() === v,
+          )
+        case 'uri': {
+          check(URL.canParse(v))
+          const u = new URL(v)
+          return check(
+            u.protocol === 'https:' &&
+              u.href === v &&
+              u.pathname !== '/' &&
+              !u.username &&
+              !u.password &&
+              !/[?#]/.test(v),
+          )
+        }
+        case 'space-ref':
+        case undefined:
+          return
+      }
+  }
+  throw new Error('Unsupported schema')
+}
+
+export function ref(space, { repo, collection, rkey }) {
+  return { space, repo, collection, rkey }
+}
+export function identity({ space, repo, collection, rkey }) {
+  return JSON.stringify([space, repo, collection, rkey])
+}
+function compare(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function reconstruct(snapshot) {
+  exact(snapshot, ['space', 'records'])
+  const { space, records } = snapshot
+  validate(reference.properties.space, space)
+  const collections = collectionsFor(space)
+  const [thread, message] = collections
+  check(Array.isArray(records))
+  const index = new Map()
+  for (const row of records) {
+    exact(row, ['repo', 'collection', 'rkey', 'value'])
+    const location = ref(space, row)
+    validate(reference, location)
+    check(collections.includes(row.collection) && row.value?.$type === row.collection)
+    const { $type, ...body } = row.value
+    validate(schemas.get($type), body)
+    if (body.oid) check(/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(body.oid))
+    const id = identity(location)
+    if (index.has(id))
+      check(isDeepStrictEqual(index.get(id), row), 'Conflicting record versions')
+    else index.set(id, structuredClone(row))
+  }
+  const sorted = [...index.values()].sort(
+    (a, b) =>
+      compare(a.value.createdAt, b.value.createdAt) ||
+      compare(identity(ref(space, a)), identity(ref(space, b))),
+  )
+  const gaps = []
+  const parents = new Map()
+  for (const row of sorted) {
+    const from = ref(space, row)
+    const v = row.value
+    function resolve(field, target, collection) {
+      check(
+        target.space === space && target.collection === collection,
+        'Invalid reference scope or type',
+      )
+      const found = index.get(identity(target))
+      if (!found) gaps.push({ from, field, target })
+      return found
+    }
+    if (v.thread) resolve('thread', v.thread, thread)
+    for (const target of v.citations ?? []) resolve('citations', target, message)
+    if (v.replyTo) {
+      const parent = resolve('replyTo', v.replyTo, message)
+      if (parent) {
+        check(identity(parent.value.thread) === identity(v.thread), 'Cross-thread reply')
+        parents.set(identity(from), identity(v.replyTo))
+      }
+    }
+  }
+  // Walk each reply chain once, independently of writer clocks.
+  const done = new Set()
+  for (let id of parents.keys()) {
+    const path = new Set()
+    while (parents.has(id) && !done.has(id)) {
+      check(!path.has(id), 'Reply cycle')
+      path.add(id)
+      id = parents.get(id)
+    }
+    for (const member of path) done.add(member)
+  }
+  return { records: sorted, gaps }
+}

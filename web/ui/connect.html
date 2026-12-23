@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Connect bb · Droidspace</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/connect.js"></script>
+  </head>
+  <body>
+    <main class="project pairing">
+      <section class="card">
+        <div class="eyebrow">Droidspace · bb</div>
+        <h1>Connect a Space</h1>
+        <p id="status" role="status">Checking your connection…</p>
+        <button id="choose" hidden>Choose another Space</button>
+        <p id="destination"></p>
+        <div id="verification" hidden>
+          <label>
+            Six characters from the Droidspace panel in your bb app
+            <input
+              id="match"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              maxlength="6"
+            />
+          </label>
+        </div>
+        <button class="primary" id="send" hidden>Continue in bb</button>
+        <p id="fallback">
+          <a href="/" target="_blank" rel="noopener noreferrer"
+            >Open Droidspace dashboard ↗</a
+          >
+        </p>
+        <button id="retry" hidden>Check open Space</button>
+      </section>
+    </main>
+  </body>
+</html>

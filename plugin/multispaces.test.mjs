@@ -1,0 +1,1198 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { cacheKey } from '../src/cache.mjs'
+import { identity } from '../src/model.mjs'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { pairing } from './pair.ts'
+import { connections, contract, register } from './server.ts'
+
+const config = (name) => ({
+  identifier: 'did:web:' + name + '.invalid',
+  space: 'at:space/did:web:team.invalid/at.droidspace.project/' + name,
+  profile: 'private-' + name,
+})
+const a = config('alpha'),
+  b = config('beta')
+const ctx = {
+  experimental_caller: { kind: 'client' },
+  experimental_signal: new AbortController().signal,
+}
+function fixture(initial = [a, b], pair, resolveNames = false, directory = undefined) {
+  let connection = JSON.stringify(initial),
+    rpc,
+    change
+  const kv = new Map(),
+    sections = [],
+    threads = new Map(),
+    sent = [],
+    events = {}
+  const settings = {
+    get: async () => ({ connection }),
+    experimental_set: async (value) => {
+      const previous = { connection }
+      connection = value.connection ?? undefined
+      change({ connection }, previous)
+      await new Promise((resolve) => setImmediate(resolve))
+    },
+    onChange: (fn) => {
+      change = fn
+    },
+  }
+  const scope = { kind: 'turn', turnId: 'turn' }
+  const tools = {}
+  let sweep, options
+  const imports = []
+  const bb = {
+    background: {
+      schedule: (name, cron, task) => {
+        assert.equal(name, 'watch-incoming')
+        assert.equal(cron, '* * * * *')
+        sweep = task
+      },
+    },
+    providers: {
+      register(p) {
+        options = p.deriveProviderOptions
+      },
+    },
+    agents: {
+      registerTool: (tool) => {
+        tools[tool.name] = tool
+      },
+    },
+    cli: {
+      register: (cli) => {
+        tools.cli = cli
+      },
+    },
+    settings: { define: () => settings },
+    onDispose() {},
+    realtime: { publish() {} },
+    events: {
+      on(name, fn) {
+        const previous = events[name]
+        events[name] = previous
+          ? (payload) => Promise.all([previous(payload), fn(payload)])
+          : fn
+      },
+    },
+    rpc: { register: (_, handlers) => (rpc = handlers) },
+    storage: {
+      ...(directory && {
+        experimental_directory: () => {
+          mkdirSync(directory, { recursive: true, mode: 0o700 })
+          return directory
+        },
+      }),
+      kv: {
+        get: async (id) => kv.get(id),
+        set: async (id, v) => kv.set(id, v),
+        delete: async (id) => kv.delete(id),
+        list: async (prefix) => [...kv.keys()].filter((id) => id.startsWith(prefix)),
+      },
+    },
+    sdk: {
+      projects: { get: async ({ projectId }) => ({ name: projectId }) },
+      threadSections: {
+        list: async () => sections,
+        create: async ({ name }) => {
+          const section = { name, id: 'section-' + sections.length }
+          sections.push(section)
+          return section
+        },
+      },
+      threads: {
+        get: async ({ threadId }) => threads.get(threadId),
+        list: async ({ projectId, archived, offset, limit }) =>
+          [...threads.values()]
+            .filter(
+              (t) =>
+                (!projectId || projectId === t.projectId) && !!t.archivedAt === archived,
+            )
+            .slice(offset, offset + limit),
+        experimental_listPluginMetadata: async ({ threadIds }) => ({
+          threads: threadIds.map((threadId) => ({
+            threadId,
+            metadata: threads.get(threadId).pluginMetadata,
+          })),
+        }),
+        send: async ({ threadId, mode, input }) => {
+          const thread = threads.get(threadId)
+          assert.equal(thread.providerId, 'droidspace-mirror')
+          assert.equal(mode, 'start')
+          const { exchange } = options({ threadId, projectId: thread.projectId })
+          assert.equal(input[0].text, exchange.prompt)
+          imports.push({ threadId, ...exchange })
+          await events['thread.idle']({ thread, lastAssistantText: exchange.reply })
+        },
+        spawn: async (input) => {
+          const t = {
+            ...input,
+            id: 'mirror-' + threads.size,
+            status: 'idle',
+            visibility: 'visible',
+            originPluginId: 'droidspace',
+          }
+          threads.set(t.id, t)
+          return t
+        },
+        events: {
+          list: async ({ types: [type] }) => [
+            {
+              type,
+              scope,
+              seq: {
+                'client/turn/requested': 1,
+                'turn/input/accepted': 2,
+                'item/completed': 3,
+                'turn/completed': 4,
+              }[type],
+              createdAt: Date.now() + 10000,
+              data: { status: 'completed', item: { type: 'agentMessage' } },
+            },
+          ],
+        },
+        message: async ({ threadId, seq }) => ({
+          message: {
+            threadId,
+            kind: 'conversation',
+            messageSeq: seq,
+            sourceSeqStart: seq,
+            sourceSeqEnd: seq,
+            text: threadId,
+            attachments: null,
+            turnId: 'turn',
+            role: seq === 1 ? 'user' : 'assistant',
+            initiator: 'user',
+            senderThreadId: null,
+            systemMessageKind: 'unlabeled',
+            systemMessageSubject: null,
+            mentions: [],
+            turnRequest:
+              seq === 1 ? { kind: 'message', isGrouped: false, status: 'accepted' } : null,
+          },
+        }),
+      },
+    },
+  }
+  const hooks = {}
+  register(
+    bb,
+    async (c, options) => {
+      // A reconnect review opens the account before it is connected, uncached.
+      if (options) hooks.cache = options.cache
+      const roster = [{ did: c.identifier, read: true, write: true }]
+      if (hooks.extra) roster.push({ did: b.identifier, read: true, write: false })
+      return {
+        did: hooks.wrong === c.space ? a.identifier : c.identifier,
+        space: c.space,
+        canManage: hooks.manage,
+        members: async () => roster,
+        registration: async () => hooks.registration(c),
+        state: async () => hooks.projectState(c),
+        publish: async () => {
+          throw Error('unexpected write')
+        },
+        history: async () => {
+          await hooks.history?.()
+          return { space: c.space, records: hooks.records ?? [] }
+        },
+        append: async (draft, allowed) => {
+          await hooks.dispatch?.()
+          if (!(await allowed(roster))) throw Error()
+          await hooks.write?.()
+          hooks.draft = draft
+          sent.push([c.space, draft.prompt])
+        },
+      }
+    },
+    resolveNames,
+    pair,
+  )
+  function thread(
+    id,
+    projectId,
+    parentThreadId = null,
+    sectionId = parentThreadId ? null : kv.get('share:' + projectId)?.sectionId,
+  ) {
+    const t = {
+      id,
+      projectId,
+      sectionId,
+      parentThreadId,
+      visibility: 'visible',
+      archivedAt: null,
+      deletedAt: null,
+      status: 'idle',
+    }
+    threads.set(id, t)
+    return t
+  }
+  const start = (t) => events['thread.active']({ thread: t })
+  const idle = (t) => events['thread.idle']({ thread: t, lastAssistantText: t.id })
+  return {
+    settings,
+    sweep,
+    imports,
+    tools,
+    kv,
+    hooks,
+    rpc,
+    sent,
+    threads,
+    thread,
+    start,
+    idle,
+    turn: async (t) => {
+      start(t)
+      await idle(t)
+    },
+    state: () => rpc.state(null, ctx),
+    enable: (projectId, account) =>
+      rpc.enable({ projectId, ...account, consent: true }, ctx),
+  }
+}
+test('legacy object and existing section survive adding a second Space', async () => {
+  const f = fixture(a)
+  assert.deepEqual(connections(JSON.stringify(a)), [a])
+  assert.throws(() => connections(JSON.stringify([a, a])))
+  assert.throws(() => connections(JSON.stringify([a, { ...b, profile: a.profile }])))
+  assert.equal(await f.enable('one', (await f.state()).account), true)
+  const old = f.kv.get('share:one')
+  delete old.connectionId
+  await f.settings.experimental_set({ connection: JSON.stringify([b, a]) })
+  const result = await f.state()
+  assert.equal(JSON.stringify(result).includes(a.profile), false)
+  assert.equal(result.account, null)
+  assert.equal(result.spaces[0].groups[0].enabled, false)
+  assert.equal(result.spaces[1].groups[0].enabled, true)
+  await f.turn(f.thread('legacy', 'one'))
+  assert.deepEqual(f.sent, [[a.space, 'legacy']])
+})
+test('two simultaneous projects route by saved consent, including nearest same-project ancestor', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  assert.equal(await f.enable('one', left.account), true)
+  assert.equal(await f.enable('one', right.account), false)
+  assert.equal(
+    await f.enable('two', { ...right.account, connectionId: left.target.connectionId }),
+    false,
+  )
+  assert.equal(await f.enable('two', right.account), true)
+  const parent = f.thread('root', 'one')
+  const child = f.thread('child', 'one', parent.id)
+  const other = f.thread('other', 'two')
+  f.start(child)
+  f.start(other)
+  await f.state()
+  await f.idle(other)
+  await f.idle(child)
+  await f.turn(f.thread('cross', 'two', parent.id))
+  await f.turn(f.thread('override', 'one', parent.id, other.sectionId))
+  f.hooks.wrong = b.space
+  await f.turn(other)
+  const [good, bad] = (await f.state()).spaces
+  assert.equal(good.account.space, a.space)
+  assert.equal(bad.snapshot, null)
+  assert.equal(bad.account, null)
+  assert.deepEqual(f.sent, [
+    [b.space, 'other'],
+    [a.space, 'child'],
+  ])
+})
+test('disconnect vetoes final authorization and never rebinds to the surviving Space', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', right.account)
+  f.hooks.dispatch = () => f.rpc.disconnect(left.target, ctx)
+  const old = f.thread('old', 'one')
+  await f.turn(old)
+  delete f.hooks.dispatch
+  assert.deepEqual(f.sent, [])
+  assert.equal(f.kv.has('share:one'), false)
+  assert.deepEqual(JSON.parse((await f.settings.get()).connection), b)
+  await f.turn(old)
+  await f.turn(f.thread('remaining', 'two'))
+  assert.deepEqual(f.sent, [[b.space, 'remaining']])
+  assert.equal(await f.enable('one', left.account), false)
+  await f.rpc.disconnect(right.target, ctx)
+  assert.equal((await f.state()).status, 'setup')
+})
+test('refreshes share one memory cache, and any connection change empties it', async () => {
+  const f = fixture()
+  await f.state()
+  const { cache } = f.hooks
+  const keep = () => cache.set('kept', { repos: new Map() }, new Set(), cache.generation())
+  keep()
+  await f.state()
+  assert.equal(f.hooks.cache, cache)
+  assert.equal(cache.size, 1)
+  const started = cache.generation()
+  await f.settings.experimental_set({ connection: JSON.stringify([b]) })
+  assert.equal(cache.size, 0)
+  // A refresh that was already running cannot restore what was dropped.
+  cache.set('kept', { repos: new Map() }, new Set(), started)
+  assert.equal(cache.size, 0)
+})
+
+test('disconnecting one Space deletes its encrypted history and keeps the other', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'droidspace-plugin-'))
+  const home = process.env.HOME
+  process.env.HOME = root
+  t.after(() => {
+    process.env.HOME = home
+    rmSync(root, { recursive: true, force: true })
+  })
+  const directory = join(root, 'plugin-files')
+  const f = fixture([a, b], undefined, false, directory)
+  await f.state()
+  const { cache } = f.hooks
+  const names = () => readdirSync(join(directory, 'history'))
+  const until = async (count) => {
+    for (let i = 0; i < 200 && (!existsSync(join(directory, 'history')) || names().length !== count); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(names().length, count)
+  }
+  for (const c of [a, b]) {
+    const key = cacheKey(c.identifier, c.space)
+    const commit = { ver: 1, repo: c.identifier, space: c.space, rev: 'one', data: new Uint8Array(32) }
+    const repos = new Map([[c.identifier, { commit, rows: new Map(), bytes: 0 }]])
+    cache.set(key, { repos }, new Set([c.identifier]), cache.generation())
+  }
+  await until(2)
+  await f.settings.experimental_set({ connection: JSON.stringify([b]) })
+  await until(1)
+  assert.ok(await cache.recall(cacheKey(b.identifier, b.space), b.identifier))
+  assert.equal(await cache.recall(cacheKey(a.identifier, a.space), a.identifier), undefined)
+})
+
+test('an in-flight snapshot is discarded on removal', async () => {
+  const f = fixture()
+  const [left] = (await f.state()).spaces
+  f.hooks.history = async () => {
+    delete f.hooks.history
+    await f.rpc.disconnect(left.target, ctx)
+  }
+  const state = await f.state()
+  assert.equal(state.snapshot, null)
+  assert.equal(state.spaces, undefined)
+  assert.equal((await f.state()).account.space, b.space)
+})
+
+test('reviewed pairing appends to legacy settings without enabling another project', async () => {
+  const candidate = { ...b, profile: 'bb-0123456789ab' }
+  const f = fixture(a, (available, save) =>
+    pairing(
+      available,
+      save,
+      async () => ({
+        url: 'https://login.invalid/',
+        poll: async () => true,
+        members: () => [{ did: b.identifier, read: true }],
+        approve: async () => candidate,
+        cancel: async () => {},
+      }),
+      async () => ({
+        ...candidate,
+        service: 'https://service.invalid',
+        role: 'writer',
+        secret: '0'.repeat(64),
+      }),
+    ),
+  )
+  await f.enable('one', (await f.state()).account)
+  const link = 'https://setup.invalid/#bb=' + '1'.repeat(64)
+  const { id } = await f.rpc.pair({ action: 'claim', link }, ctx)
+  for (const action of ['begin', 'poll', 'approve']) {
+    const { stage } = await f.rpc.pair({ action, id }, ctx)
+    assert.equal(stage, { begin: 'login', poll: 'approve', approve: 'connected' }[action])
+  }
+  assert.deepEqual(JSON.parse((await f.settings.get()).connection), [a, candidate])
+  assert.deepEqual(
+    (await f.state()).spaces.map((s) => s.groups.map((g) => g.enabled)),
+    [[true], [false]],
+  )
+  assert.equal((await f.rpc.pair({ action: 'claim', link }, ctx)).stage, 'conflict')
+})
+
+test('switching the compiled panel leaves the thread header and sharing destination alone', async (t) => {
+  const { JSDOM } = await import('jsdom')
+  const React = await import('react')
+  const { act, createElement: h } = React
+  globalThis.window = new JSDOM('<main></main>', { url: 'https://bb.invalid' }).window
+  globalThis.document = window.document
+  // bb's menu uses a portaled, focus-managed Radix layer.
+  for (const key of [
+    'Node',
+    'NodeFilter',
+    'Element',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLTextAreaElement',
+    'MutationObserver',
+    'CustomEvent',
+    'Event',
+    'getComputedStyle',
+  ])
+    globalThis[key] = window[key]
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', right.account)
+  const thread = f.thread('local', 'one')
+  const slots = {}
+  globalThis.__bbPluginRuntime = {
+    reactDom: await import('react-dom'),
+    radixDropdownMenu: await import('@radix-ui/react-dropdown-menu'),
+    react: React,
+    jsxRuntime: await import('react/jsx-runtime'),
+    pluginSdkApp: {
+      definePluginApp: (fn) => fn,
+      useRealtimeConnectionState: () => 'connected',
+      useRealtime() {},
+      useBbContext: () => ({ projectId: 'one' }),
+      useBbNavigate: () => ({ toPluginPanel: (_, options) => render(options.subPath) }),
+      experimental_Icon: () => null,
+      experimental_useSidebarThreads: () => ({
+        threads: [thread],
+        projects: [
+          { id: 'one', name: 'First' },
+          { id: 'two', name: 'Second' },
+        ],
+      }),
+      useRpc: () => ({
+        call: async (method) => {
+          assert.equal(method, 'state')
+          return f.state()
+        },
+      }),
+    },
+  }
+  ;(await import('./dist/app.js')).default({
+    slots: new Proxy({}, { get: (_, k) => (slot) => (slots[k] = slot.component) }),
+  })
+  const root = createRoot(document.querySelector('main'))
+  t.after(() => {
+    act(() => root.unmount())
+    window.close()
+  })
+  const render = (subPath) =>
+    root.render(
+      h(
+        React.Fragment,
+        null,
+        h(slots.navPanel, { subPath }),
+        h(slots.experimental_threadHeaderRow, { projectId: 'one', threadId: thread.id }),
+      ),
+    )
+  await act(async () => render(''))
+  const picker = () => document.querySelector('h2 button[aria-haspopup="menu"]')
+  assert.equal(picker().textContent, 'alpha')
+  await act(async () => {
+    picker().dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+    )
+  })
+  const items = [...document.querySelectorAll('[role="menuitemradio"]')]
+  assert.equal(items.length, 2)
+  assert.deepEqual(
+    items.map((item) => item.getAttribute('aria-checked')),
+    ['true', 'false'],
+  )
+  assert.match(items[0].textContent, /^alpha/)
+  assert.match(items[1].textContent, /^beta/)
+  assert.doesNotMatch(
+    document.querySelector('[role="menu"]').textContent,
+    /Add a Space|did:/,
+  )
+  await act(async () => items[1].click())
+  assert.equal(document.querySelector('[role="menu"]'), null)
+  assert.match(document.querySelector('h2').textContent, /^beta/)
+  assert.match(document.querySelector('.ds-visibility').textContent, /Auto · alpha/)
+  await act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((b) => b.textContent === 'Settings')
+      .click(),
+  )
+  assert.match(document.body.textContent, /bound to another Space/)
+  assert.doesNotMatch(document.body.textContent, /Create shared section/)
+  await act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((b) => b.textContent === 'Switch Space')
+      .click(),
+  )
+  assert.equal(picker().textContent, 'alpha')
+  assert.match(document.body.textContent, /Automatic sharing on/)
+  await act(async () => render('project-two'))
+  assert.equal(picker().textContent, 'beta')
+  await act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((b) => b.textContent === 'History')
+      .click(),
+  )
+  assert.equal(picker().textContent, 'beta')
+  assert.match(document.querySelector('.ds-visibility').textContent, /Auto · alpha/)
+  await f.turn(thread)
+  assert.deepEqual(f.sent, [[a.space, 'local']])
+})
+
+test('rapid removal and restoration cannot resurrect consent', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', right.account)
+  await Promise.all([
+    f.settings.experimental_set({ connection: JSON.stringify(b) }),
+    f.settings.experimental_set({ connection: JSON.stringify([a, b]) }),
+  ])
+  assert.equal(f.kv.has('share:one'), false)
+  assert.equal(f.kv.has('share:two'), true)
+})
+
+test('reader RPC uses the exact active connection and client caller', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  const target = {
+    space: a.space,
+    repo: a.identifier,
+    collection: 'at.droidspace.project.thread',
+    rkey: 'example',
+  }
+  const request = { action: 'read', me: a.identifier, target }
+  let reads = 0
+  f.hooks.projectState = (c) => {
+    reads++
+    assert.equal(c.space, a.space)
+    const { space, ...record } = target
+    return {
+      snapshot: {
+        space,
+        records: [
+          {
+            ...record,
+            value: {
+              $type: target.collection,
+              title: 'Demo',
+              createdAt: '2026-02-01T00:00:00.000Z',
+            },
+          },
+        ],
+      },
+      revisions: new Map([[identity(target), 'revision']]),
+    }
+  }
+  const call = (binding, caller = ctx) => f.rpc.conversation({ binding, request }, caller)
+  assert.equal(await call(right.target), null)
+  assert.equal(
+    await call({ ...left.target, connectionId: right.target.connectionId }),
+    null,
+  )
+  assert.equal(
+    await call(left.target, { ...ctx, experimental_caller: { kind: 'agent' } }),
+    null,
+  )
+  assert.equal(reads, 0)
+  assert.equal((await call(left.target)).item.text, 'Demo')
+  await f.rpc.disconnect(left.target, ctx)
+  assert.equal(await call(left.target), null)
+  assert.equal(reads, 1)
+})
+
+test('a receipt belongs to the publishing project and is not a retry grant', async () => {
+  const f = fixture()
+  const [left] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  const thread = f.thread('Finding evidence', 'one')
+  await f.turn(thread)
+  assert.equal(f.hooks.draft.title, 'Finding evidence')
+  const [own, other] = (await f.state()).spaces
+  assert.equal(own.groups[0].recent[0].state, 'published')
+  assert.deepEqual(other.groups[0].recent, [])
+  await f.turn(thread)
+  assert.equal(f.sent.length, 1)
+})
+
+test('only opted-in disconnects offer a local shortcut, with fresh review and no inherited sharing', async () => {
+  const f = fixture(a)
+  const view = await f.state()
+  await f.enable('one', view.account)
+  assert.equal(await f.rpc.disconnect({ ...view.target, remember: true }, ctx), true)
+  const { saved } = await f.state()
+  assert.equal(saved.length, 1)
+  assert.ok(!JSON.stringify(saved).includes(a.profile))
+  const { id } = saved[0]
+  const call = (action, token) => f.rpc.reconnect({ action, id, token }, ctx)
+  assert.equal(await call('confirm', 'no'), false)
+  const first = await call('review')
+  assert.deepEqual(first.readers, [a.identifier])
+  f.hooks.extra = true
+  assert.equal(await call('confirm', first.token), false)
+  const second = await call('review')
+  f.hooks.manage = true
+  assert.equal(await call('confirm', second.token), false)
+  const owner = await call('review')
+  assert.equal(owner.manage, true)
+  assert.equal(await call('confirm', owner.token), true)
+  assert.equal((await f.state()).canManage, true)
+  assert.equal(await call('confirm', second.token), false)
+  const after = await f.state()
+  assert.deepEqual(after.groups, [])
+  assert.deepEqual(after.saved, [])
+  assert.equal(await f.rpc.disconnect(after.target, ctx), true)
+  assert.deepEqual((await f.state()).saved, [])
+})
+
+test('cross-project section requires audience consent and never falls back to another Space', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', right.account)
+  const sectionId = f.kv.get('share:one').sectionId
+  const root = f.thread('moved', 'two', null, sectionId)
+  const child = f.thread('child', 'two', root.id)
+  const scope = {
+    projectId: 'one',
+    ...left.account,
+    sectionId,
+    anyProject: true,
+    consent: true,
+  }
+  await f.turn(root)
+  assert.equal(await f.rpc.scope({ ...scope, consent: false }, ctx), false)
+  assert.equal(await f.rpc.scope({ ...scope, readers: [] }, ctx), false)
+  assert.deepEqual(f.sent, [])
+  assert.equal(await f.rpc.scope(scope, ctx), true)
+  await f.turn(root)
+  await f.turn(child)
+  await f.turn(f.thread('unrelated', 'third', null, null))
+  await f.turn(f.thread('private', 'two', root.id, 'private'))
+  await f.turn(f.thread('another', 'third', root.id))
+  assert.deepEqual(f.sent, [
+    [a.space, 'moved'],
+    [a.space, 'child'],
+  ])
+  for (const thread of [root, child]) {
+    const status = JSON.parse(
+      await f.tools.droidspace_status.execute(
+        {},
+        {
+          threadId: thread.id,
+          projectId: thread.projectId,
+          signal: new AbortController().signal,
+        },
+      ),
+    )
+    assert.equal(status.sharing, 'configured')
+    assert.equal(status.recent.length, 1)
+  }
+  assert.equal(await f.rpc.scope({ ...scope, anyProject: false }, ctx), true)
+  await f.turn(f.thread('later', 'two', null, sectionId))
+  assert.equal(f.sent.length, 2)
+})
+
+test('mirror turns never publish, even inside an enabled section', async () => {
+  const f = fixture(a)
+  assert.equal(await f.enable('one', (await f.state()).account), true)
+  const mirror = f.thread('viewer', 'one')
+  mirror.providerId = 'droidspace-mirror'
+  await f.turn(mirror)
+  const changed = f.thread('changed', 'one')
+  f.start(changed)
+  changed.providerId = 'droidspace-mirror'
+  await f.idle(changed)
+  await f.turn(f.thread('normal', 'one'))
+  assert.deepEqual(f.sent, [[a.space, 'normal']])
+})
+
+test('native mirrors reauthorize, deduplicate, respect archives and never copy transcript data', async () => {
+  const f = fixture([a, b])
+  const ref = {
+    repo: b.identifier,
+    rkey: 'same-key',
+    collection: 'at.droidspace.project.thread',
+  }
+  f.hooks.records = [
+    { ...ref, value: { title: 'Personal text' } },
+    { ...ref, repo: a.identifier },
+  ]
+  const [left, right] = (await f.state()).spaces
+  const input = {
+    binding: left.target,
+    projectId: 'garden',
+    repo: ref.repo,
+    rkey: ref.rkey,
+    title: 'Local title',
+    consent: true,
+  }
+  const run = (changes = {}) => f.rpc.mirror({ ...input, ...changes }, ctx)
+  assert.equal(await run({ repo: a.identifier }), null)
+  assert.equal(await run({ rkey: 'unknown' }), null)
+  assert.equal(await run({ binding: right.target }), null)
+  assert.equal(
+    await f.rpc.mirror(input, { ...ctx, experimental_caller: { kind: 'plugin' } }),
+    null,
+  )
+  assert.equal(f.threads.size, 0)
+  const [first, second] = await Promise.all([run(), run()])
+  assert.equal(first.created, true)
+  assert.equal(second.created, false)
+  assert.equal(first.id, second.id)
+  const t = f.threads.get(first.id)
+  assert.equal(t.title, 'Shared · Local title')
+  assert.equal(t.prompt, 'Open shared conversation')
+  assert.equal(t.providerId, 'droidspace-mirror')
+  assert.doesNotMatch(JSON.stringify(t), /Personal text|did:|same-key/)
+  t.archivedAt = Date.now()
+  assert.equal((await run()).archived, true)
+  assert.equal(f.threads.size, 1)
+  const next = await run({ projectId: 'garden2' })
+  assert.notEqual(next.id, first.id)
+  const [one, two] = (await f.state()).spaces
+  assert.equal(one.mirrors.length, 2)
+  assert.equal(two.mirrors.length, 0)
+  f.hooks.records = []
+  assert.equal(await run(), null)
+  assert.deepEqual((await f.state()).spaces[0].mirrors, [])
+  assert.deepEqual(f.sent, [])
+})
+
+test('disconnect during a mirror request cancels creation', async () => {
+  const f = fixture(a)
+  const binding = (await f.state()).target
+  const repo = b.identifier,
+    rkey = 'remote'
+  f.hooks.records = [{ repo, rkey, collection: 'at.droidspace.project.thread' }]
+  f.hooks.history = () => f.settings.experimental_set({ connection: '' })
+  assert.equal(
+    await f.rpc.mirror(
+      { binding, projectId: 'garden', repo, rkey, title: 'Local title', consent: true },
+      ctx,
+    ),
+    null,
+  )
+  assert.equal(f.threads.size, 0)
+})
+
+test('shared exchanges use native prompts and scoped bridge replies with durable receipts', async () => {
+  const { registerMirror, timelinePairs } = await import('./mirrors.ts')
+  const repo = b.identifier
+  const target = {
+    repo,
+    space: a.space,
+    collection: 'at.droidspace.project.thread',
+    rkey: 'thread',
+  }
+  const common = { thread: target, kind: 'exchange', createdAt: '2026-01-02T00:00:00Z' }
+  const collection = 'at.droidspace.project.message'
+  const prompt = {
+    repo,
+    collection,
+    rkey: 'question',
+    value: { ...common, speaker: 'user', text: 'Hello' },
+  }
+  const answer = {
+    repo,
+    collection,
+    rkey: 'answer',
+    value: {
+      ...common,
+      speaker: 'assistant',
+      replyTo: { ...target, collection, rkey: 'question' },
+      text: '**Markdown**\n```ui\nhello\n```',
+    },
+  }
+  const pairs = timelinePairs(
+    target,
+    [answer, prompt, { ...answer, repo: a.identifier }],
+    '@bob.test',
+  )
+  assert.equal(pairs.length, 1)
+  assert.equal(pairs[0].reply, '**Markdown**\n```text\nhello\n```')
+  assert.equal(timelinePairs(target, [answer], 'Bob').length, 0)
+  const calls = [],
+    kv = new Map()
+  const thread = {
+    id: 'mirror',
+    projectId: 'garden',
+    providerId: 'droidspace-mirror',
+    originPluginId: 'droidspace',
+    status: 'idle',
+  }
+  let idle, options
+  const bb = {
+    events: {
+      on(_, fn) {
+        idle = fn
+      },
+    },
+    providers: {
+      register(p) {
+        options = p.deriveProviderOptions
+      },
+    },
+    storage: { kv },
+    sdk: {
+      threads: {
+        get: async () => thread,
+        send: async (command) => {
+          calls.push(command)
+          const context = { threadId: thread.id, projectId: thread.projectId }
+          assert.equal(options({ ...context, projectId: 'other' }).exchange, null)
+          const { exchange } = options(context)
+          assert.equal(exchange.prompt, command.input[0].text)
+          idle({ thread, lastAssistantText: exchange.reply })
+        },
+      },
+    },
+  }
+  const run = () =>
+    registerMirror(bb)(thread.id, thread.projectId, 'digest', pairs, () => true)
+  assert.equal(await run(), 'ready')
+  assert.equal(await run(), 'ready')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].input[0].text, '@bob.test · Shared prompt\n\nHello')
+  assert.deepEqual(calls[0].input[0].mentions, [])
+  assert.equal(options({ threadId: thread.id, projectId: thread.projectId }).exchange, null)
+  kv.clear()
+  bb.sdk.threads.send = async () => idle({ thread, lastAssistantText: 'wrong' })
+  assert.equal(await run(), 'interrupted')
+  assert.equal(await run(), 'interrupted')
+})
+
+test('thread diagnostics distinguish uncertain delivery from matching records without disclosure or retry', async () => {
+  const f = fixture(a)
+  await f.enable('one', (await f.state()).account)
+  const thread = f.thread('privateText', 'one')
+  const context = {
+    threadId: thread.id,
+    projectId: 'one',
+    signal: new AbortController().signal,
+  }
+  const call = async (name) => JSON.parse(await f.tools[name].execute({}, context))
+  await f.turn(f.thread('sibling', 'one'))
+  f.hooks.dispatch = () => {
+    throw Error('sensitive server detail')
+  }
+  await f.turn(thread)
+  let reads = 0
+  f.hooks.history = () => {
+    reads++
+  }
+  const local = await call('droidspace_status')
+  assert.equal(local.recent.length, 1)
+  assert.equal(local.recent[0].state, 'unconfirmed')
+  assert.equal(local.recent[0].failedAt, 'append')
+  assert.deepEqual(JSON.parse((await f.tools.cli.run(['status'], context)).stdout), local)
+  assert.equal(reads, 0)
+  const missing = await call('droidspace_check')
+  assert.equal(missing.linked, false)
+  assert.equal(missing.recent[0].replyFound, false)
+  const turn = f.kv.get('publication:receipts:v1')[0].turnKey
+  const ref = {
+    space: a.space,
+    repo: a.identifier,
+    collection: 'at.droidspace.project.thread',
+    rkey: turn.split(':')[0],
+  }
+  const message = {
+    repo: a.identifier,
+    collection: 'at.droidspace.project.message',
+    value: { thread: ref, kind: 'exchange', text: 'untrusted remote content' },
+  }
+  f.hooks.records = [
+    { ...ref, value: {} },
+    { ...message, rkey: turn + ':q' },
+    { ...message, repo: b.identifier, rkey: turn + ':r' },
+  ]
+  const partial = await call('droidspace_check')
+  assert.equal(partial.linked, true)
+  assert.equal(partial.recent[0].promptFound, true)
+  assert.equal(partial.recent[0].replyFound, false)
+  f.hooks.records.push({ ...message, rkey: turn + ':r' })
+  const remote = await call('droidspace_check')
+  assert.equal(remote.recent[0].replyFound, true)
+  assert.doesNotMatch(
+    JSON.stringify([local, remote]),
+    /privateText|sibling|sensitive|untrusted|did:|private-alpha/,
+  )
+  assert.deepEqual(await call('droidspace_status'), local)
+  assert.deepEqual(f.sent, [[a.space, 'sibling']])
+  f.hooks.extra = true
+  assert.deepEqual(await call('droidspace_check'), { access: 'unverified' })
+  assert.equal(reads, 3)
+  assert.equal((await f.tools.cli.run(['check', 'other'], context)).exitCode, 2)
+})
+
+test('a filtered reply reaches status and panel state as a category only', async () => {
+  const f = fixture(a)
+  const { account } = await f.state()
+  await f.enable('one', account)
+  const policy = { secret: 'skip', 'local-path': 'redact', 'private-address': 'share' }
+  const { sectionId } = f.kv.get('share:one')
+  const change = { ...account, projectId: 'one', sectionId, policy, consent: true }
+  assert.equal(await f.rpc.filter(change, { ...ctx, experimental_caller: {} }), false)
+  assert.equal(await f.rpc.filter({ ...change, readers: [] }, ctx), false)
+  assert.equal(await f.rpc.filter(change, ctx), true)
+  const input = contract.filter.input
+  assert.ok(input.safeParse(change).success)
+  assert.ok(!input.safeParse({ ...change, policy: { ...policy, secret: 'share' } }).success)
+  const thread = f.thread('password=hunter2', 'one')
+  await f.turn(thread)
+  assert.deepEqual(f.sent, [])
+  const context = { threadId: thread.id, projectId: 'one' }
+  const { stdout } = await f.tools.cli.run(['status'], context)
+  const [recent] = JSON.parse(stdout).recent
+  assert.equal(recent.state, 'skipped')
+  assert.equal(recent.reason, 'secret')
+  assert.match(recent.explanation, /password, key or token/)
+  const state = contract.state.output.parse(await f.state())
+  const [group] = (state.spaces?.[0] ?? state).groups
+  assert.equal(group.recent[0].reason, 'secret')
+  assert.deepEqual(group.policy, policy)
+  assert.ok(!(stdout + JSON.stringify([state, ...f.kv])).includes('hunter2'))
+})
+
+test('thread diagnostics discard results after a move during a read', async () => {
+  const f = fixture(a)
+  await f.enable('one', (await f.state()).account)
+  const t = f.thread('private', 'one')
+  const context = { threadId: t.id, projectId: 'one' }
+  f.hooks.history = () => {
+    t.sectionId = 'elsewhere'
+  }
+  const result = JSON.parse(await f.tools.droidspace_check.execute({}, context))
+  assert.ok(result.error)
+  assert.equal(result.recent, undefined)
+  assert.equal(
+    JSON.parse(await f.tools.droidspace_status.execute({}, context)).sharing,
+    'outside-section',
+  )
+})
+
+test('write diagnostics retain only safe HTTP and RPC details, in both tools', async () => {
+  const f = fixture(a)
+  await f.enable('one', (await f.state()).account)
+  for (const code of ['Forbidden', 'sensitive payload']) {
+    const thread = f.thread(code, 'one')
+    f.hooks.write = () => {
+      throw Object.assign(Error('private prompt'), {
+        response: { status: 403, headers: { authorization: 'private token' } },
+        error: code,
+      })
+    }
+    await f.turn(thread)
+    const ctx = { threadId: thread.id, projectId: 'one' }
+    const expected = { code: code === 'Forbidden' ? code : 'Unknown', status: 403 }
+    for (const name of ['droidspace_status', 'droidspace_check']) {
+      const result = JSON.parse(await f.tools[name].execute({}, ctx))
+      assert.equal(result.recent[0].failedAt, 'write')
+      assert.deepEqual(result.recent[0].failure, expected)
+    }
+    assert.doesNotMatch(
+      JSON.stringify(f.kv.get('publication:receipts:v1')),
+      /private|sensitive/,
+    )
+  }
+})
+
+test('repair checks only the selected writer from the panel and rejects stale approvals', async () => {
+  const f = fixture()
+  const [left, right] = (await f.state()).spaces
+  const binding = left.target
+  const checked = []
+  f.hooks.registration = ({ space }) => {
+    checked.push(space)
+    return { state: 'removed' }
+  }
+  const external = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'external' } }
+  assert.equal((await f.rpc.repair({ binding }, external)).status, 'denied')
+  const mixed = { ...binding, connectionId: right.target.connectionId }
+  assert.equal((await f.rpc.repair({ binding: mixed }, ctx)).status, 'unavailable')
+  const approval = { id: 'stale', callback: 'private' }
+  assert.equal((await f.rpc.repair({ binding, approval }, ctx)).status, 'expired')
+  assert.deepEqual(checked, [])
+  assert.deepEqual(await f.rpc.repair({ binding }, ctx), { status: 'removed' })
+  assert.deepEqual(checked, [a.space])
+  assert.deepEqual(f.sent, [])
+})
+
+test('repair preflight reports only the stage and never runs outside the section', async () => {
+  const f = fixture(a)
+  await f.enable('one', (await f.state()).account)
+  const thread = f.thread('test', 'one')
+  const run = (threadId) =>
+    f.tools.cli.run(['check-repair'], {
+      threadId,
+      projectId: 'one',
+      signal: ctx.experimental_signal,
+    })
+  let calls = 0
+  f.hooks.registration = () => {
+    calls++
+    throw new TypeError('private')
+  }
+  assert.deepEqual(JSON.parse((await run('unknown')).stdout), {
+    sharing: 'outside-section',
+  })
+  assert.deepEqual(JSON.parse((await run(thread.id)).stdout), {
+    status: 'registration-TypeError',
+  })
+  assert.equal(calls, 1)
+})
+
+test('watch delivers new exchanges through native idle turns with the panel closed and never replays old or local activity', async () => {
+  const f = fixture(a)
+  const binding = (await f.state()).target
+  const repo = b.identifier,
+    projectId = 'garden'
+  const ref = {
+    space: a.space,
+    repo,
+    rkey: 'thread',
+    collection: 'at.droidspace.project.thread',
+  }
+  const msg = 'at.droidspace.project.message'
+  const records = (f.hooks.records = [{ ...ref, value: { title: 'Example' } }])
+  const input = {
+    binding,
+    projectId,
+    repo,
+    rkey: ref.rkey,
+    title: 'Example',
+    consent: true,
+  }
+  function addPair(key) {
+    const q = { space: a.space, repo, collection: msg, rkey: key + '-q' }
+    const common = { thread: ref, kind: 'exchange', createdAt: '2026-01-01T00:00:00Z' }
+    records.push({ ...q, value: { ...common, speaker: 'user', text: 'prompt ' + key } })
+    records.push({
+      ...q,
+      rkey: key + '-a',
+      value: { ...common, speaker: 'assistant', text: 'reply ' + key, replyTo: q },
+    })
+  }
+  addPair('old')
+  const { id } = await f.rpc.mirror(input, ctx)
+  let reads = 0
+  f.hooks.history = () => {
+    reads++
+  }
+  await f.sweep()
+  assert.equal(reads, 0)
+  assert.equal((await f.rpc.mirror({ ...input, watch: true }, ctx)).id, id)
+  assert.equal((await f.state()).mirrors[0].watching, true)
+  assert.doesNotMatch(
+    JSON.stringify(f.kv.get('watch:' + id)),
+    /title|prompt|reply|did:web:/,
+  )
+  await f.sweep()
+  assert.deepEqual(f.imports, [])
+  records.push({
+    repo: a.identifier,
+    rkey: 'my-reply',
+    collection: msg,
+    value: { thread: ref, kind: 'answer', text: 'Mine' },
+  })
+  await f.sweep()
+  assert.deepEqual(f.imports, [])
+  addPair('new')
+  await f.sweep()
+  await f.sweep()
+  assert.deepEqual(
+    f.imports.map((i) => [i.threadId, i.reply]),
+    [[id, 'reply new']],
+  )
+  assert.deepEqual(f.sent, [])
+  const t = f.threads.get(id)
+  t.archivedAt = Date.now()
+  addPair('later')
+  await f.sweep()
+  t.archivedAt = null
+  const metadata = t.pluginMetadata
+  t.pluginMetadata = { ...metadata, mirror: 'unrelated' }
+  await f.sweep()
+  t.pluginMetadata = metadata
+  assert.equal(f.imports.length, 1)
+  assert.equal(await f.rpc.stopWatching({ binding, id, projectId: 'other' }, ctx), false)
+  assert.equal(await f.rpc.stopWatching({ binding, id, projectId }, ctx), true)
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+  assert.ok(f.threads.has(id))
+  assert.ok(!(await f.state()).mirrors[0].watching)
+})
+
+test('a reply watch never sends to the local agent and disconnect cancels an in-flight check', async () => {
+  const f = fixture(a)
+  const binding = (await f.state()).target
+  const local = f.thread('real', 'garden')
+  const repo = a.identifier
+  const ref = {
+    space: a.space,
+    repo,
+    rkey: 'mine',
+    collection: 'at.droidspace.project.thread',
+  }
+  const records = (f.hooks.records = [{ ...ref, value: { title: 'Example' } }])
+  const reply = {
+    repo: b.identifier,
+    rkey: 'existing',
+    collection: 'at.droidspace.project.message',
+    value: { kind: 'answer', thread: ref, text: 'private reply' },
+  }
+  const input = {
+    binding,
+    projectId: local.projectId,
+    repo,
+    rkey: ref.rkey,
+    title: 'Example',
+    consent: true,
+    watch: true,
+  }
+  assert.equal(await f.rpc.mirror(input, ctx), null)
+  records.push(reply)
+  const { id } = await f.rpc.mirror(input, ctx)
+  assert.notEqual(id, local.id)
+  await f.sweep()
+  assert.deepEqual(f.imports, [])
+  records.push({ ...reply, rkey: 'another' })
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+  assert.equal(f.imports[0].threadId, id)
+  assert.doesNotMatch(f.imports[0].reply, /private reply/)
+  records.push({ ...reply, rkey: 'late' })
+  f.hooks.history = () => f.settings.experimental_set({ connection: '' })
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+  assert.equal(f.kv.has('watch:' + id), false)
+  assert.deepEqual(f.sent, [])
+})
+
+test('member names ignore oversized identity documents', async (t) => {
+  // A valid document, so only the limit can reject it. See src/bounded.mjs.
+  let aliases = 0
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const url = new URL(input.url ?? input)
+    const host = url.hostname
+    if (url.pathname === '/.well-known/atproto-did') return new Response('did:web:' + host)
+    return Response.json({
+      id: 'did:web:' + host,
+      alsoKnownAs: [
+        'at://' + host,
+        ...Array.from({ length: aliases }, (_, i) => 'https://a.test/' + i),
+      ],
+    })
+  })
+  const { rpc } = fixture([], undefined, true)
+  const name = async (host) => {
+    const space = 'at:space/did:web:' + host + '/at.droidspace.project/garden'
+    return (await rpc.pair({ action: 'describe', space }, ctx)).handles['did:web:' + host]
+  }
+  assert.equal(await name('small.droidspace.test'), '@small.droidspace.test')
+  aliases = 1100
+  assert.equal(await name('large.droidspace.test'), '')
+})

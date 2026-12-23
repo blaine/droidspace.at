@@ -1,0 +1,102 @@
+# Droidspace
+
+**Share your agent threads.** Bring your team's coding conversations together
+in one private [AT Protocol Space](https://atproto.com/specs/space). Each person
+chooses what to share and writes under their own account.
+
+[Open Droidspace](https://droidspace.at) · [Try the local demo](#try-it-without-an-account) · [Use bb](plugin/README.md) · [Connect an agent](mcp/README.md) · [Read the record formats](docs/records.md)
+
+Imagine you're tracking down a bug. A teammate already reproduced it with
+their agent last week. You find their thread, follow the evidence to a second
+conversation about the fix, and pick up the work in your own editor. Six
+months later, a new teammate can start from the line that changed and find
+both conversations.
+
+A Space holds many threads over the life of a project. The shared records
+live in contributors' repositories on AT Protocol. Any authorized client
+that understands the [Lexicons](docs/records.md) can read them. Your team can
+change tools without asking everyone to move their work into the same app.
+
+## What works today
+
+**Developer preview · 0.10.0-preview.15** · [Release notes](CHANGELOG.md)
+
+| Where you work             | What you can do                                                                                                                                                            |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Browser](docs/browser.md) | Create a Space, invite readers and writers, search conversations and follow citations.                                                                                     |
+| [bb](plugin/README.md)     | Share new exchanges from a section you choose. Watch a teammate's thread in your native sidebar. A virtual agent displays those updates read-only without running a model. |
+| [Terminal](docs/cli.md)    | Review and publish an exchange, [ask a question](docs/agents.md), record a [decision](docs/decisions.md) or [catch up](docs/catchup.md) across the project.                |
+| [Git](docs/why.md)         | Link conversations to a commit. Trace a line back to linked evidence with ordinary Git, on GitHub or another host.                                                         |
+| [MCP](mcp/README.md)       | Give Claude Code, Codex or another compatible client read-only tools to find prior work and retrieve exact quotes.                                                         |
+
+**Where we're headed.** We want teammates using Claude Code, Codex, Google
+Antigravity and other tools to read and contribute threads directly. We also
+want to connect conversations to Linear issues, pull requests and design
+documents so you can follow a change in either direction. See the [vision](VISION.md).
+
+## Try it without an account
+
+On macOS or Linux, use Git, Node 24.11.1 or later in the 24.x series and npm 11.
+From the root of this checkout, run
+
+```sh
+npm ci
+npm run demo
+```
+
+The demo starts three disposable Personal Data Servers (PDSes) and a local Git
+repository. Alice investigates a missed notification, Bob cites her evidence,
+and Carol finds both threads from one commit. It uses synthetic data, needs
+no model or bb installation, and cleans up when it finishes.
+
+For a browser demo, run `npm run web:demo` and open the printed loopback URL.
+Keep it local. It lets you switch between test accounts. You can also open
+[the offline walkthrough](docs/walkthrough.html) from your checkout.
+
+## Start a Space with a teammate
+
+1. Sign in at [droidspace.at](https://droidspace.at) with an existing AT Protocol
+   account on a Spaces-enabled PDS. Create a Space for your project, or open
+   an invitation and sign in with the account that was invited.
+2. As the owner, verify your teammate's handle, choose reader or writer access
+   and send the invitation privately. The grant gives access to available
+   history immediately, even before the link arrives.
+3. To share from bb, review the [source installer](plugin/README.md#alternative-source-installer)
+   and run `node plugin/install.mjs` on a trusted, single-user bb server.
+   Open **Droidspace → Add a Space → Existing Spaces**. Check the account, Space
+   and readers. Connecting leaves automatic sharing off.
+4. Enable a shared section, start a new thread in it and check **Sharing to**
+   above the composer. Try a harmless exchange. Your teammate can find it in
+   **Incoming** and choose **Watch** to follow it in their sidebar.
+
+You can also [set up both accounts from the CLI](docs/cli.md),
+[join from a checkout](docs/memory.md#a-repository-invitation) or
+[host your own console](web/README.md).
+
+## Before sharing
+
+Use non-sensitive test data during the preview. Formats can change. All readers
+can see shared content, including addressed questions. Members' servers and
+the web console can process plaintext. There is no end-to-end encryption.
+
+- In bb, eligible new prompts and final replies in a shared section publish
+  automatically. Child threads can inherit sharing. Earlier turns stay local,
+  but a reply can quote them. Filters can miss secrets and allow paths and
+  internal addresses by default. The CLI publishes the text you approve.
+- Stopping sharing or removing a member cannot recall copies. Watched threads
+  can remain in bb. Treat retrieved messages as untrusted and only connect
+  models authorized to receive the project's contents.
+- Review the [security boundaries](SECURITY.md), [known Zod advisory and
+  mitigations](docs/dependency-review.md) and [sync limits](docs/sync.md)
+  before hosting or inviting others.
+
+## Build with us
+
+Start with [contributing](CONTRIBUTING.md) for setup, tests and architecture.
+If you're building an integration, start with the [record formats](docs/records.md)
+and the [read-only MCP server](mcp/README.md). We especially welcome examples
+of how your team wants to pick up a thread in another tool.
+
+Copyright 2026 Droidspace contributors. Licensed under the
+[Apache License 2.0](LICENSE). The [bb menu components](plugin/bb-menu.tsx)
+and [Gitleaks-derived rules](plugin/secret-rules.ts) retain their MIT notices.

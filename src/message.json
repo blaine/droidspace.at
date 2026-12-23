@@ -1,0 +1,76 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.project.message",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "createdAt",
+          "thread",
+          "speaker",
+          "text",
+          "kind"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "thread": {
+            "type": "ref",
+            "ref": "at.droidspace.project.defs#recordRef"
+          },
+          "speaker": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "maxGraphemes": 4096
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "exchange",
+              "observation",
+              "alternative",
+              "question",
+              "answer",
+              "decision"
+            ]
+          },
+          "replyTo": {
+            "type": "ref",
+            "ref": "at.droidspace.project.defs#pinnedRef"
+          },
+          "citations": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 64,
+            "items": {
+              "type": "ref",
+              "ref": "at.droidspace.project.defs#pinnedRef"
+            }
+          },
+          "to": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 64,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
+          }
+        }
+      }
+    }
+  }
+}

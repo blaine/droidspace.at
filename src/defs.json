@@ -1,0 +1,65 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.project.defs",
+  "defs": {
+    "recordRef": {
+      "type": "object",
+      "required": [
+        "space",
+        "repo",
+        "collection",
+        "rkey"
+      ],
+      "properties": {
+        "space": {
+          "type": "string",
+          "format": "space-ref"
+        },
+        "repo": {
+          "type": "string",
+          "format": "did"
+        },
+        "collection": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "rkey": {
+          "type": "string",
+          "format": "record-key"
+        }
+      }
+    },
+    "pinnedRef": {
+      "type": "object",
+      "required": [
+        "space",
+        "repo",
+        "collection",
+        "rkey",
+        "cid"
+      ],
+      "properties": {
+        "space": {
+          "type": "string",
+          "format": "space-ref"
+        },
+        "repo": {
+          "type": "string",
+          "format": "did"
+        },
+        "collection": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "rkey": {
+          "type": "string",
+          "format": "record-key"
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid"
+        }
+      }
+    }
+  }
+}

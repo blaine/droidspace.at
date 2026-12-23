@@ -1,0 +1,45 @@
+{
+  "name": "bb-plugin-droidspace",
+  "version": "0.10.0-preview.15",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.216"
+  },
+  "bb": {
+    "name": "Droidspace",
+    "branding": {
+      "icon": "./mark.svg"
+    },
+    "description": "Search project history and share new exchanges from an opted-in section.",
+    "skills": ["skills"],
+    "server": "./server.ts",
+    "host": "./host.ts",
+    "app": "./app.tsx"
+  },
+  "scripts": {
+    "verify": "node ../scripts/verify-plugin.mjs",
+    "build": "tsc && bb plugin build",
+    "test": "npm run build && node --test *.test.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.245",
+    "@radix-ui/react-dropdown-menu": "2.2.1",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "jsdom": "^29.1.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.7.0"
+  },
+  "license": "Apache-2.0"
+}

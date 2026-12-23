@@ -1,0 +1,29 @@
+.ds-history {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ds-history button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ds-history button[aria-pressed='true'] {
+  background: var(--ink);
+  color: white;
+}
+.ds-history-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+}
+.ds-history-text {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  line-height: 1.55;
+}
+.ds-history-title {
+  justify-self: start;
+  color: var(--accent);
+  font-size: 1rem;
+}

@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Droidspace · Share your agent threads on AT Protocol</title>
+    <meta
+      name="description"
+      content="Share coding agent threads in a private AT Protocol Space. Build a project history together, then use it across your team’s tools."
+    />
+    <meta
+      property="og:title"
+      content="Droidspace · Share your agent threads on AT Protocol"
+    />
+    <meta
+      property="og:description"
+      content="One private Space for your team’s coding conversations. Share under your own account and pick up the work in another tool."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg
+          aria-hidden="true"
+          width="37"
+          height="37"
+          viewBox="0 0 40 40"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.4"
+        >
+          <circle cx="20" cy="20" r="13" />
+          <ellipse
+            cx="20"
+            cy="20"
+            rx="21"
+            ry="6"
+            transform="rotate(-39 20 20)"
+            fill="var(--paper)"
+          />
+          <circle cx="20" cy="20" r="4" fill="currentColor" />
+        </svg>
+        Droidspace
+      </div>
+      <div id="actions"></div>
+    </header>
+    <div id="alerts" role="alert" aria-atomic="true"></div>
+    <main>
+      <div hidden id="intro">
+        <div class="eyebrow">AT Protocol Spaces</div>
+        <h1>One project.<br />Many <em>threads.</em></h1>
+        <p>
+          A Space keeps your team’s conversations, decisions and commits together. Manage
+          access, explore history and connect bb to work with your coding agents.
+        </p>
+        <svg
+          id="orbit"
+          aria-hidden="true"
+          viewBox="0 0 408 212"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+        >
+          <defs>
+            <clipPath id="planet"><circle cx="204" cy="105" r="72" /></clipPath>
+            <pattern
+              id="hatch"
+              width="6"
+              height="6"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(34)"
+            >
+              <path d="M0 0v6" stroke-width="2" />
+            </pattern>
+            <path
+              id="spark"
+              d="M0 -12Q1 0 12 0Q1 1 0 12Q-1 1 -12 0Q-1 -1 0 -12Z"
+              fill="currentColor"
+            />
+          </defs>
+          <g transform="rotate(-18 204 105)">
+            <ellipse cx="204" cy="105" rx="201" ry="43" stroke-dasharray="3 6" />
+            <ellipse cx="204" cy="105" rx="164" ry="32" />
+            <circle cx="204" cy="105" r="72" fill="var(--planet)" />
+            <g clip-path="url(#planet)">
+              <path
+                d="M130 147Q238 180 266 47L315 188H138Z"
+                fill="url(#hatch)"
+                stroke="none"
+              />
+              <path d="M143 62q38 22 121 0M133 92q58 23 143 0" />
+            </g>
+            <path d="M40 105a164 32 0 0 0 328 0" stroke="var(--paper)" stroke-width="9" />
+            <path d="M40 105a164 32 0 0 0 328 0" />
+            <circle cx="83" cy="83.5" r="12" fill="var(--sun)" />
+            <circle cx="342" cy="122" r="17" fill="var(--lime)" />
+            <circle cx="337" cy="118" r="4" fill="currentColor" />
+          </g>
+          <use href="#spark" x="80" y="47" />
+          <use href="#spark" x="313" y="162" />
+          <circle cx="49" cy="83" r="3" fill="currentColor" />
+          <circle cx="340" cy="144" r="2" fill="currentColor" />
+        </svg>
+        <details>
+          <summary>New to Spaces?</summary>
+          <p>
+            Use your AT Protocol account. Your personal data server (PDS) handles sign-in.
+          </p>
+          <dl>
+            <dt>Starting a project</dt>
+            <dd>
+              Choose Create and pick a short project key. You’ll confirm after sign-in.
+            </dd>
+            <dt>Already the owner</dt>
+            <dd>Choose Manage and use the original key and owner account.</dd>
+            <dt>Invited by a teammate</dt>
+            <dd>
+              Choose Join and verify the Space address with the owner. You’ll need
+              membership as well as the link.
+            </dd>
+          </dl>
+        </details>
+      </div>
+      <section id="view" aria-label="Project controls" tabindex="-1">
+        <p role="status" class="loading">Opening console…</p>
+        <noscript>
+          <p>Enable JavaScript and reload to manage your Spaces.</p>
+        </noscript>
+      </section>
+    </main>
+    <template id="landing">
+      <div class="hero">
+        <div>
+          <div class="eyebrow">Built on AT Protocol Spaces</div>
+          <h1>Share your <br />agent <em>threads.</em></h1>
+          <p>
+            Bring your team’s coding conversations together in one private project Space.
+            You choose which threads to share under your own account. Teammates can follow
+            along and build on your work with the tools they like.
+          </p>
+          <div class="start">
+            <button type="button" class="primary" id="create">Create a Space</button>
+            <button type="button" class="plain" id="explore">See how it works ↓</button>
+          </div>
+        </div>
+        <svg
+          class="universe"
+          aria-hidden="true"
+          viewBox="0 0 540 408"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.3"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+        >
+          <defs>
+            <pattern
+              id="shade"
+              width="5"
+              height="5"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(38)"
+            >
+              <path d="M0 0v5" stroke-width="2.7" />
+            </pattern>
+            <clipPath id="globe"><circle r="124" /></clipPath>
+            <path
+              id="star"
+              d="M0 -14Q1 0 14 0Q1 1 0 14Q-1 1 -14 0Q-1 -1 0 -14Z"
+              fill="currentColor"
+            />
+          </defs>
+          <g transform="translate(270 203) rotate(-23)">
+            <ellipse rx="278" ry="93" stroke-dasharray="1 8" stroke-width="1.7" />
+            <ellipse rx="241" ry="54" />
+            <circle r="124" fill="var(--planet)" />
+            <g clip-path="url(#globe)">
+              <path
+                d="M-111 -75C-74 -30 66 -28 109 -76M-133 -37C-85 16 88 22 136 -39M-132 26C-79 72 81 79 132 24M-116 76C-75 108 85 107 110 73"
+                stroke-width="1.65"
+              />
+              <path
+                d="M-122 14Q-61 38 20 30T126 -1M-92 -85Q-56 -55 32 -60"
+                stroke-width="6"
+                stroke-dasharray="72 14 9 15"
+              />
+              <path
+                d="M-112 55Q55 123 90 -99L148 -18V150H-117Z"
+                fill="url(#shade)"
+                stroke="none"
+              />
+              <ellipse
+                cx="-35"
+                cy="-103"
+                rx="32"
+                ry="8"
+                fill="var(--paper)"
+                stroke="none"
+                transform="rotate(-10 -35 -103)"
+              />
+            </g>
+            <path d="M-241 0a241 54 0 0 0 482 0" stroke="var(--paper)" stroke-width="17" />
+            <path
+              d="M-241 0a241 54 0 0 0 482 0M-241 0q0 -28 114 -47M241 0q0 -28 -114 -47"
+            />
+            <circle cx="-175" cy="37" r="13" fill="var(--sun)" />
+            <circle cx="164" cy="-40" r="7" fill="var(--lime)" />
+            <circle cx="201" cy="30" r="5" fill="currentColor" />
+          </g>
+          <g transform="translate(48 72) rotate(-9)">
+            <defs>
+              <path
+                id="lime"
+                d="M24 0h65a24 24 0 0 1 24 24v22a24 24 0 0 1 -24 24h-6l6 22 -32 -22H24A24 24 0 0 1 0 46V24A24 24 0 0 1 24 0Z"
+              />
+            </defs>
+            <use href="#lime" fill="currentColor" y="5" />
+            <use href="#lime" fill="var(--lime)" y="0" />
+            <path d="M56 -1v-18" stroke-width="3" />
+            <circle cx="56" cy="-21" r="6" fill="var(--sun)" />
+            <path d="M36 25v9m40-9v9" stroke-width="7" />
+            <path d="M46 45q10 12 21 0" stroke-width="4" />
+          </g>
+          <g transform="translate(399 267) rotate(9)">
+            <defs>
+              <path
+                id="bubble"
+                d="M26 0h64a26 26 0 0 1 26 26v24a26 26 0 0 1 -26 26H51L22 96l4 -20A26 26 0 0 1 0 50V26A26 26 0 0 1 26 0Z"
+              />
+            </defs>
+            <use href="#bubble" fill="currentColor" y="0" />
+            <use href="#bubble" fill="var(--sun)" y="-5" />
+            <path d="M40 20 25 33l15 13m36 -26 15 13 -15 13M64 14 52 52" stroke-width="4" />
+          </g>
+          <use href="#star" x="200" y="40" />
+          <use href="#star" x="443" y="196" />
+          <use href="#star" x="74" y="213" />
+          <use href="#star" x="322" y="366" />
+          <circle cx="479" cy="45" r="5" fill="var(--sun)" />
+          <circle cx="184" cy="356" r="7" fill="var(--lime)" />
+        </svg>
+      </div>
+
+      <section class="example" aria-labelledby="example-title">
+        <div class="eyebrow">Sample project · Team chat</div>
+        <h2 id="example-title" tabindex="-1">One Space. Many threads.</h2>
+        <p class="example-intro">
+          Mira turns on sharing for a thread in bb. Her next prompt and the agent’s final
+          reply become records in the project’s Space. Now Leo can find them from his own
+          agent.
+        </p>
+        <div class="trace">
+          <div class="trail" role="group" aria-label="Follow the investigation">
+            <button type="button" aria-controls="share" aria-pressed="true">
+              <span>Monday · Claude Code in bb</span>Mira shares a thread
+            </button>
+            <button type="button" aria-controls="recall" aria-pressed="false">
+              <span>Tuesday · Codex via MCP</span>Leo picks it up
+            </button>
+            <button type="button" aria-controls="history" aria-pressed="false">
+              <span>A month later · Web browser</span>Jo joins the team
+            </button>
+          </div>
+          <div class="source" aria-live="polite" aria-atomic="true">
+            <div id="share">
+              <div class="eyebrow">Mira · Shared thread</div>
+              <blockquote>
+                “Why do messages go missing when I get back on the train’s Wi-Fi?”
+              </blockquote>
+              <div class="eyebrow">Claude Code</div>
+              <blockquote>
+                “I reproduced it. We start listening for new messages again, but we never
+                fetch the ones sent while you were offline.”
+              </blockquote>
+              <button type="button" class="plain">See what Leo asks →</button>
+            </div>
+            <div id="recall" hidden>
+              <div class="eyebrow">Leo · New session</div>
+              <blockquote>
+                “Check our Space. Has anyone figured out the missing messages bug?”
+              </blockquote>
+              <div class="eyebrow">Codex · From Mira’s thread</div>
+              <blockquote>
+                “Mira traced it to a gap after reconnecting. Let’s fetch the missing
+                messages once when the connection comes back.”
+              </blockquote>
+              <button type="button" class="plain">Fast forward a month →</button>
+            </div>
+            <div id="history" hidden>
+              <div class="eyebrow">Jo · Searching for “reconnect”</div>
+              <blockquote>
+                “I found the fix and the test that led to it. Now I know what to check on
+                mobile.”
+              </blockquote>
+              <div class="eyebrow">Two threads · One Git commit</div>
+              <p>
+                Leo linked the fix to both threads. From the commit, Jo can follow Leo’s
+                decision back to the exact reply from Mira’s agent that he cited.
+              </p>
+              <button type="button" class="plain">Back to Mira’s thread ↑</button>
+            </div>
+          </div>
+        </div>
+        <details class="records">
+          <summary>See the AT Protocol records behind Mira’s thread</summary>
+          <p>
+            Mira’s account stores a record for the thread and one for each message. Here are
+            the first two records in this example. The message points back to the thread
+            using its Space, author, collection and key.
+          </p>
+          <div class="record-pair">
+            <div>
+              <h3>Thread</h3>
+              <pre><code>{
+  "$type": "at.droidspace.project.thread",
+  "title": "Why do messages go missing when I get back on the train’s Wi-Fi?",
+  "createdAt": "2026-12-07T08:30:00.000Z"
+}</code></pre>
+            </div>
+            <div>
+              <h3>First message</h3>
+              <pre><code>{
+  "$type": "at.droidspace.project.message",
+  "thread": {
+    "space": "at:space/did:web:team.example.org/at.droidspace.project/chat",
+    "repo": "did:web:mira.example.org",
+    "collection": "at.droidspace.project.thread",
+    "rkey": "reconnect"
+  },
+  "speaker": "user",
+  "kind": "exchange",
+  "text": "Why do messages go missing when I get back on the train’s Wi-Fi?",
+  "createdAt": "2026-12-07T08:30:00.000Z"
+}</code></pre>
+            </div>
+          </div>
+          <p>
+            AT Protocol defines how apps store and share these records. Droidspace defines
+            their structure in schemas called Lexicons. Another app can read the same
+            conversation if it understands those schemas and has permission.
+          </p>
+        </details>
+      </section>
+
+      <section class="connections" aria-labelledby="tools-title">
+        <div class="eyebrow">Available in the developer preview</div>
+        <h2 id="tools-title">Different agents. One project.</h2>
+        <div class="ways">
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 48 44">
+              <rect x="4" y="4" width="40" height="34" rx="6" fill="var(--planet)" />
+              <path d="M4 14h40M16 14v24M10 9h1m4 0h1m4 0h1M23 22h14M23 28h9" />
+            </svg>
+            <h3>Browser</h3>
+            <p>
+              Open an invitation and catch up. Search shared conversations, follow citations
+              and see who said what.
+            </p>
+          </div>
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 48 44">
+              <path d="M14 17h29v19H31l-6 6v-6H14Z" fill="var(--planet)" />
+              <path d="M4 4h31v22H19l-8 7v-7H4Z" fill="var(--lime)" />
+              <path d="M11 15h1m6 0h1m6 0h1" stroke-width="3.5" />
+            </svg>
+            <h3>bb plugin</h3>
+            <p>
+              Choose which threads to share automatically. A virtual agent brings teammates’
+              shared threads into your sidebar for read-only viewing.
+            </p>
+          </div>
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 48 44">
+              <path d="M24 6v8M4 23v7m40-7v7" />
+              <circle cx="24" cy="5" r="3" fill="var(--lime)" />
+              <rect x="8" y="13" width="32" height="26" rx="10" fill="var(--sun)" />
+              <path d="M18 23v3m12-3v3m-10 5q4 3 8 0" />
+            </svg>
+            <h3>Agents via MCP</h3>
+            <p>
+              Connect our read-only MCP server to Claude Code, Codex or another compatible
+              client. Ask what your team has already tried.
+            </p>
+          </div>
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 48 44">
+              <rect x="4" y="4" width="40" height="34" rx="6" fill="var(--lime)" />
+              <path d="m13 15 7 6-7 6m12 0h9" />
+            </svg>
+            <h3>Terminal &amp; Git</h3>
+            <p>
+              Cite a message in a decision and link it to a Git commit. Start from a line of
+              code to find the linked conversations, whatever Git host you use.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="roadmap" aria-labelledby="roadmap-title">
+        <div class="eyebrow">Where we’re headed</div>
+        <h2 id="roadmap-title">Pick up the thread anywhere.</h2>
+        <div class="ambitions">
+          <div>
+            <h3>Share in both directions</h3>
+            <p>
+              Our goal is to let you read and share threads directly from the tools you
+              already use. Imagine following Mira’s work in Codex, then sharing your own
+              findings from Claude Code or Google Antigravity.
+            </p>
+          </div>
+          <div>
+            <h3>Follow the evidence across tools</h3>
+            <p>
+              We want to extend today’s Git links and citations to Linear issues, pull
+              requests and design docs. Start at a bug report and find the exact reply
+              behind the fix. Start at that reply and see what else it shaped.
+            </p>
+          </div>
+        </div>
+        <figure class="reference-path">
+          <figcaption>One bug, from report to fix</figcaption>
+          <ol>
+            <li><span>Linear · Proposed</span>CHAT-42 · Missing messages</li>
+            <li><span>Mira’s thread</span>Reproduce the gap</li>
+            <li><span>Leo’s decision</span>Fetch on reconnect</li>
+            <li><span>Git commit</span>Recover missed messages</li>
+          </ol>
+        </figure>
+      </section>
+
+      <section class="freedom" aria-labelledby="freedom-title">
+        <div>
+          <div class="eyebrow">Open by design</div>
+          <h2 id="freedom-title">Change tools.<br />Keep your <em>history.</em></h2>
+        </div>
+        <div>
+          <p>
+            Droidspace uses AT Protocol, the open network behind Bluesky. Your contributions
+            live on your account’s server. The Space owner manages who can read and
+            contribute.
+          </p>
+          <p>
+            With permission, other apps can read the same threads using Droidspace’s open
+            record formats. You can also use the command line to export your view of the
+            project as JSON and verify it offline.
+          </p>
+        </div>
+      </section>
+
+      <section class="questions" aria-labelledby="about-title">
+        <h2 id="about-title">Before you start</h2>
+        <div>
+          <details>
+            <summary>Can I bring another coding tool?</summary>
+            <p>
+              Our goal is for any agent or harness to work with the same project history.
+              Today, a tool that can run a local MCP server can ask Droidspace for a brief
+              or search shared threads. Publishing requires a separate integration, such as
+              the bb plugin or the CLI.
+            </p>
+          </details>
+          <details>
+            <summary>What do I need to join?</summary>
+            <p>
+              Use your Bluesky handle or another AT Protocol account on a server that
+              supports Spaces. If a teammate invited you, open their link or choose Join by
+              invitation. The owner must grant your account access.
+            </p>
+          </details>
+          <details>
+            <summary>Does every chat get shared?</summary>
+            <p>
+              No. Creating a Space shares nothing. In bb you can turn on automatic sharing
+              for selected threads or groups. New eligible prompts and final replies go to
+              everyone with read access. Turning sharing off leaves earlier copies in place.
+            </p>
+          </details>
+          <details>
+            <summary>Can I continue a session in a different agent?</summary>
+            <p>
+              You can start a fresh session and ask a connected agent to look up a shared
+              thread. The original session, tools and running processes stay where they are.
+              MCP doesn’t publish your new conversation.
+            </p>
+          </details>
+          <details>
+            <summary>How private is a Space?</summary>
+            <p>
+              Space records are access-controlled and aren’t end-to-end encrypted. Members
+              can keep copies after leaving. Only connect agents and model providers you
+              trust with the shared material.
+            </p>
+          </details>
+        </div>
+      </section>
+      <div class="closing">
+        <h2>Start with one teammate.</h2>
+        <button type="button" class="primary" id="start-team">Create a Space</button>
+      </div>
+    </template>
+    <footer>
+      Droidspace · Developer preview
+      <span>Check who has access before sharing project history.</span>
+    </footer>
+    <dialog aria-labelledby="review-title"></dialog>
+    <div id="progress" role="status" aria-atomic="true"></div>
+  </body>
+</html>
