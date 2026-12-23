@@ -137,6 +137,7 @@ src/repair.mjs
 src/space.json
 src/thread.json
 src/transport.mjs
+src/updates.mjs
 src/vault.mjs
 src/why.mjs
 src/wire.mjs
@@ -163,11 +164,13 @@ test/profile.test.mjs
 test/recall.test.mjs
 test/records.test.mjs
 test/rehearse.test.mjs
+test/relay.test.mjs
 test/remote.test.mjs
 test/repair.test.mjs
 test/resilience.test.mjs
 test/sync.test.mjs
 test/transport.test.mjs
+test/updates.test.mjs
 test/vault.test.mjs
 test/web-limits.test.mjs
 test/web-oauth.test.mjs
@@ -180,6 +183,7 @@ web/handoff.mjs
 web/link.mjs
 web/oauth.mjs
 web/pair.mjs
+web/relay.mjs
 web/server.mjs
 web/start.mjs
 web/ui/app.js

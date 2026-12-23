@@ -1,10 +1,11 @@
 import { identityService, publicOrigin } from './oauth.mjs'
 import { links } from './link.mjs'
 import { handoff } from './handoff.mjs'
+import { createRelay } from './relay.mjs'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { normalizeAndEnsureValidHandle } from '@atproto/syntax'
+import { normalizeAndEnsureValidHandle, SpaceRef } from '@atproto/syntax'
 import { recordId } from '../src/collaboration.mjs'
 import { identity, reconstruct, ref } from '../src/model.mjs'
 import { command } from '../src/commands.mjs'
@@ -87,6 +88,20 @@ const operations = new Set([
   '/api/preview',
   '/api/confirm',
 ])
+// Called by bb servers and by the servers that host Spaces, never by a page.
+const notifications = new Set([
+  '/notify/token',
+  '/notify/wait',
+  '/xrpc/com.atproto.space.confirmRegistration',
+  '/xrpc/com.atproto.space.notifySpaceUpdate',
+])
+function canonicalSpace(space) {
+  try {
+    return typeof space === 'string' && SpaceRef.parse(space).toString() === space
+  } catch {
+    return false
+  }
+}
 
 // This review belongs to one authenticated browser session and its exact
 // guest role. A change of actor, Space or membership invalidates it.
@@ -172,6 +187,7 @@ export function createConsole({
   clock = Date.now,
   recent,
   maxSessions = 128,
+  relay = demo ? null : createRelay({ clock }),
 }) {
   const hosted = !demo
   if (
@@ -362,6 +378,54 @@ export function createConsole({
       failedLogin(res, pending?.choices)
     }
   }
+  async function notification(path, data, res, signal) {
+    if (path === '/notify/wait') {
+      const { tokens, hold } = data
+      requireThat(
+        Array.isArray(tokens) &&
+          tokens.length > 0 &&
+          tokens.length <= 16 &&
+          tokens.every(
+            (row) =>
+              Array.isArray(row) &&
+              row.length === 2 &&
+              typeof row[0] === 'string' &&
+              Number.isSafeInteger(row[1]) &&
+              row[1] >= 0,
+          ) &&
+          Number.isInteger(hold) &&
+          hold >= 1 &&
+          hold <= 25,
+      )
+      let result
+      try {
+        result = relay.wait(tokens, hold * 1000, signal)
+      } catch (error) {
+        throw new RequestError(error.status, error.message)
+      }
+      const answer = await result
+      // A kept-alive connection would delay shutdown.
+      if (!server.listening) res.setHeader('Connection', 'close')
+      return json(res, answer)
+    }
+    const { space, token, challenge, update } = data
+    requireThat(canonicalSpace(space))
+    if (path === '/notify/token') return json(res, { token: relay.token(space) })
+    requireThat(relay.matches(token, space))
+    if (path === '/xrpc/com.atproto.space.confirmRegistration') {
+      requireThat(typeof challenge === 'string' && challenge.length <= 512)
+      return json(res, { challenge })
+    }
+    // What changed and who wrote it are not used. bb reads the Space itself.
+    requireThat(update && typeof update === 'object')
+    const active = relay.changed(token)
+    // This only says that the registration already lapsed. Refusing it lets the
+    // Space's server forget the registration if no bb is waiting any more.
+    const lapsed = update.$type === 'com.atproto.space.notifySpaceUpdate#registrationExpired'
+    requireThat(active || !lapsed)
+    res.writeHead(200)
+    res.end()
+  }
   async function handle(req, res) {
     const expected = origin ?? 'http://127.0.0.1:' + server.address().port
     const host = new URL(expected).host
@@ -390,6 +454,19 @@ export function createConsole({
       const metadata = oauth.metadata(url)
       requireThat(metadata, 404)
       return json(res, metadata)
+    }
+    if (relay && req.method === 'POST' && notifications.has(path)) {
+      requireThat(
+        !req.headers.origin &&
+          !req.headers.cookie &&
+          !req.headers['sec-fetch-site'] &&
+          !url.search,
+        403,
+      )
+      // bb and the Space's server can both leave before they are answered.
+      const left = new AbortController()
+      res.on('close', () => left.abort())
+      return notification(path, await input(req), res, left.signal)
     }
     if (pair && path.startsWith('/pair/')) {
       if (read && path.startsWith('/pair/client/')) {
@@ -1066,6 +1143,7 @@ export function createConsole({
     server,
     async shutdown() {
       clearInterval(timer)
+      relay?.close()
       await new Promise((resolve) => server.close(resolve))
       await Promise.allSettled([...sessions.values()].map(drop))
     },

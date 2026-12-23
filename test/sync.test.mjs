@@ -6,6 +6,8 @@ import { bindProject } from '../src/client.mjs'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
 import { collections } from '../src/wire.mjs'
@@ -19,6 +21,51 @@ const draft = (key) => ({
   reply: 'Answer ' + key,
 })
 const yes = () => true
+// Stands in for the console: a loopback address that a Space's server calls.
+async function endpoint(t, answer = (body) => ({ challenge: body.challenge })) {
+  const calls = []
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw)
+    calls.push({ route: req.url.split('.').at(-1), body, raw })
+    const result = req.url.endsWith('confirmRegistration') ? answer(body, res) : undefined
+    if (result === null) return
+    res.writeHead(typeof result === 'number' ? result : 200, {
+      ...(result && { 'content-type': 'application/json' }),
+    })
+    res.end(result ? JSON.stringify(result) : undefined)
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const close = () => (server.closeAllConnections(), server.close())
+  t.after(close)
+  // A Space's server does not call an IP address.
+  const url = 'http://localhost:' + server.address().port
+  let current = { endpoint: url, token: 'token-1' }
+  const events = []
+  return {
+    calls,
+    count: (route) => calls.filter((c) => c.route === route).length,
+    close,
+    events,
+    renew: () => (current = { endpoint: url, token: 'token-2' }),
+    registration: {
+      current: () => current,
+      confirmed: () => events.push('confirmed'),
+      refused() {
+        events.push('refused')
+        current = undefined
+      },
+    },
+  }
+}
+async function until(ready) {
+  const deadline = Date.now() + 5000
+  while (!ready()) {
+    assert.ok(Date.now() < deadline, 'timed out')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
 
 // One network for every case. Each case uses its own Space.
 test('several people sharing at once', { timeout: 60000 }, async (t) => {
@@ -212,5 +259,111 @@ test('several people sharing at once', { timeout: 60000 }, async (t) => {
     assert.deepEqual(readdirSync(join(root, 'data', 'history')), [])
     assert.ok(existsSync(join(root, 'keys')))
     assert.deepEqual(readdirSync(join(root, 'keys'), { recursive: true }).filter((f) => f.endsWith('.key')), [])
+  })
+
+  await t.test('a read registers for notifications, and a teammate’s write is announced', async (t) => {
+    const { space, writer } = await project('announce')
+    const relay = await endpoint(t)
+    const reader = bindProject(carol, space, snapshotCache(), relay.registration)
+    await reader.history()
+    await reader.history()
+    assert.equal(relay.count('confirmRegistration'), 1)
+    assert.equal(relay.calls[0].body.space, space)
+    assert.ok(relay.events.length && relay.events.every((e) => e === 'confirmed'))
+    await writer.append(draft('bob'), yes)
+    await until(() => relay.count('notifySpaceUpdate'))
+    await processAll()
+    assert.equal(relay.count('notifySpaceUpdate'), 1)
+    const { body, raw } = relay.calls.at(-1)
+    assert.equal(body.token, 'token-1')
+    assert.equal(body.update.repo, bob.did)
+    assert.ok(!raw.includes('Question') && !raw.includes('Answer'))
+  })
+
+  await t.test('an endpoint that does not confirm never blocks reading or publishing', async (t) => {
+    const { space, owner } = await project('refused')
+    await owner.append(draft('alice'), yes)
+    await processAll()
+    const timeout = AbortSignal.timeout
+    const silent = await endpoint(t, () => null)
+    const closed = await endpoint(t)
+    closed.close()
+    for (const [i, relay] of [
+      await endpoint(t, () => 503),
+      await endpoint(t, () => ({ challenge: 'something else' })),
+      closed,
+      silent,
+    ].entries()) {
+      // The Space's server waits 10 seconds for an answer. bb must not.
+      const short = t.mock.method(AbortSignal, 'timeout', (ms) =>
+        timeout.call(AbortSignal, ms === 5000 && relay === silent ? 300 : ms),
+      )
+      const cache = snapshotCache()
+      const project = bindProject(bob, space, cache, relay.registration)
+      assert.equal(texts(await project.history()).length, 2 + 2 * i)
+      assert.deepEqual(relay.events, ['refused'])
+      assert.equal(relay.count('confirmRegistration'), relay === closed ? 0 : 1)
+      assert.ok(cache.get(JSON.stringify([bob.did, space])), 'keeps the stored history')
+      relay.renew()
+      await project.append(draft('bob-' + i), yes)
+      assert.deepEqual(relay.events, ['refused', 'refused'])
+      short.mock.restore()
+      await processAll()
+    }
+  })
+
+  await t.test('any problem with the registration leaves access working', async (t) => {
+    const { space, owner } = await project('unusable')
+    await owner.append(draft('alice'), yes)
+    await processAll()
+    // The Space's server refuses these requests before it asks the console.
+    for (const [i, token] of ['é'.repeat(512), '\ud800', 'x'.repeat(513)].entries()) {
+      const relay = await endpoint(t)
+      const given = { ...relay.renew(), token }
+      const registration = { ...relay.registration }
+      registration.current = () => relay.registration.current() && given
+      const project = bindProject(bob, space, undefined, registration)
+      assert.equal(texts(await project.history()).length, 2 + 2 * i)
+      assert.deepEqual(relay.events, ['refused'])
+      relay.renew()
+      await project.append(draft('bob-' + i), yes)
+      assert.deepEqual(relay.events, ['refused', 'refused'])
+      assert.deepEqual(relay.calls, [])
+      await processAll()
+    }
+  })
+
+  await t.test('a member without access stays denied, with or without a registration', async (t) => {
+    const { space, owner } = await project('removed')
+    const relay = await endpoint(t)
+    const cache = snapshotCache()
+    const reader = bindProject(carol, space, cache, relay.registration)
+    await reader.history()
+    const before = relay.events.length
+    await owner.remove(carol.did)
+    const original = globalThis.fetch
+    let asked = 0
+    const counted = t.mock.method(globalThis, 'fetch', (...args) => {
+      const url = String(args[0]?.url ?? args[0])
+      if (url.includes('com.atproto.space.authorizeSpaceSync')) asked++
+      return original(...args)
+    })
+    await assert.rejects(reader.history(), { error: 'SpaceNotFound' })
+    counted.mock.restore()
+    assert.equal(asked, 1, 'a denial is never retried')
+    assert.equal(relay.events.length, before)
+    assert.equal(cache.get(JSON.stringify([carol.did, space])), undefined)
+  })
+
+  await t.test('without a registration nothing changes', async (t) => {
+    const { space, writer } = await project('unregistered')
+    const relay = await endpoint(t)
+    relay.registration.refused()
+    relay.events.length = 0
+    await bindProject(carol, space, undefined, relay.registration).history()
+    await bindProject(carol, space).history()
+    await writer.append(draft('bob'), yes)
+    await processAll()
+    assert.deepEqual([relay.calls, relay.events], [[], []])
   })
 })

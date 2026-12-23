@@ -136,6 +136,39 @@ without the plugin's PKCE verifier. The browser management session remains
 separate and still requires a trusted operator. This flow does not enable
 automatic sharing or grant membership.
 
+## Quick updates
+
+A Space's server can tell an HTTPS address that a Space changed. Most bb servers
+have no public address, so a hosted console takes these notifications and bb asks
+it whether anything changed. Then bb reads the Space itself, with its own access.
+
+| Route | Caller | Purpose |
+| --- | --- | --- |
+| `POST /notify/token` | bb | Get a token for one Space |
+| `POST /notify/wait` | bb | Wait up to 25 seconds for a change to at most 16 Spaces |
+| `POST /xrpc/com.atproto.space.confirmRegistration` | the Space's server | Check that this console issued the token |
+| `POST /xrpc/com.atproto.space.notifySpaceUpdate` | the Space's server | Report a change |
+
+- Route all four to the console without the browser access gate. They refuse
+  requests with cookies, an Origin header or a query. Give them their own rate
+  limit, because all notifications from one Space's server come from one address.
+  A proxy must allow a response to take 30 seconds. If it doesn't, bb asks for
+  shorter waits.
+- The console keeps a digest of each token and a number that goes up with every
+  change. It holds these in memory only, at most 4,096, and drops one after
+  10 minutes without a waiting bb. When all places are taken, it drops the one
+  unused for longest, and that bb checks its Space once more. At most 256 requests
+  can wait at once. Further ones get status 503 and bb tries again later.
+- Let one address hold only a few requests to `/notify/` open, or a stranger can
+  take every place. droidspace.at allows 16. More bb servers behind one address
+  check every minute. Don't limit the two `/xrpc/` routes this way.
+- The console can see that a Space changed, which account wrote, when, and the
+  addresses of the bb servers that wait. It neither logs nor stores any of that.
+  It gets no access to the Space and never sees message text. Someone with a
+  stolen token could only make bb check once more.
+- Nothing depends on these routes. When the console is unavailable, bb checks
+  every minute.
+
 ## First real project
 
 Choose **Create** and review the requested permissions at your PDS. Check

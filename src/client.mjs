@@ -6,11 +6,24 @@ import { identity, reconstruct, ref } from './model.mjs'
 
 const maxTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
 
+/**
+ * Where a Space's server should report changes. `current` is asked for each
+ * credential. The server then either accepts it or bb continues without it.
+ * @typedef {{ current(): { endpoint: string, token: string } | undefined,
+ *   confirmed(): void, refused(): void }} Registration
+ */
+
 // A trusted binding is chosen locally. No remote record supplies a bb thread ID.
-export function bindProject(connection, space, cache = undefined) {
+/** @param {Registration} [registration] */
+export function bindProject(
+  connection,
+  space,
+  cache = undefined,
+  registration = undefined,
+) {
   const [threads, messages] = collectionsFor(space)
   const repo = connection.did
-  const api = connection.open(space, cache)
+  const api = connection.open(space, cache, registration)
   const state = () => api.snapshot()
   return {
     did: repo,
@@ -123,9 +136,10 @@ export function bindProject(connection, space, cache = undefined) {
 
 /**
  * @param {{ profile: string, identifier: string, space: string }} config
- * @param {{ cache?: ReturnType<typeof import('./cache.mjs').snapshotCache> }} [options]
+ * @param {{ cache?: ReturnType<typeof import('./cache.mjs').snapshotCache>,
+ *   registration?: Registration }} [options]
  */
-export async function openProject(config, { cache } = {}) {
+export async function openProject(config, { cache, registration } = {}) {
   const session = await restore(config.profile)
   if (session.identifier !== config.identifier || session.space !== config.space)
     throw Error('OAuth profile does not match the local account and Space binding')
@@ -133,7 +147,7 @@ export async function openProject(config, { cache } = {}) {
   const connection = await connect({ agent: session.agent })
   try {
     return {
-      ...bindProject(connection, config.space, cache),
+      ...bindProject(connection, config.space, cache, registration),
       canPublish,
       canManage: session.role === 'owner' && config.identifier === config.space.split('/')[1],
     }

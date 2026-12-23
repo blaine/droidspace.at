@@ -29,9 +29,11 @@ export function historyReader() {
   const get = () => view
   let load: (() => Promise<unknown>) | undefined
   let loading = false
+  let again = false
   function refresh() {
     if (!load || loading) return
     loading = true
+    again = false
     clearTimeout(timer)
     const id = ++version
     // Drop stale data promptly, but never queue more requests behind a
@@ -60,7 +62,7 @@ export function historyReader() {
       })
       .finally(() => {
         loading = false
-        if (id !== version) return refresh()
+        if (id !== version || again) return refresh()
         clearTimeout(timer)
         timer = setTimeout(refresh, 30000)
       })
@@ -74,12 +76,25 @@ export function historyReader() {
       if (id === version) refresh()
     })
   }
+  // The Space has something new. Keep what is shown until the new read arrives.
+  let queued = false
+  const updated = () => {
+    if (queued) return
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      // A read that is already running may have started before the change.
+      if (loading) again = true
+      else refresh()
+    })
+  }
   return function useHistory() {
     const rpc = useRpc<typeof contract>()
     const latest = useRef(rpc)
     latest.current = rpc
     const connected = useRealtimeConnectionState() === 'connected'
     useRealtime('changed', changed)
+    useRealtime('updated', updated)
     const data = useSyncExternalStore(subscribe, get)
     useEffect(() => {
       if (!connected) return

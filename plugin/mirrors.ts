@@ -53,6 +53,7 @@ export function registerMirror(bb: BbPluginApi) {
     mirror: string,
     pairs: Pair[],
     current: () => boolean,
+    imported = () => {},
   ) {
     const { threads } = bb.sdk
     const { kv } = bb.storage
@@ -100,6 +101,7 @@ export function registerMirror(bb: BbPluginApi) {
         })
         if (!(await finished)) return 'interrupted' as const
         await kv.set(key, 'delivered')
+        imported()
         count++
       } finally {
         clearTimeout(timer)

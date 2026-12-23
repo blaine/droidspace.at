@@ -22,6 +22,7 @@ import {
   verifyGrant,
   targetSpace,
   ProfileError,
+  pairedConsole,
 } from '../src/profile.mjs'
 import { fromAgent } from '../src/transport.mjs'
 import { consent } from './consent.mjs'
@@ -254,4 +255,24 @@ test('grant verification pins the exact project namespace, including saved previ
       /Missing OAuth/,
     )
   }
+})
+
+test('only a profile paired through a console names one', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'droidspace-paired-'))
+  const old = process.env.HOME
+  process.env.HOME = home
+  t.after(() => {
+    process.env.HOME = old
+    rmSync(home, { recursive: true, force: true })
+  })
+  const save = (profile, data) =>
+    writeFileSync(profileFile(profile), JSON.stringify(data), { mode: 0o600 })
+  const origin = 'https://console.example.org'
+  save('paired', { id: '1', pairOrigin: origin })
+  save('loopback', { id: '2', redirect: 'http://127.0.0.1:4000/callback' })
+  save('odd', { id: '3', pairOrigin: 'http://console.example.org' })
+  writeFileSync(profileFile('broken'), 'not JSON', { mode: 0o600 })
+  assert.equal(pairedConsole('paired'), origin)
+  for (const profile of ['loopback', 'odd', 'broken', 'missing', '../paired'])
+    assert.equal(pairedConsole(profile), undefined, profile)
 })

@@ -69,6 +69,8 @@ async function authorize(reader, options) {
     throw error
   }
 }
+// The Space's server waits longer than this for a console that does not answer.
+const registrationTimeout = 5000
 // Repeat a read, or a publication that has not been sent. Every attempt gets a
 // new credential, roster and consent check. Verified repositories carry over
 // so that a repeat only needs what changed.
@@ -290,8 +292,11 @@ export function fromAgent(agent, options) {
       await SpaceClient.createSpace(agent, project, { skey: key, policy }, options)
     ).uri.toString()
   }
-  /** @param {ReturnType<typeof import('./cache.mjs').snapshotCache>} [cache] */
-  function open(space, cache = undefined) {
+  /**
+   * @param {ReturnType<typeof import('./cache.mjs').snapshotCache>} [cache]
+   * @param {import('./client.mjs').Registration} [registration]
+   */
+  function open(space, cache = undefined, registration = undefined) {
     const ref = SpaceRef.parse(space)
     const project = projectFor(ref.spaceType)
     const collections = collectionsFor(space)
@@ -299,7 +304,46 @@ export function fromAgent(agent, options) {
       throw Error('Expected a canonical Droidspace project reference')
     const owner = ref.spaceDid
     const cached = cacheKey(did, space)
-    const client = () => SpaceClient.openSpace(project, ref, { agent, ...options })
+    // Register for change notifications only through register() below. A renewal
+    // that the SDK starts by itself must not depend on the console.
+    const requests = new WeakMap()
+    function client() {
+      const reader = SpaceClient.openSpace(project, ref, {
+        agent,
+        ...options,
+        ...(registration && {
+          notifyRegistrationProvider: async () => {
+            const request = requests.get(reader)
+            if (request) request.sent = true
+            return request?.notify
+          },
+        }),
+      })
+      return reader
+    }
+    // Register while obtaining a credential. A problem with the registration
+    // never blocks access, so ask again without one. A denial of access is final.
+    async function register(reader, options) {
+      const notify = registration?.current()
+      if (!notify) return authorize(reader, options)
+      const request = { notify, sent: false }
+      const waiting = AbortSignal.timeout(registrationTimeout)
+      const signal = AbortSignal.any([options.signal, waiting])
+      requests.set(reader, request)
+      try {
+        await authorize(reader, { ...options, signal })
+        // A credential that is still valid needs no request.
+        if (request.sent) registration.confirmed()
+        return
+      } catch (error) {
+        options.signal.throwIfAborted()
+        if (denials.has(error) || !(request.sent || waiting.aborted)) throw error
+      } finally {
+        requests.delete(reader)
+      }
+      await authorize(reader, options)
+      registration.refused()
+    }
     async function manager() {
       if (did !== owner) throw Error('Only the Space authority can manage membership')
       const manager = await SpaceManager.open(agent, space)
@@ -338,7 +382,7 @@ export function fromAgent(agent, options) {
     async function access(readOnly, signal, load = repoLoader()) {
       if (agent.did !== did) throw denied('Account changed')
       const reader = client()
-      await authorize(reader, { signal })
+      await register(reader, { signal })
       const authority = await load(reader, owner, signal)
       const members = [{ did: owner, read: true, write: true }]
       const seen = new Set([owner])
@@ -480,7 +524,7 @@ export function fromAgent(agent, options) {
           projection = {
             version,
             result: await readProject(
-              { uri: space, authorize: () => authorize(reader, { signal }), allRecords },
+              { uri: space, authorize: () => register(reader, { signal }), allRecords },
               { isolate, signal },
             ),
           }
@@ -494,7 +538,7 @@ export function fromAgent(agent, options) {
         // Reauthorize independently after a potentially long multi-PDS read.
         async function confirm(signal) {
           const fresh = client()
-          await authorize(fresh, { signal, renew: true })
+          await register(fresh, { signal, renew: true })
           const {
             body: { commit },
           } = await fresh.getLatestCommit({ repo: owner, signal })

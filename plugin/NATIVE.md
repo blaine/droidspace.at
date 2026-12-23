@@ -23,7 +23,10 @@ choose a local project, review the title and select **Watch in sidebar**.
 bb opens the read-only **Shared ·** thread in that project. You only need read
 access. Existing copies are reused. Restore archived threads in bb first.
 
-The bb server checks watched conversations every minute, even when closed.
+The bb server checks watched conversations every minute, even when closed. With
+**Quick updates**, on by default, the console you signed in through tells bb that
+a Space changed, usually within seconds. The console can see which Spaces are
+active and who writes, never the text. Turn this off in bb's plugin settings.
 New exchanges become native reader turns. Other contributions add a notice
 linking back to Droidspace. Watching replies to your own thread creates a
 separate read-only thread so updates never start your local agent. bb's

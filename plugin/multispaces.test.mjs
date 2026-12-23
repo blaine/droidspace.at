@@ -19,7 +19,16 @@ const ctx = {
   experimental_caller: { kind: 'client' },
   experimental_signal: new AbortController().signal,
 }
-function fixture(initial = [a, b], pair, resolveNames = false, directory = undefined) {
+function fixture(
+  initial = [a, b],
+  pair,
+  resolveNames = false,
+  directory = undefined,
+  quick = undefined,
+) {
+  let quickUpdates = true
+  const published = []
+  let service
   let connection = JSON.stringify(initial),
     rpc,
     change
@@ -29,11 +38,12 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
     sent = [],
     events = {}
   const settings = {
-    get: async () => ({ connection }),
+    get: async () => ({ connection, quickUpdates }),
     experimental_set: async (value) => {
-      const previous = { connection }
-      connection = value.connection ?? undefined
-      change({ connection }, previous)
+      const previous = { connection, quickUpdates }
+      if ('connection' in value) connection = value.connection ?? undefined
+      if ('quickUpdates' in value) quickUpdates = value.quickUpdates
+      change({ connection, quickUpdates }, previous)
       await new Promise((resolve) => setImmediate(resolve))
     },
     onChange: (fn) => {
@@ -51,6 +61,12 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
         assert.equal(cron, '* * * * *')
         sweep = task
       },
+      ...(quick && {
+        service: (name, { start }) => {
+          assert.equal(name, 'quick-updates')
+          service = start
+        },
+      }),
     },
     providers: {
       register(p) {
@@ -67,9 +83,14 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
         tools.cli = cli
       },
     },
-    settings: { define: () => settings },
+    settings: {
+      define: (descriptors) => {
+        settings.descriptors = descriptors
+        return settings
+      },
+    },
     onDispose() {},
-    realtime: { publish() {} },
+    realtime: { publish: (name) => published.push(name) },
     events: {
       on(name, fn) {
         const previous = events[name]
@@ -183,6 +204,12 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
     async (c, options) => {
       // A reconnect review opens the account before it is connected, uncached.
       if (options) hooks.cache = options.cache
+      const notify = options?.registration?.current()
+      if (notify) {
+        ;(hooks.registered ??= []).push([c.profile, notify])
+        options.registration.confirmed()
+      }
+      hooks.opened = (hooks.opened ?? 0) + 1
       const roster = [{ did: c.identifier, read: true, write: true }]
       if (hooks.extra) roster.push({ did: b.identifier, read: true, write: false })
       return {
@@ -197,7 +224,12 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
         },
         history: async () => {
           await hooks.history?.()
-          return { space: c.space, records: hooks.records ?? [] }
+          ;(hooks.read ??= []).push(c.profile)
+          return {
+            space: c.space,
+            records: hooks.records ?? [],
+            ...(hooks.unavailable && { unavailable: hooks.unavailable }),
+          }
         },
         append: async (draft, allowed) => {
           await hooks.dispatch?.()
@@ -210,6 +242,7 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
     },
     resolveNames,
     pair,
+    quick,
   )
   function thread(
     id,
@@ -234,6 +267,8 @@ function fixture(initial = [a, b], pair, resolveNames = false, directory = undef
   const idle = (t) => events['thread.idle']({ thread: t, lastAssistantText: t.id })
   return {
     settings,
+    service,
+    published,
     sweep,
     imports,
     tools,
@@ -1170,6 +1205,341 @@ test('a reply watch never sends to the local agent and disconnect cancels an in-
   assert.equal(f.imports.length, 1)
   assert.equal(f.kv.has('watch:' + id), false)
   assert.deepEqual(f.sent, [])
+})
+
+// A console that answers a wait only when the test says so.
+function fakeConsole() {
+  const waits = []
+  const issued = []
+  let closed = 0
+  return {
+    waits,
+    issued,
+    closed: () => closed,
+    open: () => waits.filter((w) => w.open),
+    pairedConsole: (profile) =>
+      profile === 'private-alone' ? undefined : 'https://console.example.org',
+    consoleRequest: () => ({
+      async request(url, body, signal) {
+        if (url === 'https://console.example.org/notify/token') {
+          issued.push(body.space)
+          return { token: 'token-' + issued.length }
+        }
+        assert.equal(url, 'https://console.example.org/notify/wait')
+        return new Promise((resolve, reject) => {
+          const wait = { ...body, open: true }
+          const end = (fn, value) => {
+            wait.open = false
+            fn(value)
+          }
+          wait.changed = (...changed) => end(resolve, { changed, expired: [] })
+          wait.fail = () => end(reject, Error('offline'))
+          signal.addEventListener('abort', () => end(reject, signal.reason))
+          waits.push(wait)
+        })
+      },
+      close: async () => void closed++,
+    }),
+  }
+}
+async function until(ready, message = 'timed out') {
+  const deadline = performance.now() + 5000
+  while (!ready()) {
+    assert.ok(performance.now() < deadline, message)
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+const idle = () => new Promise((resolve) => setTimeout(resolve, 30))
+async function running(t, initial, { watch = true, pair } = {}) {
+  const console = fakeConsole()
+  const f = fixture(initial, pair, false, undefined, console)
+  const controller = new AbortController()
+  const done = f.service(controller.signal)
+  const stop = () => (controller.abort(), done)
+  t.after(stop)
+  const ref = {
+    space: a.space,
+    repo: b.identifier,
+    rkey: 'thread',
+    collection: 'at.droidspace.project.thread',
+  }
+  const records = (f.hooks.records = [{ ...ref, value: { title: 'Example' } }])
+  let mirror
+  const state = await f.state()
+  const binding = state.target ?? state.spaces[0].target
+  const input = { projectId: 'garden', repo: ref.repo, rkey: ref.rkey, title: 'Example' }
+  if (watch)
+    mirror = await f.rpc.mirror({ ...input, binding, consent: true, watch: true }, ctx)
+  function add(key) {
+    const q = { ...ref, collection: 'at.droidspace.project.message', rkey: key + '-q' }
+    const common = { thread: ref, kind: 'exchange', createdAt: '2026-01-01T00:00:00Z' }
+    records.push(
+      { ...q, value: { ...common, speaker: 'user', text: 'prompt ' + key } },
+      {
+        ...q,
+        rkey: key + '-a',
+        value: { ...common, speaker: 'assistant', text: 'reply ' + key, replyTo: q },
+      },
+    )
+  }
+  const updates = () => f.published.filter((name) => name === 'updated').length
+  let revision = 100
+  // Answer the open request. The first answer only gives the starting number.
+  async function change() {
+    await until(() => console.open().length)
+    const before = updates()
+    const wait = console.open()[0]
+    revision++
+    wait.changed(...wait.tokens.map((_, i) => [i, revision]))
+    await until(() => updates() >= before + wait.tokens.length)
+    await until(() => console.open().length)
+  }
+  return { ...f, console, stop, binding, mirror, add, change, updates }
+}
+
+test('a change replays a watched reply at once and refreshes panels', async (t) => {
+  const f = await running(t, a)
+  assert.equal(f.settings.descriptors.quickUpdates.type, 'boolean')
+  assert.equal(f.settings.descriptors.quickUpdates.default, true)
+  await f.change()
+  assert.deepEqual(f.hooks.registered.at(-1), [
+    a.profile,
+    { endpoint: 'https://console.example.org', token: 'token-1' },
+  ])
+  assert.deepEqual(f.imports, [])
+  f.add('new')
+  const cleared = f.published.filter((name) => name === 'changed').length
+  await f.change()
+  assert.deepEqual(
+    f.imports.map((i) => i.reply),
+    ['reply new'],
+  )
+  assert.equal(f.published.filter((name) => name === 'changed').length, cleared)
+  await f.stop()
+  assert.equal(f.console.closed(), 1)
+})
+
+test('without a watched conversation a change still registers and refreshes panels', async (t) => {
+  const f = await running(t, [a, b], { watch: false })
+  f.hooks.registered = []
+  await f.change()
+  assert.deepEqual(f.hooks.registered.map(([profile]) => profile).sort(), [
+    a.profile,
+    b.profile,
+  ])
+  assert.deepEqual(f.imports, [])
+})
+
+test('the minute check is skipped only while updates are proven, and at most five minutes', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = await running(t, a)
+  let reads = 0
+  f.hooks.history = () => void reads++
+  const sweep = async () => {
+    const before = reads
+    await f.sweep()
+    return reads - before
+  }
+  assert.equal(await sweep(), 1)
+  await f.change()
+  assert.equal(await sweep(), 1, 'the first answer proves nothing')
+  t.mock.timers.setTime(Date.now() + 5000)
+  await f.change()
+  for (let minute = 1; minute <= 4; minute++) {
+    t.mock.timers.setTime(Date.now() + 60_000)
+    assert.equal(await sweep(), 0, 'minute ' + minute)
+  }
+  t.mock.timers.setTime(Date.now() + 60_000)
+  assert.equal(await sweep(), 1)
+  t.mock.timers.setTime(Date.now() + 60_000)
+  assert.equal(await sweep(), 0)
+  // This check finds an exchange that no notification announced.
+  f.add('unannounced')
+  t.mock.timers.setTime(Date.now() + 5 * 60_000)
+  assert.equal(await sweep(), 1)
+  assert.equal(f.imports.length, 1)
+  assert.equal(await sweep(), 1)
+  await f.change()
+  assert.equal(await sweep(), 0)
+  f.console.open()[0].fail()
+  await idle()
+  assert.equal(await sweep(), 1)
+})
+
+test('an import that has to wait is retried by the next minute check', async (t) => {
+  const f = await running(t, a)
+  await f.change()
+  f.threads.get(f.mirror.id).status = 'active'
+  f.add('new')
+  await f.change()
+  assert.equal(f.imports.length, 0)
+  f.threads.get(f.mirror.id).status = 'idle'
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+  // That exchange had been announced, so updates are still trusted.
+  let reads = 0
+  f.hooks.history = () => void reads++
+  await f.sweep()
+  assert.equal(reads, 0)
+})
+
+test('a check that could not read every writer is repeated by the next minute check', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = await running(t, a)
+  await f.change()
+  f.hooks.unavailable = 1
+  t.mock.timers.setTime(Date.now() + 5000)
+  await f.change()
+  assert.equal(f.imports.length, 0)
+  // The writer's server answers again. Nothing announces that.
+  delete f.hooks.unavailable
+  f.add('missing')
+  t.mock.timers.setTime(Date.now() + 60_000)
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+})
+
+test('a clock that is set back does not postpone the minute check', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = await running(t, a)
+  await f.change()
+  t.mock.timers.setTime(Date.now() + 5000)
+  await f.change()
+  // The registration is confirmed again after the step, so updates stay proven.
+  t.mock.timers.setTime(Date.now() - 60_000)
+  await f.state()
+  f.hooks.read = []
+  await f.sweep()
+  assert.deepEqual(f.hooks.read, [a.profile])
+})
+
+test('a change to one Space checks only that Space', async (t) => {
+  const f = await running(t, [a, b])
+  const { spaces } = await f.state()
+  // b wrote the fixture's records, so b watches a conversation of a's.
+  const thread = {
+    repo: a.identifier,
+    rkey: 'other',
+    collection: 'at.droidspace.project.thread',
+  }
+  f.hooks.records.push({ ...thread, value: { title: 'Other' } })
+  const second = await f.rpc.mirror(
+    {
+      projectId: 'garden',
+      repo: thread.repo,
+      rkey: thread.rkey,
+      title: 'Other',
+      binding: spaces[1].target,
+      consent: true,
+      watch: true,
+    },
+    ctx,
+  )
+  assert.ok(second)
+  await f.change()
+  await f.sweep()
+  f.hooks.read = []
+  const before = f.updates()
+  const [wait] = f.console.open()
+  assert.equal(wait.tokens.length, 2)
+  wait.changed([0, 900])
+  await until(() => f.updates() > before)
+  assert.deepEqual(f.hooks.read, [a.profile])
+})
+
+test('changing only quick updates keeps the history cache and an open review', async (t) => {
+  let resets = 0
+  const pair = () => ({ run: async () => ({}), reset: async () => void resets++ })
+  const f = await running(t, a, { pair })
+  const { cache } = f.hooks
+  cache.set('kept', { repos: new Map() }, new Set(), cache.generation())
+  await f.settings.experimental_set({ quickUpdates: false })
+  assert.equal(cache.size, 1)
+  assert.equal(resets, 0)
+  await f.settings.experimental_set({ connection: JSON.stringify([a, b]) })
+  assert.equal(cache.size, 0)
+  assert.equal(resets, 1)
+})
+
+test('turning the setting off, disconnecting or replacing a Space stops requests for it', async (t) => {
+  await t.test('setting', async (t) => {
+    const f = await running(t, a)
+    await f.change()
+    const [wait] = f.console.open()
+    const { length } = f.console.waits
+    await f.settings.experimental_set({ quickUpdates: false })
+    await until(() => !wait.open)
+    f.hooks.registered = []
+    f.add('new')
+    await f.sweep()
+    assert.equal(f.imports.length, 1, 'watching continues every minute')
+    await idle()
+    assert.equal(f.console.waits.length, length)
+    assert.equal(f.console.issued.length, 1)
+    assert.deepEqual(f.hooks.registered, [])
+    await f.settings.experimental_set({ quickUpdates: true })
+    await until(() => f.console.open().length)
+    assert.equal(f.console.issued.length, 2)
+  })
+  await t.test('disconnect', async (t) => {
+    const f = await running(t, [a, b])
+    await f.change()
+    const [wait] = f.console.open()
+    assert.equal(wait.tokens.length, 2)
+    f.hooks.registered = []
+    assert.equal(await f.rpc.disconnect(f.binding, ctx), true)
+    assert.equal(wait.open, false)
+    await until(() => f.console.open().length)
+    assert.deepEqual(f.console.issued.slice(2), [b.space])
+    await f.change()
+    assert.deepEqual([...new Set(f.hooks.registered.map(([p]) => p))], [b.profile])
+  })
+  await t.test('replace', async (t) => {
+    const f = await running(t, a)
+    await f.change()
+    const [wait] = f.console.open()
+    await f.settings.experimental_set({ connection: JSON.stringify(b) })
+    await until(() => !wait.open && f.console.open().length)
+    assert.deepEqual(f.console.issued, [a.space, b.space])
+  })
+  await t.test('while a check is running', async (t) => {
+    const f = await running(t, a)
+    f.add('late')
+    f.hooks.history = () => f.settings.experimental_set({ connection: '' })
+    const before = f.updates()
+    await until(() => f.console.open().length)
+    f.console.open()[0].changed([0, 100])
+    await until(() => !f.kv.has('watch:' + f.mirror.id))
+    await idle()
+    assert.deepEqual(f.imports, [])
+    assert.equal(f.updates(), before)
+    assert.equal(f.console.open().length, 0)
+  })
+})
+
+test('a connection signed in without a console never contacts one', async (t) => {
+  const f = await running(t, { ...a, profile: 'private-alone' })
+  await idle()
+  assert.deepEqual([f.console.issued, f.console.waits], [[], []])
+  f.add('new')
+  await f.sweep()
+  assert.equal(f.imports.length, 1)
+})
+
+test('a host without background services still checks every minute', async () => {
+  const f = fixture(a)
+  assert.equal(f.service, undefined)
+  const binding = (await f.state()).target
+  const ref = { repo: b.identifier, rkey: 'thread' }
+  f.hooks.records = [
+    { ...ref, collection: 'at.droidspace.project.thread', value: { title: 'Example' } },
+  ]
+  const input = { binding, projectId: 'garden', title: 'Example', consent: true }
+  await f.rpc.mirror({ ...input, ...ref, watch: true }, ctx)
+  let reads = 0
+  f.hooks.history = () => void reads++
+  for (let i = 0; i < 3; i++) await f.sweep()
+  assert.equal(reads, 3)
 })
 
 test('member names ignore oversized identity documents', async (t) => {

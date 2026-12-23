@@ -57,8 +57,37 @@ gap or a long log falls back to the full archive.
 
 It is consulted only after the authority has approved a fresh credential, so a
 removed member is refused on the next read. The memory copy lasts ten minutes
-and is cleared by any settings change and at shutdown. The CLI and web console
+and is cleared when a connection changes and at shutdown. The CLI and web console
 keep nothing.
+
+## Quick updates
+
+The bb plugin can learn from a console that a Space changed, instead of finding out
+at its next check. `src/updates.mjs` waits for changes and `web/relay.mjs` answers.
+
+1. bb gets a token for the Space from the console it was paired with.
+2. bb gives the console's address and the token to the Space's server when it asks
+   for its normal credential. The server confirms the token with the console.
+3. The server reports each change to the console, which raises a number.
+4. bb keeps one request open for each console, with the last number it saw for up to
+   16 Spaces. A different number starts one normal, fully checked read. Changes
+   within two seconds of a check are combined into one more.
+
+The registration lasts an hour and is renewed by any read. bb reads at least every
+30 minutes for this.
+
+- **Access never depends on it.** If the console doesn't confirm within five
+  seconds, or the request fails for any reason except a denial of access, bb asks for the credential again without a registration and leaves it
+  out for 10 minutes. This deletes nothing.
+- **Reports can be lost.** The minute check becomes a five-minute check only after
+  a report has really arrived. It returns to every minute when the console cannot
+  be reached, a check fails or cannot read every writer, the registration is 50 minutes old, or a check finds
+  something that was not reported.
+- After a failure bb waits 5 seconds, then longer, up to a minute. If something
+  ends the open request early, bb asks for a shorter one, down to 5 seconds.
+- The CLI and web console don't use this.
+
+See [the console's routes and limits](../web/README.md#quick-updates).
 
 ## Encrypted history on disk
 
@@ -89,6 +118,6 @@ What this does not protect against:
 `node scripts/bench-sync.mjs` measures refresh and publishing on a local network
 in about 30 seconds.
 
-Run `node --test test/resilience.test.mjs test/records.test.mjs test/sync.test.mjs test/transport.test.mjs test/vault.test.mjs`
+Run `node --test test/resilience.test.mjs test/records.test.mjs test/sync.test.mjs test/transport.test.mjs test/updates.test.mjs test/vault.test.mjs`
 after installing the locked dependencies. These tests use synthetic data and
 local test PDSes.

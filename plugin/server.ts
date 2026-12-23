@@ -15,7 +15,8 @@ import { createSafeFetch } from '@atproto-labs/fetch-node'
 import { createIdentityResolver } from '@atproto-labs/identity-resolver'
 import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
 import { pairing, pairContract } from './pair.ts'
-import { loginTarget } from '../src/profile.mjs'
+import { loginTarget, pairedConsole } from '../src/profile.mjs'
+import { consoleRequest, quickUpdates } from '../src/updates.mjs'
 import { invitations, invitation, result as invitationResult } from './invite.ts'
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk'
 import { z } from 'zod'
@@ -264,7 +265,7 @@ type Session = Omit<Client, 'history'> & {
   perform: (input: z.infer<typeof request>) => Promise<unknown>
   history: (
     probe?: Parameters<NonNullable<Client['history']>>[0],
-  ) => Promise<{ space: string; omitted?: number; records: any[] }>
+  ) => Promise<{ space: string; omitted?: number; unavailable?: number; records: any[] }>
   close?: () => Promise<void> | void
 }
 export default function plugin(bb: BbPluginApi) {
@@ -275,6 +276,7 @@ export function register(
   open: typeof openProject,
   resolveNames = true,
   pair = pairing,
+  quick = { consoleRequest, pairedConsole },
 ) {
   const replay = registerMirror(bb)
   // Resolve only verified roster members, never identifiers from message text.
@@ -321,6 +323,13 @@ export function register(
         'One JSON object with profile, identifier (DID) and space, or an array of these objects. Use Disconnect before removing a Space.',
       secret: true,
     },
+    quickUpdates: {
+      type: 'boolean',
+      default: true,
+      label: 'Quick updates',
+      description:
+        'Ask the console you signed in through to tell bb when a Space changes. It can see which Spaces are active and who writes, never the text. When off, bb checks every minute.',
+    },
   })
   let disposed = false,
     epoch = 0
@@ -348,13 +357,59 @@ export function register(
       if (!epoch && !disposed) keep(configs)
     })
     .catch(() => {})
+  // The console a connection was paired with reports that its Space changed.
+  // Reads always go to the Space itself, and work the same without the console.
+  let consoles: ReturnType<typeof consoleRequest> | undefined
+  const updates = quickUpdates({
+    async list() {
+      const { connection, quickUpdates: enabled } = await settings.get()
+      if (disposed || enabled === false) return []
+      return connections(connection).flatMap((c) => {
+        const origin = quick.pairedConsole(c.profile)
+        const { connectionId: key, space } = address(c)
+        return origin ? [{ key, console: origin, space }] : []
+      })
+    },
+    async check(id) {
+      const revision = epoch
+      const checked = await checkIncoming(id)
+      if (!checked) {
+        const config = (await read()).find((c) => address(c).connectionId === id)
+        if (!config) return
+        // Opening the connection also renews the registration.
+        await connect(async () => {}, address(config))
+      }
+      if (!disposed && revision === epoch) bb.realtime.publish('updated', {})
+    },
+    request: (...args) => {
+      if (!consoles) throw Error()
+      return consoles.request(...args)
+    },
+  })
+  // Ends the open request, so that a removed Space is no longer asked about.
+  let restart = () => {}
+  bb.background?.service?.('quick-updates', {
+    async start(signal) {
+      const current = (consoles = quick.consoleRequest())
+      try {
+        while (!signal.aborted) {
+          const turn = new AbortController()
+          restart = () => turn.abort()
+          await updates.run(AbortSignal.any([signal, turn.signal]))
+        }
+      } finally {
+        await current.close()
+      }
+    },
+  })
   async function connect<T>(fn: (client: Session) => Promise<T>, binding: Address) {
     const revision = epoch
     const next = queue.then(async () => {
       const config = (await read()).find((c) => matches(c, binding))
       if (!config || editing) throw Error()
       if (disposed || revision !== epoch) throw Error()
-      const api = await open(config, { cache })
+      const registration = updates.registration(address(config).connectionId)
+      const api = await open(config, { cache, registration })
       try {
         if (disposed || revision !== epoch) throw Error()
         if (api.did !== config.identifier || api.space !== config.space) throw Error()
@@ -418,13 +473,17 @@ export function register(
   // A native reader turn becomes unread and follows bb's per-thread
   // notification preferences. The foreground reader uses the same serialized
   // connection and delivery receipts, so it can't import the same turn twice.
-  bb.background?.schedule('watch-incoming', '* * * * *', async () => {
+  // With an ID, check only that connection now. Otherwise this is the minute
+  // check, which skips connections whose changes are announced by the console.
+  // Returns whether anything was read.
+  const complete = new Map<string, number>()
+  async function checkIncoming(only?: string) {
     const revision = epoch,
       generation = watches.revision()
     const current = () =>
       !disposed && !editing && revision === epoch && generation === watches.revision()
     const active = await watches.list()
-    if (!active.size || !current()) return
+    if (!active.size || !current()) return false
     const index = await mirrorIndex(bb.sdk.threads)
     const eligible = new Set<string>()
     for (const [mirror, rows] of index)
@@ -438,14 +497,25 @@ export function register(
         )
           eligible.add(w.connectionId)
       }
-    let failed = false
+    let failed = false,
+      checked = false
     for (const config of await read()) {
       const binding = address(config)
-      if (!eligible.has(binding.connectionId) || !current()) continue
+      const id = binding.connectionId
+      if (!eligible.has(id) || !current() || (only && only !== id)) continue
+      const last = complete.get(id)
+      // Slightly less than five minutes, because the schedule isn't exact. A
+      // negative age means that the clock was set back.
+      const age = last === undefined ? Infinity : Date.now() - last
+      if (!only && updates.relaxed(id) && age >= 0 && age < 285000) continue
+      let finished = true,
+        imported = false
       try {
         await connect(async (api) => {
           if (!current()) return
           const snapshot = await api.history()
+          // A writer's server did not answer, so something may still be missing.
+          if (snapshot.unavailable) finished = false
           for (const row of resolveMirrors(index, api, snapshot)) {
             const w = active.get(row.id)
             if (!current()) return
@@ -454,7 +524,7 @@ export function register(
               row.archived ||
               !row.native ||
               w.projectId !== row.projectId ||
-              w.connectionId !== binding.connectionId ||
+              w.connectionId !== id ||
               w.mirror !== identity(api, row.target)
             )
               continue
@@ -463,25 +533,44 @@ export function register(
               const names = api.readers.includes(row.target.repo)
                 ? await labels([row.target.repo])
                 : {}
-              const updates = watchUpdates(
+              const pairs = watchUpdates(
                 api,
                 row.target,
                 snapshot.records,
                 names[row.target.repo] || 'Collaborator',
               ).filter((pair) => !baseline.has(pair.id))
-              if (!updates.length || !current()) continue
-              const result = await replay(row.id, row.projectId, w.mirror, updates, current)
+              if (!pairs.length || !current()) continue
+              const result = await replay(
+                row.id,
+                row.projectId,
+                w.mirror,
+                pairs,
+                current,
+                () => (imported = true),
+              )
+              if (result !== 'ready') finished = false
               if (result === 'interrupted') failed = true
             } catch {
+              finished = false
               failed = true
             }
           }
         }, binding)
+        checked = true
       } catch {
+        finished = false
         failed = true
       }
+      // An exchange left over from an earlier check had been announced.
+      if (!only && imported && last !== undefined) updates.missed(id)
+      if (finished && current()) complete.set(id, Date.now())
+      else complete.delete(id)
     }
     if (failed && current()) throw Error('Could not refresh some watched conversations')
+    return checked
+  }
+  bb.background?.schedule('watch-incoming', '* * * * *', async () => {
+    await checkIncoming()
   })
   const key = (id: string) => 'reconnect:' + id
   const approvals = new Map<string, { token: string; stamp: string; until: number }>()
@@ -689,9 +778,13 @@ export function register(
     void setup.reset()
     epoch++
     disposed = true
+    restart()
     cache.clear()
   })
   settings.onChange((next, previous) => {
+    restart()
+    // Quick updates change nothing about the connections themselves.
+    if (next && next.connection === previous?.connection) return
     repair = undefined
     void setup.reset()
     epoch++

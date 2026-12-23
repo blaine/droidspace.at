@@ -84,6 +84,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   }
   const slots = {},
     events = new Set(),
+    channels = new Map(),
     requests = []
   let connected = true
   let reads = 0,
@@ -96,11 +97,13 @@ test('native panel checks destination and consent, indicates inheritance and cle
     pluginSdkApp: {
       definePluginApp: (f) => f,
       useRealtimeConnectionState: () => (connected ? 'connected' : 'offline'),
-      useRealtime: (_, fn) =>
+      useRealtime: (name, fn) =>
         React.useEffect(() => {
-          events.add(fn)
-          return () => events.delete(fn)
-        }, [fn]),
+          const listeners = channels.get(name) ?? new Set()
+          channels.set(name, listeners.add(fn))
+          if (name === 'changed') events.add(fn)
+          return () => (events.delete(fn), listeners.delete(fn))
+        }, [fn, name]),
       useBbContext: () => ({ projectId }),
       useBbNavigate: () => ({
         toThread: (id) => opened.push(id),
@@ -263,6 +266,46 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await refresh()
   await click(button('History'))
   assert.match(body(), /Synthetic investigation/)
+  await t.test('an update refreshes history without clearing the view', async () => {
+    const send = (name) => act(async () => channels.get(name)?.forEach((fn) => fn()))
+    const load = async (next) => {
+      const { resolve } = slow
+      slow = next
+      await act(async () => resolve(state))
+    }
+    const before = state
+    const titled = (title) => {
+      const records = snapshot.records.with(0, {
+        ...snapshot.records[0],
+        value: { ...snapshot.records[0].value, title },
+      })
+      state = { ...before, snapshot: { ...snapshot, records } }
+    }
+    slow = Promise.withResolvers()
+    const from = reads
+    await send('updated')
+    assert.equal(reads, from + 1, 'several mounted views share one read')
+    assert.match(body(), /Synthetic investigation/)
+    // Another update while that read is running needs one more read afterwards.
+    await send('updated')
+    await send('updated')
+    assert.equal(reads, from + 1)
+    titled('Second title')
+    await load(Promise.withResolvers())
+    assert.match(body(), /Second title/)
+    assert.equal(reads, from + 2)
+    titled('Third title')
+    await load(null)
+    assert.match(body(), /Third title/)
+    assert.equal(reads, from + 2)
+    // A changed connection or audience still clears what was shown.
+    slow = Promise.withResolvers()
+    await send('changed')
+    assert.doesNotMatch(body(), /Third title/)
+    state = before
+    await load(null)
+    assert.match(body(), /Synthetic investigation/)
+  })
   assert.ok(!body().includes(did))
   assert.match(body(), /@writer.example.org/)
   await click(button('Settings'))

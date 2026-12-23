@@ -45,6 +45,7 @@ export const sources = {
     'space.json',
     'thread.json',
     'transport.mjs',
+    'updates.mjs',
     'vault.mjs',
     'why.mjs',
     'wire.mjs',

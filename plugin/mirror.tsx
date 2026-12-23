@@ -130,8 +130,9 @@ export function AddMirror({
                 <p>Restore the thread from the bb archive to see it in your sidebar.</p>
               ) : existing?.watching ? (
                 <p>
-                  bb checks this read-only thread every minute. Stopping background updates
-                  keeps the sidebar thread and its imported messages.
+                  bb checks this read-only thread every minute, or within seconds of a
+                  change with quick updates. Stopping background updates keeps the sidebar
+                  thread and its imported messages.
                 </p>
               ) : existing && !existing.native ? (
                 <p>
@@ -162,8 +163,9 @@ export function AddMirror({
                       : 'Shared prompts and replies are copied to a read-only bb thread and stay after disconnect. Local threads stay private.'}
                   </p>
                   <small>
-                    bb checks every minute, even when the thread is closed. Alerts follow
-                    your bb notification settings and may show message previews.
+                    bb checks every minute, or within seconds of a change with quick
+                    updates, even when the thread is closed. Alerts follow your bb
+                    notification settings and may show message previews.
                   </small>
                 </>
               )}

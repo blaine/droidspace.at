@@ -33,6 +33,14 @@ if you paste its setup link. That console briefly holds the authorization code.
 It cannot exchange the code without a verifier that stays on the bb server. OAuth
 tokens for bb are stored only there.
 
+With **Quick updates**, on by default in the bb plugin, that console also learns
+when a connected Space changes: the Space's address, which account wrote, when, and
+the address of the bb server that asks. It keeps only digests and numbers in memory
+and gets no access to the Space or its text. Turning the setting off stops bb's
+requests. Changes can still be reported to the console for up to an hour. After a
+member is removed, their bb can also still learn *that* the Space changed for up to
+an hour, or until its next request to the Space is refused. It cannot read what changed.
+
 ## Trust boundaries
 
 - Account DIDs identify repositories. A speaker label cannot prove which

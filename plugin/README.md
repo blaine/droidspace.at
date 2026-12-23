@@ -23,7 +23,8 @@ choose a local project, review the title and select **Watch in sidebar**.
 bb opens the read-only **Shared ·** thread in that project. You only need read
 access. Existing copies are reused. Restore archived threads in bb first.
 
-The bb server checks watched conversations every minute, even when closed.
+The bb server checks watched conversations every minute, even when closed. With
+[quick updates](#quick-updates) it usually notices a change within seconds.
 New exchanges become native reader turns. Other contributions add a notice
 linking back to Droidspace. Watching replies to your own thread creates a
 separate read-only thread so updates never start your local agent. bb's
@@ -48,6 +49,28 @@ to avoid silently duplicating it. The authorized Space reader remains available.
 The Droidspace reader runs without model inference. Text typed in the bb
 composer can remain in bb and does not reach the Space. Adding a mirror
 does not enable outgoing sharing, even in a shared section.
+
+## Quick updates
+
+A Space's server can report a change, but it cannot reach most bb servers. The
+console you signed in through takes that report, and bb asks the console whether
+anything changed. bb then checks the Space itself, imports watched conversations
+and refreshes open panels, usually within a second or two.
+
+- This works for connections made through a console, including droidspace.at. A
+  connection signed in without one is checked every minute.
+- The console can see that a Space changed, which account wrote, when, and your bb
+  server's address. It never gets message text or access to the Space, and it
+  doesn't store or log any of this.
+- Reading and sharing never depend on the console. If it is unavailable or
+  doesn't answer, bb checks every minute. While reports are arriving, bb still
+  checks watched conversations every five minutes in case one was lost.
+- One console covers up to 16 connections on a bb server. Further ones are
+  checked every minute.
+
+To turn this off, open Droidspace in bb's plugin settings and clear **Quick
+updates**. bb then sends nothing to the console. A Space's server can keep
+reporting changes to the console for up to an hour.
 
 ## Connect more than one Space
 

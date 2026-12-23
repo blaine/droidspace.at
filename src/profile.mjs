@@ -284,6 +284,15 @@ export async function restore(profile, testing) {
   return { agent, role: data.role, space: data.space, identifier: data.did, profile }
 }
 
+// The console a profile was paired through. Undefined for a sign-in without one.
+export function pairedConsole(profile) {
+  try {
+    const { pairOrigin } = read(profileFile(profile))
+    const url = new URL(pairOrigin)
+    return url.protocol === 'https:' && url.origin === pairOrigin ? pairOrigin : undefined
+  } catch {}
+}
+
 export async function logout(profile, testing) {
   const file = profileFile(profile)
   const data = read(file)
