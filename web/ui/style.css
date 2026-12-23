@@ -743,6 +743,21 @@ button.plain:hover {
 .closing .primary::after {
   content: ' →' / '';
 }
+.project-source {
+  margin-top: 6px;
+  color: var(--mute);
+  font-size: 14px;
+}
+.project-source a {
+  display: inline-block;
+  padding-block: 12px;
+  color: var(--ink);
+  font-weight: 600;
+  text-underline-offset: 4px;
+}
+.project-source a:hover {
+  color: var(--accent);
+}
 .universe {
   width: 100%;
   background: radial-gradient(circle, var(--border) 1px, transparent 1.4px) center / 19px

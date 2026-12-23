@@ -27,7 +27,15 @@ test('welcome explains all entry paths without changing invitation fragments', (
   assert.doesNotMatch(intro, /<a\b|<form\b/)
   for (const [svg] of html.matchAll(/<svg\b[^>]*>/g))
     assert.match(svg, /aria-hidden="true"/)
-  assert.doesNotMatch(html, /(?:src|href)="(?!\/app\.js"|\/style\.css"|data:,"|#)/)
+  const repo = 'https://github.com/blaine/droidspace.at'
+  const landing = html.split('<template id="landing">')[1].split('</template>')[0]
+  const [link] = landing.match(/<a\b[^>]*>[^<]*GitHub/) ?? []
+  assert.ok(link?.includes(`href="${repo}"`))
+  assert.ok(link.includes('rel="noreferrer"'))
+  assert.doesNotMatch(
+    html.replace(`href="${repo}"`, ''),
+    /(?:src|href)="(?!\/app\.js"|\/style\.css"|data:,"|#)/,
+  )
   assert.doesNotMatch(css, /@import|url\(/i)
 })
 
