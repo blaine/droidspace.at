@@ -19,7 +19,7 @@ change tools without asking everyone to move their work into the same app.
 
 ## What works today
 
-**Developer preview · 0.10.0-preview.15** · [Release notes](CHANGELOG.md)
+**Developer preview · 0.10.0-preview.16** · [Release notes](CHANGELOG.md)
 
 | Where you work             | What you can do                                                                                                                                                            |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

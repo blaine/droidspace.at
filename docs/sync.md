@@ -77,12 +77,13 @@ The registration lasts an hour and is renewed by any read. bb reads at least eve
 30 minutes for this.
 
 - **Access never depends on it.** If the console doesn't confirm within five
-  seconds, or the request fails for any reason except a denial of access, bb asks for the credential again without a registration and leaves it
-  out for 10 minutes. This deletes nothing.
+  seconds, or the request fails for any reason except a denial of access, bb asks
+  for the credential again without a registration and leaves it out for 10 minutes.
+  This deletes nothing.
 - **Reports can be lost.** The minute check becomes a five-minute check only after
   a report has really arrived. It returns to every minute when the console cannot
-  be reached, a check fails or cannot read every writer, the registration is 50 minutes old, or a check finds
-  something that was not reported.
+  be reached, a check fails or cannot read every writer, the registration is 50
+  minutes old, or a check finds something that was not reported.
 - After a failure bb waits 5 seconds, then longer, up to a minute. If something
   ends the open request early, bb asks for a shorter one, down to 5 seconds.
 - The CLI and web console don't use this.

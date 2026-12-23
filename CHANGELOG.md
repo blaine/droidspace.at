@@ -1,6 +1,6 @@
 # Releases
 
-## Unreleased
+## 0.10.0-preview.16
 
 - **Quick updates:** bb notices a teammate's message within seconds instead of up to a minute, for Spaces connected through a console. The console can see which Spaces are active and who writes, never the text. To turn this off, clear **Quick updates** in bb's plugin settings. Upgrade consoles first. Until then, bb keeps checking every minute.
 
