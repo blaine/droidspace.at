@@ -1,3 +1,6 @@
+import { appCommand } from '../src/app-command.mjs'
+import { namespace } from '../src/namespace.mjs'
+import { IntegrationError } from './integrations.mjs'
 import { identityService, publicOrigin } from './oauth.mjs'
 import { links } from './link.mjs'
 import { handoff } from './handoff.mjs'
@@ -7,8 +10,11 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { normalizeAndEnsureValidHandle, SpaceRef } from '@atproto/syntax'
 import { recordId } from '../src/collaboration.mjs'
+import { leftOut } from '../src/left-out.mjs'
 import { identity, reconstruct, ref } from '../src/model.mjs'
 import { command } from '../src/commands.mjs'
+import { memory, memoryAndState, quoteMemory } from '../src/memory.mjs'
+import { loadLenses } from '../src/lenses.mjs'
 import { running } from './build.mjs'
 import { loginTarget, targetSpace } from '../src/profile.mjs'
 import { connect } from '../src/transport.mjs'
@@ -65,8 +71,13 @@ async function input(req) {
 const files = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
+  ['/sources.js', ['sources.js', 'text/javascript']],
+  ['/sources.css', ['sources.css', 'text/css']],
+  ['/explorer.js', ['explorer.js', 'text/javascript']],
+  ['/explorer.css', ['explorer.css', 'text/css']],
   ['/history.js', ['history.js', 'text/javascript']],
   ['/landscape.js', ['../../src/landscape.mjs', 'text/javascript']],
+  ['/src/recall.mjs', ['../../src/recall.mjs', 'text/javascript']],
   ['/history.css', ['history.css', 'text/css']],
   ['/pair/connect', ['connect.html', 'text/html']],
   ['/connect.js', ['connect.js', 'text/javascript']],
@@ -80,6 +91,10 @@ const operations = new Set([
   '/api/accept',
   '/api/continue',
   '/api/history',
+  '/api/memory',
+  '/api/quote',
+  '/api/sources',
+  '/api/integrations',
   '/api/access',
   '/api/login',
   '/api/logout',
@@ -124,7 +139,8 @@ function guestAudience(config, members) {
 
 // Project only validated records. Resolve references within this single read,
 // using the same Space-scoped IDs and revision pins as the CLI.
-function browserHistory({ snapshot, revisions, omitted = 0 }, space, members) {
+function browserHistory(view, space, members) {
+  const { snapshot, revisions, omitted = 0 } = view
   requireThat(snapshot.space === space, 502, 'Unexpected Space.')
   const { records, gaps } = reconstruct(snapshot)
   const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
@@ -172,7 +188,39 @@ function browserHistory({ snapshot, revisions, omitted = 0 }, space, members) {
       citationIds: (citations ?? []).map(resolve),
     }
   })
-  return { untrusted: true, items, omitted, gaps: gaps.length }
+  return {
+    untrusted: true,
+    items,
+    omitted,
+    leftOut: leftOut(view),
+    gaps: gaps.length,
+  }
+}
+
+// What apps and linked sources keep in the Space. They are not messages, so
+// history only counts them and says where they can be read.
+function sharedRecords({ resources, apps }) {
+  const rows = new Map()
+  for (const { source, kind, ref } of resources) {
+    if (source === 'droidspace') continue
+    const { repo, collection } = ref
+    const key = JSON.stringify([repo, collection, kind])
+    const name = apps.find((a) => a.collection === collection)?.name ?? source
+    if (!rows.has(key)) rows.set(key, { name, repo, collection, kind, total: 0 })
+    rows.get(key).total++
+  }
+  return [...rows.values()]
+}
+// An app may share records and never report a run. Count what is readable, and
+// leave the count out if a record that was left out could be one of them.
+function countShared({ resources, omitted }, installations) {
+  return installations.map((app) => {
+    if (app.report) return app
+    const records = resources.filter(
+      ({ ref }) => ref.repo === app.publisher && ref.collection === app.collection,
+    ).length
+    return records || !omitted ? { ...app, records } : app
+  })
 }
 
 // The demo is deliberately a separate entry point. Never infer a public origin
@@ -184,6 +232,8 @@ export function createConsole({
   federated = false,
   demo,
   open = connect,
+  integrations,
+  lensFile = process.env.DROIDSPACE_LENSES,
   clock = Date.now,
   recent,
   maxSessions = 128,
@@ -309,10 +359,12 @@ export function createConsole({
         s.pending = null
       }
       if (s.review?.until <= clock()) s.review = null
+      if (s.sourceReview?.until <= clock()) s.sourceReview = null
       if (s.until <= clock() && !s.busy) void drop(s).catch(() => {})
     }
   }
   const timer = setInterval(sweep, minute).unref()
+  const syncTimer = integrations && setInterval(() => integrations.tick(), minute).unref()
   function attach(s, res, account, config, close) {
     recent?.revoke(s.id)
     sessions.delete(s.id)
@@ -421,7 +473,8 @@ export function createConsole({
     const active = relay.changed(token)
     // This only says that the registration already lapsed. Refusing it lets the
     // Space's server forget the registration if no bb is waiting any more.
-    const lapsed = update.$type === 'com.atproto.space.notifySpaceUpdate#registrationExpired'
+    const lapsed =
+      update.$type === 'com.atproto.space.notifySpaceUpdate#registrationExpired'
     requireThat(active || !lapsed)
     res.writeHead(200)
     res.end()
@@ -569,12 +622,20 @@ export function createConsole({
     requireThat(s && s.until > clock(), 401, 'Session expired. Refresh the page.')
     const principal = s.principal
     requireThat(!s.busy, 409, 'Another operation is in progress. Refresh and try again.')
-    const browsing = path === '/api/history' || path === '/api/access'
+    const browsing = ['/api/history', '/api/memory', '/api/quote', '/api/access'].includes(
+      path,
+    )
+    // The page repeats this read by itself, so it must not make any other request
+    // fail, least of all the access check of an open history.
+    const listing = path === '/api/sources'
     // A slow read must never prevent sign-out. Discard results if the
     // session is retired while the PDS requests are outstanding.
     if (browsing) {
       requireThat(!s.reading, 409, 'History is already loading.')
       s.reading = true
+    } else if (listing) {
+      requireThat((s.lists ?? 0) < 3, 409, 'The sources are already loading.')
+      s.lists = (s.lists ?? 0) + 1
     } else s.busy = true
     try {
       if (cb) return await callback(s, url, res)
@@ -785,7 +846,10 @@ export function createConsole({
         return json(res, {})
       }
       if (browsing) {
-        exact(data)
+        if (path === '/api/quote') {
+          exact(data, 'citation')
+          requireThat(/^dsc1_[0-9a-f]{64}$/.test(data.citation), 400)
+        } else exact(data)
         requireThat(!url.search)
         requireThat(
           account && config && principal === account.did && config.identifier === principal,
@@ -822,17 +886,76 @@ export function createConsole({
           }
           checkSession()
           result = { reader: principal, space, members }
-          if (path === '/api/history') {
+          if (path === '/api/memory' || path === '/api/quote') {
+            // The projection and audience must describe the same read. No
+            // client parameter can choose a Space, lens file or source URL.
+            const lenses = lensFile ? await loadLenses(lensFile) : []
+            const roster = (list) =>
+              JSON.stringify(list.map((m) => [m.did, m.read, m.write]).sort())
+            const checkRead = (verified) => {
+              checkSession()
+              requireThat(
+                roster(verified) === roster(members) &&
+                  (!s.invited || s.accepted === guestAudience(config, verified)),
+                403,
+                'Audience changed. Refresh the project before opening memory.',
+              )
+              requireThat(verified.some((m) => m.did === principal && m.read))
+            }
+            if (path === '/api/quote') {
+              // The tab resolves every other citation from its own snapshot. Say
+              // only what that can't: the owner's choice holds this passage back.
+              const checked = {
+                async snapshotWithCollections(...args) {
+                  const read = await project.snapshotWithCollections(...args)
+                  checkRead(read.members)
+                  return read
+                },
+              }
+              const { hit } = await quoteMemory(checked, space, lenses, data.citation)
+              const { heldBack, resource } = hit ?? {}
+              result.found = heldBack ? { id: resource.id, heldBack } : null
+              checkSession()
+              return json(res, result)
+            }
+            const view = await memory(project, space, lenses, checkRead)
+            const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
+            requireThat(view.resources.every((r) => writers.has(r.ref.repo)))
+            Object.assign(result, view)
+          } else if (path === '/api/history') {
             // Compare the roster verified by the history read itself. The
             // separate access check above may have seen an earlier revision.
-            const review = s.invited ? await project.snapshotWithMembers() : null
-            if (s.invited && (!s.accepted || s.accepted !== guestAudience(config, review.members))) {
-              s.accepted = null
-              throw new RequestError(403, 'Review the current audience before opening history.')
+            const checkAudience = (verified) => {
+              checkSession()
+              if (
+                s.invited &&
+                (!s.accepted || s.accepted !== guestAudience(config, verified))
+              ) {
+                s.accepted = null
+                throw new RequestError(
+                  403,
+                  'Review the current audience before opening history.',
+                )
+              }
             }
-            const snapshot = review ? review.result : await project.snapshot()
+            let state,
+              shared = null
+            try {
+              const lenses = lensFile ? await loadLenses(lensFile) : []
+              const read = await memoryAndState(project, space, lenses, checkAudience)
+              state = read.state
+              shared = sharedRecords(read.view)
+            } catch (error) {
+              // Messages stay readable if the apps' records are too large or
+              // cannot be mapped. The page then makes no claim about them.
+              checkSession()
+              if (error instanceof RequestError) throw error
+              const read = await project.snapshotWithMembers()
+              checkAudience(read.members)
+              state = read.result
+            }
             checkSession()
-            Object.assign(result, browserHistory(snapshot, space, members))
+            Object.assign(result, browserHistory(state, space, members), { shared })
           }
         } catch (error) {
           checkSession()
@@ -1015,6 +1138,105 @@ export function createConsole({
         return json(res, { url: String(location), service })
       }
       requireThat(config?.role === 'owner', 403, 'Sign in as the project owner.')
+      if (listing || path === '/api/integrations') {
+        const { space } = config
+        const guard = () =>
+          requireThat(
+            sessions.get(id) === s && !s.closed && s.until > clock(),
+            401,
+            'Sign in again.',
+          )
+        guard()
+        requireThat(
+          !url.search &&
+            data.space === space &&
+            principal === space.split('/')[1] &&
+            account?.did === principal &&
+            config.identifier === principal &&
+            !s.invited,
+          403,
+        )
+        if (hosted) await verifyService(principal, s.service)
+        const members = (await act('members')).members
+        requireThat(
+          members.some((m) => m.did === principal && m.read && m.write),
+          403,
+        )
+        guard()
+        const { action } = data
+        requireThat(listing === (action === 'list'))
+        let result
+        if (action === 'list') {
+          exact(data, 'action', 'space')
+          result = integrations ? await integrations.list(space) : { sources: [] }
+          if (SpaceRef.parse(space).spaceType === namespace) {
+            result.apps = await appCommand(account, config, ['list'])
+            if (result.apps.installations.some((app) => !app.report)) {
+              // The list is complete without the count.
+              const view = await Promise.resolve(lensFile ? loadLenses(lensFile) : [])
+                .then((lenses) => memory(account.open(space), space, lenses))
+                .catch(() => null)
+              guard()
+              if (view)
+                result.apps.installations = countShared(view, result.apps.installations)
+            }
+            result.canManage = integrations?.canManage?.(space) === true
+          }
+        } else {
+          requireThat(integrations, 409, 'No sources configured.')
+          if (action === 'preview' || action === 'install' || action === 'stopApp') {
+            s.sourceReview = null
+            let args
+            if (action === 'install') {
+              exact(data, 'action', 'space', 'publisher', 'key', 'choice')
+              args = ['install', data.publisher, data.key, data.choice]
+            } else if (action === 'stopApp') {
+              exact(data, 'action', 'space', 'collection')
+              args = ['disconnect', data.collection]
+            } else exact(data, 'action', 'space', 'kind', 'item', 'mode', 'message')
+            const { approval, ...review } = args
+              ? await integrations.manage(space, args, null, guard)
+              : await integrations.change(space, data, null, guard)
+            guard()
+            const key = token()
+            s.sourceReview = {
+              key,
+              space,
+              approval,
+              choice: data,
+              args,
+              until: clock() + 2 * minute,
+            }
+            result = { ...review, key }
+          } else if (action === 'confirm') {
+            exact(data, 'action', 'space', 'key')
+            const saved = s.sourceReview
+            s.sourceReview = null
+            const valid = () => {
+              guard()
+              requireThat(
+                saved &&
+                  saved.space === space &&
+                  saved.key === data.key &&
+                  saved.until > clock(),
+                409,
+                'Review this source again.',
+              )
+            }
+            valid()
+            result = saved.args
+              ? await integrations.manage(space, saved.args, saved.approval, valid)
+              : await integrations.change(space, saved.choice, saved.approval, valid)
+            await demo?.processAll()
+          } else {
+            exact(data, 'action', 'space', 'connection')
+            requireThat(action === 'sync' || action === 'disconnect')
+            result = await integrations.control(space, action, data.connection)
+          }
+        }
+        guard()
+        return json(res, result)
+      }
       if (path === '/api/create') {
         exact(data, 'space')
         requireThat(
@@ -1108,6 +1330,7 @@ export function createConsole({
       return json(res, {})
     } finally {
       if (browsing) s.reading = false
+      else if (listing) s.lists--
       else s.busy = false
       if (s.guest && !s.pending && sessions.get(s.id) === s) sessions.delete(s.id)
     }
@@ -1126,6 +1349,8 @@ export function createConsole({
       if (hosted) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
       handle(req, res).catch((error) => {
         if (res.headersSent) return res.destroy()
+        if (error instanceof IntegrationError)
+          return json(res, { error: error.message }, 409)
         if (error instanceof RequestError)
           return json(res, { error: error.message }, error.status)
         json(
@@ -1143,8 +1368,10 @@ export function createConsole({
     server,
     async shutdown() {
       clearInterval(timer)
+      clearInterval(syncTimer)
       relay?.close()
       await new Promise((resolve) => server.close(resolve))
+      await integrations?.close()
       await Promise.allSettled([...sessions.values()].map(drop))
     },
   }

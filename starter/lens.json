@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "example.orchard.task",
+      "version": 1,
+      "when": { "path": "format", "equals": 1 },
+      "kind": "task",
+      "title": "title",
+      "revision": "revision",
+      "losses": [
+        "One observation. Later edits, removal and access changes at the source do not reach this copy.",
+        "The summary preset has no description or comments.",
+        "revisionBasis source is the latest time from the source. observed is the app's own time, used when content changed without a later one."
+      ],
+      "passages": [
+        { "field": "source", "anchor": "taskId", "text": "name" },
+        { "field": "state", "anchor": "taskId", "text": "state" },
+        {
+          "field": "description",
+          "each": "descriptions",
+          "anchor": "taskId",
+          "text": "text"
+        },
+        {
+          "field": "comment",
+          "each": "comments",
+          "anchor": "id",
+          "text": "text",
+          "authorId": "author"
+        },
+        { "field": "comment", "each": "unsigned", "anchor": "id", "text": "text" }
+      ],
+      "relations": [{ "kind": "context", "each": "links", "target": "target" }]
+    }
+  ]
+}

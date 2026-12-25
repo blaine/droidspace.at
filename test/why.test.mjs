@@ -123,7 +123,11 @@ for (const url of [repository, 'https://tangled.org/example.invalid/reconnect'])
       const lab = fixture(oid, url)
       await lab.populate()
       const run = (...args) => why([...args, '--space'], lab.account, config, { cwd })
-      assert.equal((await run(oid)).history.status, 'mapping-required')
+      const { history: unmapped } = await run(oid)
+      assert.equal(unmapped.status, 'mapping-required')
+      // Someone who only reads can set it up, or look the commit up without it.
+      assert.match(unmapped.next, /git config --local droidspace\.repository HTTPS_REPO/)
+      assert(unmapped.next.includes('droidspace evidence ' + oid))
       git(
         cwd,
         'config',
@@ -166,7 +170,11 @@ for (const url of [repository, 'https://tangled.org/example.invalid/reconnect'])
       )
       lab.allowed = true
       lab.rows[2].cid = lab.rows[0].cid
-      await assert.rejects(run(oid), /Revision mismatch/)
+      // Both notes and both links cite words that have changed. They are left out
+      // and counted, so their absence is not mistaken for a missing link.
+      const changed = (await run(oid)).history
+      assert.deepEqual([changed.status, changed.omitted], ['no-exact-link', 4])
+      assert.deepEqual([changed.links, changed.decisions, changed.citations], [[], [], []])
       lab.rows.splice(2, 1)
       const missing = (await run(oid)).history
       assert.deepEqual(missing.citations, [])

@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { recordId } from './collaboration.mjs'
+import { linkedToCommit } from './links.mjs'
+import { memoryAndState } from './memory.mjs'
 import { identity, reconstruct, ref } from './model.mjs'
 import { collectionsFor } from './namespace.mjs'
 
@@ -175,7 +177,7 @@ function history({ snapshot, revisions, omitted }, space, repository, oid) {
   }
 }
 
-export async function why(args, account, config, { cwd } = {}) {
+export async function why(args, account, config, { cwd, lenses } = {}) {
   const online = args.at(-1) === '--space'
   const git = localGit(cwd)
   const commit = inspect(online ? args.slice(0, -1) : args, git)
@@ -188,14 +190,26 @@ export async function why(args, account, config, { cwd } = {}) {
   }
   if (!online || commit.status !== 'verified') return result
   const repository = mapping(git)
-  if (!repository) return { ...result, history: { status: 'mapping-required' } }
+  if (!repository) {
+    const next =
+      'This clone is not matched to a repository in the Space yet, as in any new clone. Run git config --local droidspace.repository HTTPS_REPO here, with the address that the Git links in droidspace brief use, then repeat this command. To look without that, run droidspace evidence ' +
+      commit.oid +
+      '.'
+    return { ...result, history: { status: 'mapping-required', next } }
+  }
   const { did } = account
   const { space, identifier } = config
   if (!did || !space || (identifier !== undefined && identifier !== did))
     throw Error('Unexpected account.')
   // Transport snapshot checks current read access and verifies pinned edges.
-  const state = await account.open(space).snapshot()
+  const project = account.open(space)
+  // Without lenses, as from archaeology, this reads the conversations alone.
+  const { view, state } = lenses
+    ? await memoryAndState(project, space, await lenses())
+    : { state: await project.snapshot() }
   if (account.did !== did || config.space !== space || config.identifier !== identifier)
     throw Error('Project changed.')
-  return { ...result, history: history(state, space, repository, commit.oid) }
+  const found = history(state, space, repository, commit.oid)
+  const linked = view && linkedToCommit(view, repository, commit.oid)
+  return { ...result, history: { ...found, ...(linked && { linked }) } }
 }

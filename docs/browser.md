@@ -15,7 +15,9 @@ doesn’t grant access.
   Check the surrounding conversation for later changes.
 - Search across all views by words, publisher, kind, record ID, revision,
   repository or commit. Every whitespace-separated term must match the
-  same record, ignoring case. Clear the search to return to the selected view.
+  same record, ignoring case. This covers Droidspace messages only. If nothing
+  matches, continue the same search in [project memory](memory.md), which also
+  has records shared by apps. Clear the search to return to the selected view.
 - Follow **Source** to inspect a citation. **Sources** lists cited messages.
   Expand **Cited by** on a message to trace decisions and commits back to
   the same evidence. **Back** retraces the selections within the panel.

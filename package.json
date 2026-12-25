@@ -1,6 +1,6 @@
 {
   "name": "droidspace",
-  "version": "0.10.0-preview.16",
+  "version": "0.10.0-preview.17",
   "description": "Shared project history for developers and their agents",
   "license": "Apache-2.0",
   "private": true,
@@ -13,7 +13,17 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
+    "demo:catalog": "node scripts/demo-catalog.mjs",
+    "demo:memory": "node scripts/demo-memory.mjs",
+    "demo:sources": "node scripts/demo-sources.mjs",
+    "demo:linear": "node scripts/demo-linear.mjs",
+    "demo:feature": "node scripts/demo-feature.mjs",
+    "demo:trail": "node scripts/demo-trail.mjs",
     "demo": "node scripts/demo.mjs",
+    "app:new": "node scripts/new-app.mjs",
+    "practice": "node scripts/practice.mjs",
+    "practice:start": "node scripts/practice-keep.mjs start",
+    "practice:stop": "node scripts/practice-keep.mjs stop",
     "check": "npm test && npm run demo",
     "web": "node web/start.mjs",
     "web:demo": "node web/start.mjs --demo"

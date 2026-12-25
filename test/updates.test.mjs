@@ -607,6 +607,7 @@ test(
     await until(() => confirmed)
     const writer = bindProject(bob, where)
     const times = []
+    const plain = []
     for (let i = 0; i < 3; i++) {
       // A second change within two seconds is deliberately combined.
       await delay(2100)
@@ -623,9 +624,21 @@ test(
       )
       await until(() => seen.has('Answer ' + i))
       times.push(Math.round(seen.get('Answer ' + i) - sent))
+      // The same read with nothing to wait for, as a measure of this machine.
+      const from = performance.now()
+      await read('plain')
+      plain.push(Math.round(performance.now() - from))
     }
-    t.diagnostic('ms from approval to read: ' + times.join(', '))
-    for (const ms of times) assert.ok(ms < 1000, times.join())
+    t.diagnostic(
+      'ms from approval to read: ' +
+        times.join(', ') +
+        '. A plain read: ' +
+        plain.join(', '),
+    )
+    // A busy machine slows every step. Delivery is about two plain reads, so
+    // allow five there. A wait added to delivery still fails.
+    const limit = Math.max(1000, 5 * Math.max(...plain))
+    for (const ms of times) assert.ok(ms < limit, times.join() + ' over ' + limit)
     assert.equal(updates.relaxed('quick'), true)
 
     await stop()

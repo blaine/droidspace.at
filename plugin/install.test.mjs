@@ -8,11 +8,13 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 // Real install/reload are never invoked. Only the offline builder can be delegated.
 const cli = `#!/bin/sh
@@ -80,7 +82,7 @@ fi
       encoding: 'utf8',
     })
     assert.equal(result.status, success ? 0 : 1, result.stdout + result.stderr)
-    return result.stderr
+    return result.stderr + result.stdout
   }
   run()
   assert.deepEqual(readdirSync(target).sort(), [
@@ -148,11 +150,60 @@ fi
   writeFileSync(join(home, 'state'), JSON.stringify(state))
   writeFileSync(join(target, 'package.json'), JSON.stringify(installed))
   assert.match(run(false), /Refusing a downgrade/)
+  // An earlier folder with another name is updated where it is. It has no marker, as
+  // when someone copied it there, so the files that it held are kept.
+  const renamed = join(parent, 'bb-plugin-droidspace-preview3')
+  const register = (dir, version = manifest.version) =>
+    writeFileSync(
+      join(home, 'state'),
+      JSON.stringify({
+        plugins: [
+          {
+            ...{ id: 'droidspace', source: 'path:' + dir, rootDir: dir },
+            ...{ version, status: 'running' },
+          },
+        ],
+      }),
+    )
+  const manifest = JSON.parse(
+    readFileSync(join(import.meta.dirname, 'package.json'), 'utf8'),
+  )
+  renameSync(target, renamed)
+  writeFileSync(join(renamed, 'package.json'), JSON.stringify(manifest))
+  rmSync(join(renamed, '.droidspace-install'))
+  writeFileSync(join(renamed, 'server.js'), 'previous')
+  writeFileSync(join(renamed, 'mine.txt'), 'kept')
+  register(renamed)
+  writeFileSync(join(home, 'fail'), '')
+  assert.match(run(false), /reload droidspace failed/)
+  assert.equal(readFileSync(join(renamed, 'mine.txt'), 'utf8'), 'kept')
+  assert.deepEqual(readdirSync(parent).sort(), [basename(renamed), 'profiles'])
+  const said = run()
+  assert.equal(readFileSync(join(renamed, 'server.js'), 'utf8'), original)
+  assert.ok(!existsSync(target), 'no second folder')
+  const [kept] = readdirSync(parent).filter((name) => name.startsWith('.previous-'))
+  assert.ok(said.includes(join(parent, kept)), 'says where the old files are')
+  assert.equal(readFileSync(join(parent, kept, 'mine.txt'), 'utf8'), 'kept')
+  // From now on it is ours, so the next update leaves nothing behind.
+  run()
+  assert.deepEqual(readdirSync(parent).sort(), [kept, basename(renamed), 'profiles'])
+  // Anything else is somebody's own copy.
+  const checkout = join(home, 'checkout')
+  const linked = join(parent, 'bb-plugin-droidspace-linked')
+  const other = join(parent, 'bb-plugin-droidspace-other')
+  for (const dir of [checkout, other]) mkdirSync(dir)
+  writeFileSync(join(checkout, 'package.json'), JSON.stringify(manifest))
+  writeFileSync(join(other, 'package.json'), '{"name":"something-else"}')
+  symlinkSync(checkout, linked)
+  for (const dir of [checkout, linked, other, join(parent, 'profiles')]) {
+    register(dir)
+    assert.match(run(false), /installed elsewhere/)
+  }
   writeFileSync(
     join(home, 'state'),
     '{"plugins":[{"id":"droidspace","source":"elsewhere"}]}',
   )
   assert.match(run(false), /installed elsewhere/)
   assert.equal(readFileSync(profile, 'utf8'), 'untouched')
-  assert.deepEqual(readdirSync(parent).sort(), ['bb-plugin-droidspace', 'profiles'])
+  assert.ok(!existsSync(target))
 })

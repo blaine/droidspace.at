@@ -327,6 +327,65 @@ test('native panel checks destination and consent, indicates inheritance and cle
   )
   assert.match(body(), /Synthetic investigation/)
   await click(button('Settings'))
+  await t.test('lookups are a separate choice that shows who can write', async () => {
+    const before = state
+    const card = () => hub().querySelector('section[aria-label="Project sharing"]')
+    const checkbox = () => dialog().querySelector('input[type=checkbox]')
+    const writers = [did, remote]
+    const lookup = { projectId, ...binding }
+    state = {
+      ...before,
+      target: binding,
+      lookups: [],
+      account: { ...account, writer: false, readers: [did], writers },
+    }
+    await refresh()
+    assert.match(card().textContent, /Lookups off/)
+    await click(button('Turn on lookups…'))
+    const shown = dialog().textContent
+    assert.match(shown, /Garden · orchard/)
+    assert.match(shown, /every thread of this project/)
+    assert.match(shown, /enters that thread/)
+    assert.match(shown, /@writer.example.org, @guest.example.org/)
+    assert.match(shown, /different Space/)
+    assert.match(shown, /move a thread into a shared section/)
+    assert.ok(button('Turn on lookups').disabled)
+    await click(checkbox())
+    // A new writer needs a new look at the list.
+    state = { ...state, account: { ...state.account, writers: [did] } }
+    await refresh()
+    assert.equal(dialog(), null)
+    await click(button('Turn on lookups…'))
+    await click(checkbox())
+    await click(button('Turn on lookups'))
+    assert.deepEqual(requests.pop(), {
+      method: 'lookups',
+      input: { on: true, projectId, target: binding, writers: [did], consent: true },
+    })
+    state = { ...state, lookups: [lookup] }
+    await refresh()
+    assert.match(card().textContent, /Lookups on/)
+    assert.match(card().textContent, /1 account can write to it/)
+    // It can always be turned off, also when another Space is shown or access is lost.
+    const other = space.replace('orchard', 'meadow')
+    state = { ...state, lookups: [{ ...lookup, space: other, connectionId: 'other' }] }
+    await refresh()
+    assert.match(
+      card().textContent,
+      /Agents in every thread of this project can read meadow/,
+    )
+    assert.doesNotMatch(card().textContent, /can write to it/)
+    state = { ...state, lookups: [lookup], account: null, snapshot: null }
+    await refresh()
+    assert.match(card().textContent, /Lookups on/)
+    await click(button('Turn off lookups'))
+    assert.deepEqual(requests.pop(), {
+      method: 'lookups',
+      input: { on: false, projectId },
+    })
+    state = before
+    await refresh()
+  })
   await click(button('Create shared section…'))
   assert.match(dialog().textContent, /Current readers · @writer.example.org/)
   const create = button('Create shared section')

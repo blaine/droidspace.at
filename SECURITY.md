@@ -73,8 +73,16 @@ an hour, or until its next request to the Space is refused. It cannot read what 
   incoming records into a shell or automatically submit them to a model.
   Adding quoted text to a shared thread can leak that text in later replies.
 - Reads leave out and count unusable records and unavailable writers, so shared
-  history can be incomplete. One bad record or unavailable writer still blocks
-  publishing for everyone. Problems in the authority's repository block both.
+  history can be incomplete. They don't stop anyone else from publishing. Problems
+  in the authority's repository block both reading and publishing.
+- The owner's choice for a [Space app](docs/apps.md) limits what Droidspace shows, not
+  what an app can store. The whole record is in its writer's repository, where another
+  program with access can read it. An app can put other text in an allowed part.
+- [Lookups](plugin/README.md#let-agents-look-things-up) in bb are off until someone turns
+  them on for a project. Then text that anyone in the Space wrote reaches the models in
+  that project's threads. It is marked as untrusted, but a model can still follow it.
+- Withdrawing a record deletes it for Droidspace readers at their next read. Copies and
+  quotations that people already made may remain.
 - The bb plugin keeps verified history [encrypted on disk](docs/sync.md#encrypted-history-on-disk),
   with the key elsewhere in your home directory. Every read still needs fresh
   access from the authority. Denied access or a disconnect deletes the key and

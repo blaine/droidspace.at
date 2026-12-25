@@ -1,3 +1,4 @@
+import './loopback.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
@@ -701,7 +702,15 @@ test('web invitation requires an exact guest role and fresh audience consent bef
     ],
     actor = guest,
     duringRead,
+    broken = false,
     reads = 0
+  const read = () => {
+    reads++
+    return {
+      members: duringRead ?? roster,
+      result: { snapshot: { space, records: [] }, revisions: new Map() },
+    }
+  }
   const browser = await start(t, {
     origin,
     services: [service],
@@ -722,9 +731,10 @@ test('web invitation requires an exact guest role and fresh audience consent bef
       close: async () => {},
       open: () => ({
         members: async () => roster,
-        snapshotWithMembers: async () => {
-          reads++
-          return { members: duringRead ?? roster, result: { snapshot: { space, records: [] }, revisions: new Map() } }
+        snapshotWithMembers: async () => read(),
+        snapshotWithCollections: async () => {
+          if (broken) throw Error('Project memory exceeds read limits')
+          return { ...read(), additional: [], invalid: 0 }
         },
       }),
     }),
@@ -754,14 +764,21 @@ test('web invitation requires an exact guest role and fresh audience consent bef
   roster.push({ did: 'did:web:sam.example.org', read: true, write: false })
   assert.equal((await a.visit('/api/accept', { approval: info.approval })).status, 409)
   assert.equal(reads, 0)
-  const next = await a.state()
-  await a.ok('accept', { approval: next.approval })
-  assert.equal((await a.state()).invitation, undefined)
-  await a.ok('history', {})
-  assert.equal(reads, 1)
-  duringRead = [...roster, { did: 'did:web:late.example.org', read: true, write: false }]
-  assert.equal((await a.visit('/api/history', {})).status, 403)
-  assert.equal((await a.state()).invitation, 'review')
+  // Messages stay readable without the apps' records, and each way of reading
+  // checks the audience that it finds.
+  for (const failing of [false, true]) {
+    broken = failing
+    reads = 0
+    const next = await a.state()
+    await a.ok('accept', { approval: next.approval })
+    assert.equal((await a.state()).invitation, undefined)
+    assert.deepEqual((await a.ok('history', {})).shared, failing ? null : [])
+    assert.equal(reads, 1)
+    duringRead = [...roster, { did: 'did:web:late.example.org', read: true, write: false }]
+    assert.equal((await a.visit('/api/history', {})).status, 403)
+    assert.equal((await a.state()).invitation, 'review')
+    duringRead = null
+  }
   roster[1].write = false
   assert.equal((await a.visit('/api/history', {})).status, 403)
   assert.equal((await a.state()).invitation, 'mismatch')
@@ -859,3 +876,406 @@ test('expired or cancelled sign-in preserves only the suggested key or invitatio
   }
   assert.equal(finishes, 2)
 })
+
+test(
+  'owner reviews four sources, syncs GitHub and disconnects without leaking profiles',
+  { timeout: 90000 },
+  async (t) => {
+    const { sampleSources } = await import('../scripts/demo-integrations.mjs')
+    const demo = await network()
+    t.after(demo.close)
+    let now = Date.now()
+    const clock = () => now
+    const hub = await sampleSources(demo, clock)
+    const browser = await start(t, { demo, integrations: hub, clock })
+    const a = browser(),
+      other = browser()
+    async function login(b, role) {
+      await b.state()
+      await b.ok('login', {
+        service: demo.alice.did,
+        target: role === 'owner' ? 'sources' : space,
+        role,
+      })
+      return (await b.state()).account.space
+    }
+    const space = await login(a, 'owner')
+    await login(other, 'reader')
+    const route = (action) => (action === 'list' ? 'sources' : 'integrations')
+    const post = (action, more = {}) => a.ok(route(action), { action, space, ...more })
+    const call = (action, more = {}) =>
+      a.visit('/api/' + route(action), { action, space, ...more })
+    const list = () => post('list')
+    assert.equal((await other.visit('/api/sources', { action: 'list', space })).status, 403)
+    assert.equal((await call('list', { space: space + 'x' })).status, 403)
+    assert.equal(
+      (
+        await a.visit(
+          '/api/sources',
+          { action: 'list', space },
+          { 'x-csrf-token': 'wrong' },
+        )
+      ).status,
+      403,
+    )
+    const { sources, apps, canManage } = await list()
+    assert.equal(canManage, true)
+    const [release] = apps.releases
+    assert.equal(release.name, 'Forum notebook')
+    const choice = { publisher: release.publisher, key: release.key, choice: 'topic' }
+    assert.equal((await call('install', { ...choice, choice: 'other' })).status, 409)
+    const forumVisible = async () =>
+      (await a.ok('memory', {})).resources.some((x) => x.kind === 'discourseTopic')
+    assert.equal(await forumVisible(), false)
+    const review = await post('install', choice)
+    assert.equal(review.value.choice, 'topic')
+    assert.equal(review.existing.total, 1)
+    assert.equal(review.existing.sample[0].kind, 'discourseTopic')
+    assert(!review.approval)
+    assert.equal((await list()).apps.installations.length, 0)
+    assert.equal(
+      (
+        await other.visit('/api/integrations', {
+          action: 'confirm',
+          space,
+          key: review.key,
+        })
+      ).status,
+      403,
+    )
+    const others = async (b) => (await b.ok('history', {})).shared
+    assert.deepEqual(await others(a), [], 'nothing is readable before the owner agrees')
+    await post('confirm', { key: review.key })
+    assert.equal((await call('confirm', { key: review.key })).status, 409)
+    const [installed] = (await list()).apps.installations
+    assert.equal(installed.status, 'installed')
+    // It never reported a run, so the owner learns what the Space itself shows.
+    assert.deepEqual([installed.report, installed.records], [undefined, 1])
+    const topic = {
+      ...{ name: 'Forum notebook', repo: release.publisher, total: 1 },
+      ...{ collection: release.collection, kind: 'discourseTopic' },
+    }
+    for (const b of [a, other]) assert.deepEqual(await others(b), [topic])
+    assert.equal(await forumVisible(), true)
+    // A reader cannot manage sources, but sees the state of installed apps.
+    const { apps: health } = await other.ok('memory', {})
+    assert.deepEqual(health, [
+      {
+        collection: release.collection,
+        publisher: release.publisher,
+        name: 'Forum notebook',
+        version: release.version,
+        status: 'installed',
+        report: null,
+      },
+    ])
+    const stop = await post('stopApp', { collection: release.collection })
+    await post('confirm', { key: stop.key })
+    const [ended] = (await list()).apps.installations
+    assert.deepEqual([ended.status, ended.records], ['disconnected', 1])
+    assert.equal(await forumVisible(), true)
+    assert.deepEqual(await others(a), [topic], 'a disconnect leaves what is there')
+    assert.equal(sources.length, 4)
+    assert(!JSON.stringify(sources).includes('profile'))
+    const message = (await a.ok('history', {})).items.find((m) => m.threadId).id
+    await other.ok('logout', {})
+    await login(other, 'owner')
+    for (const {
+      kind,
+      items: [item],
+    } of sources) {
+      const choice = {
+        kind,
+        item,
+        mode: kind === 'github' ? 'all' : kind === 'notion' ? 'capture' : 'expanded',
+        message: kind === 'github' ? 'none' : message,
+      }
+      assert.equal((await call('preview', { ...choice, item: 'other' })).status, 409)
+      if (kind === 'linear') {
+        const expired = await post('preview', choice)
+        now += 121000
+        assert.equal((await call('confirm', { key: expired.key })).status, 409)
+      }
+      const review = await post('preview', choice)
+      assert(review.key && review.readers.includes(demo.alice.did))
+      assert(!review.approval)
+      const { key } = review
+      assert.equal(
+        (await other.visit('/api/integrations', { action: 'confirm', space, key })).status,
+        409,
+      )
+      const receipt = await post('confirm', { key })
+      assert(receipt.connected || receipt.created)
+      assert.equal((await call('confirm', { key })).status, 409)
+    }
+    const sync = async () => (await list()).sources.find((s) => s.kind === 'github').sync
+    async function settled() {
+      for (let n = 0; n < 80; n++) {
+        const value = await sync()
+        if (value.health !== 'running') return value
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      assert.fail('GitHub sync still running')
+    }
+    const status = await settled()
+    assert.equal(status.health, 'current')
+    assert.equal(status.imported, 1)
+    const view = await a.ok('memory', {})
+    assert(view.resources.some((x) => x.kind === 'githubThread'))
+    for (const kind of ['linear', 'slack', 'notion'])
+      assert(view.resources.some((x) => x.source === kind))
+    const { bindProject } = await import('../src/client.mjs')
+    const owner = bindProject(demo.alice, space)
+    await owner.grant(demo.bob.did, 'reader')
+    await demo.processAll()
+    now += 350000
+    hub.tick()
+    assert.equal((await settled()).health, 'paused')
+    await owner.remove(demo.bob.did)
+    await demo.processAll()
+    await post('sync', { connection: status.connection })
+    assert.equal((await settled()).health, 'current')
+    assert.equal((await call('disconnect', { connection: 'old' })).status, 409)
+    await post('disconnect', { connection: status.connection })
+    assert.equal(await sync(), undefined)
+    assert((await a.ok('memory', {})).resources.some((x) => x.kind === 'githubThread'))
+  },
+)
+
+test('console source inventory isolates projects and rejects mismatched writer profiles before fetching', async () => {
+  const { integrations } = await import('../web/integrations.mjs')
+  const space = 'at:space/did:web:team.example/at.droidspace.project/maps'
+  const row = { space, kind: 'linear', profile: 'team-linear', items: ['MAP-42'] }
+  let reads = 0,
+    closed = 0
+  const hub = integrations([row], {
+    login: async () => ({
+      session: {
+        space: space + '-other',
+        role: 'linear',
+        identifier: 'did:web:writer.example',
+      },
+      account: { did: 'did:web:writer.example', close: () => closed++ },
+    }),
+    options: { linear: { fetch: () => reads++ } },
+  })
+  assert.deepEqual(await hub.list(space + '-other'), { sources: [] })
+  assert.throws(() => integrations([row, { ...row, space: space + '-other' }]))
+  assert.throws(() => integrations([{ ...row, kind: 'constructor' }]))
+  assert.throws(() => integrations([{ ...row, profile: '../team-linear' }]))
+  await assert.rejects(
+    hub.change(
+      space,
+      { kind: 'linear', item: 'MAP-42', mode: 'capture', message: '1'.repeat(64) },
+      null,
+      () => {},
+    ),
+    /settings/,
+  )
+  assert.equal(reads, 0)
+  assert.equal(closed, 1)
+  await hub.close()
+})
+
+test(
+  'the console never sends words that the owner’s choice holds back',
+  { timeout: 90000 },
+  async (t) => {
+    const { dispatch } = await import('../src/dispatch.mjs')
+    const { integrations } = await import('../web/integrations.mjs')
+    const story = await import('./limited.mjs')
+    const { collection, conversation, everything, issue, mapping, promised, secret } = story
+    const demo = await network()
+    t.after(demo.close)
+    const { alice, bob, processAll } = demo
+    const space = await alice.create('turbine')
+    await processAll()
+    const as = (account, role) => {
+      const session = { role, space, identifier: account.did, profile: 'test' }
+      return async (args, value) => {
+        const run = (more) =>
+          dispatch([...args, ...more], account, session, {
+            input: async () => JSON.stringify(value),
+            lenses: async () => [],
+          })
+        const result = await run(['--approve', (await run([])).approval])
+        await processAll()
+        return result
+      }
+    }
+    await as(alice, 'owner')(['grant', bob.did, 'writer'])
+    const provider = as(bob, 'provider')
+    const lens = (await provider(['catalog', 'publish'], mapping())).ref
+    const { ref } = await provider(['apps', 'offer', lens.rkey], {
+      ...{ app: 'org.example.tracker.app', name: 'Tracker', summary: 'Issues.' },
+      ...{ version: 1, choices: [conversation, everything, promised, story.reference] },
+    })
+    const manager = { space, role: 'manager', identifier: alice.did, profileId: 'test' }
+    const hub = integrations([{ kind: 'manager', profile: 'manager', space }], {
+      login: async () => ({ account: alice, session: manager }),
+    })
+    const a = (await start(t, { demo, integrations: hub }))()
+    await a.state()
+    await a.ok('login', { service: alice.did, target: 'turbine', role: 'owner' })
+    await a.state()
+    const post = async (body) => {
+      const path = body.action === 'list' ? '/api/sources' : '/api/integrations'
+      const answer = await a.visit(path, { space, ...body })
+      assert.equal(answer.status, 200, answer.raw)
+      return answer
+    }
+    const review = (choice) =>
+      post({ action: 'install', publisher: bob.did, key: ref.rkey, choice })
+    const install = async (choice) => {
+      await post({ action: 'confirm', key: (await review(choice)).data.key })
+      await processAll()
+    }
+
+    await install('everything')
+    const listed = async () => (await post({ action: 'list' })).data.apps.installations[0]
+    const { cid } = await listed()
+    const capture = ['apps', 'capture', cid]
+    const worker = as(bob, 'worker:' + collection)
+    const kept = (await worker(capture, issue())).ref
+    const titled = (await worker(capture, issue({ id: 'ISSUE-8', title: secret }))).ref
+    const words = /quagmire|falsified|invoice/i
+    const open = await a.visit('/api/memory', {})
+    assert.match(open.raw, words, 'the words are there to hold back')
+    const { citation } = open.data.resources
+      .flatMap((r) => r.passages)
+      .find((p) => p.field === 'review')
+    assert.equal((await a.ok('quote', { citation })).found, null, 'the tab has it')
+
+    await install('conversation')
+    // A run names what failed by its records. The third was never shared.
+    await worker(['apps', 'report', (await listed()).cid], {
+      ...{ at: '2026-05-01T12:00:00.000Z', processed: 0, failed: 3, remaining: 0 },
+      failing: [kept.rkey, titled.rkey].sort(),
+    })
+    const wider = await review('everything')
+    assert.equal(wider.data.existing.opens.total, 2)
+    assert.equal((await review('promised')).data.limit, null)
+    const quoted = await a.visit('/api/quote', { citation })
+    assert.deepEqual(quoted.data.found.heldBack, {
+      fields: ['review'],
+      choice: 'conversation',
+    })
+    const answers = [wider, quoted, await post({ action: 'list' })]
+    for (const path of ['memory', 'history'])
+      answers.push(await a.visit('/api/' + path, {}))
+    for (const { status, raw } of answers) {
+      assert.equal(status, 200)
+      assert.doesNotMatch(raw, words)
+    }
+    const { data: view } = answers.at(-2)
+    const { id } = quoted.data.found
+    assert(view.resources.some((r) => r.id === id && r.heldBack))
+    assert.equal(answers.at(-1).data.shared[0].total, 2)
+    assert.deepEqual((await listed()).limit, { fields: conversation.fields })
+    for (const { report } of [await listed(), view.apps[0]]) {
+      assert.equal(report.failed, 3)
+      const titles = report.failing.map((row) => row.title).sort()
+      assert.deepEqual(titles, ["The owner's choice holds this title back", issue().title])
+      for (const row of report.failing)
+        assert(view.resources.some((r) => r.id === row.id && r.title === row.title))
+    }
+
+    // An old title goes with a choice that names a part to show instead.
+    await install('everything')
+    const { old, revised } = story.retitled()
+    const { ref: told } = await worker(['apps', 'capture', (await listed()).cid], old)
+    const before = (await a.visit('/api/memory', {})).data.resources
+    const [named] = before.find((r) => r.ref.rkey === told.rkey).passages
+    assert.equal(named.text, old.title)
+    await install('reference')
+    const { cid: narrow } = await listed()
+    await worker(['apps', 'capture', narrow], revised)
+    // From a later version of the app, with parts that no reader here may show.
+    const at = new Date().toISOString()
+    const until = new Date(Date.now() + 3600000).toISOString()
+    const run = {
+      ...{ $type: 'at.droidspace.app.report', space, installation: narrow, at },
+      ...{ processed: 0, failed: 1, remaining: 0, failing: [told.rkey] },
+      standing: { until, source: 'Zephyrine team' },
+      future: old.title,
+    }
+    const { reportKey, reportSchema } = await import('../src/apps.mjs')
+    await bob.open(space).createAdditional(reportSchema, reportKey(run), run, () => true)
+    await processAll()
+    const held = await a.visit('/api/quote', { citation: named.citation })
+    assert.deepEqual(held.data.found.heldBack.fields, ['title'])
+    for (const answer of [
+      held,
+      await review('everything'),
+      await post({ action: 'list' }),
+      await a.visit('/api/memory', {}),
+      await a.visit('/api/history', {}),
+    ]) {
+      assert.equal(answer.status, 200)
+      assert.doesNotMatch(answer.raw, story.gossip)
+    }
+    const { report, note } = await listed()
+    assert.equal(report.failing[0].title, revised.title)
+    assert.deepEqual(report.standing, { until, state: 'current', heldBack: ['source'] })
+    assert.match(note, /can't show/)
+
+    // Its writer withdraws it. A tab that asks again gets no version of it.
+    const { recordId } = await import('../src/model.mjs')
+    const take = as(bob, 'withdraw:' + collection)
+    assert.equal((await take(['withdraw', recordId(told)])).versions, 2)
+    const again = await a.visit('/api/quote', { citation: named.citation })
+    const never = await a.visit('/api/quote', { citation: 'dsc1_' + '0'.repeat(64) })
+    assert.deepEqual([again.status, again.raw], [never.status, never.raw])
+    for (const answer of [
+      await post({ action: 'list' }),
+      await a.visit('/api/memory', {}),
+      await a.visit('/api/history', {}),
+    ])
+      assert.doesNotMatch(answer.raw, /zephyrine|tracker\.example\.org\/10/i)
+    assert(!('failing' in (await listed()).report))
+
+    // Only one whole citation, and only for someone who may read the Space.
+    for (const body of [{}, { citation: 'dsc1_x' }, { citation, more: 'x' }])
+      assert.equal((await a.visit('/api/quote', body)).status, 400)
+    const stranger = (await start(t, { demo }))()
+    await stranger.state()
+    assert.equal((await stranger.visit('/api/quote', { citation })).status, 403)
+
+    // The page lists apps by itself while someone looks. That blocks nobody: a failed
+    // access check would end the session, and a click would be refused.
+    const { list } = hub
+    const waiting = []
+    hub.list = async (...args) => {
+      await new Promise((go) => waiting.push(go))
+      return await list(...args)
+    }
+    const ask = () => a.visit('/api/sources', { space, action: 'list' })
+    const slowly = async (n) => {
+      const answers = Array.from({ length: n }, ask)
+      while (waiting.length < n) await new Promise((go) => setTimeout(go, 5))
+      return { answers, go: () => waiting.splice(0).forEach((each) => each()) }
+    }
+    for (const [path, action] of [
+      ['integrations', 'list'],
+      ['sources', 'sync'],
+    ])
+      assert.equal((await a.visit('/api/' + path, { space, action })).status, 400)
+    const slow = await slowly(3)
+    assert.equal((await ask()).status, 409, 'but not without end')
+    assert.equal((await a.visit('/api/access', {})).status, 200)
+    assert.equal((await a.visit('/api/history', {})).status, 200)
+    const { key } = (await review('everything')).data
+    await post({ action: 'confirm', key })
+    slow.go()
+    for (const { status, data } of await Promise.all(slow.answers)) {
+      assert.equal(status, 200)
+      assert.equal(data.apps.installations[0].choice, 'everything')
+    }
+    const last = await slowly(1)
+    await a.ok('logout', {})
+    last.go()
+    const [late] = await Promise.all(last.answers)
+    assert.equal(late.status, 401, 'nobody is signed in any more')
+    assert.doesNotMatch(late.raw, /Tracker/)
+  },
+)

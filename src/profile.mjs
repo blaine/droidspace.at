@@ -16,21 +16,55 @@ import {
 import { createSafeFetch } from '@atproto-labs/fetch-node'
 import { bounded } from './bounded.mjs'
 import { pairMetadata } from './pair-metadata.mjs'
+import { given, refusal, retryable } from './refusal.mjs'
 import lockfile from 'proper-lockfile'
 import {
   NodeOAuthClient,
   buildAtprotoLoopbackClientMetadata,
+  isExpectedSessionError,
 } from '@atproto/oauth-client-node'
 import { SpaceRef, isValidRecordKey } from '@atproto/syntax'
-import { collectionsForType, namespace, legacyNamespace, supported } from './namespace.mjs'
+import {
+  appRelease,
+  appInstallation,
+  appReport,
+  collectionsForType,
+  linearCollection,
+  applicationCollection,
+  releaseCollection,
+  installationCollection,
+  notionCollection,
+  slackCollection,
+  namespace,
+  legacyNamespace,
+  supported,
+} from './namespace.mjs'
 
 // Only fixed, non-sensitive messages from this module may reach CLI output.
-export class ProfileError extends Error {}
+export class ProfileError extends Error {
+  constructor(message) {
+    super(message)
+    refusal(this)
+  }
+}
+
+// Every role that profileTarget accepts.
+export const loginUsage = `Use login HTTPS_PDS KEY owner or login HTTPS_PDS SPACE ROLE.
+  reader, writer                             Read or share conversations
+  handoff                                    Read, and leave handoffs in conversations
+  linear, notion, slack, source:COLLECTION   Share records from one source
+  publisher, curator                         Offer or select lenses
+  provider, manager, worker:COLLECTION       Offer, select or run an app
+  withdraw:COLLECTION                        Delete records that you shared
+Use a separate --profile NAME for each role.`
+
+// Roles that may share conversations. Any other role has a narrower purpose.
+export const canPublish = (role) => role === 'owner' || role === 'writer'
 
 const existing = 'Profile already exists. Select a new name or log out first.'
 
 export function loginTarget(target, role) {
-  if (!['owner', 'reader', 'writer'].includes(role)) throw new ProfileError('Invalid role')
+  if (!['owner', 'reader', 'writer'].includes(role)) throw new ProfileError(loginUsage)
   const owner = role === 'owner'
   let ref
   if (!owner || (typeof target === 'string' && target.startsWith('at:space/'))) {
@@ -54,6 +88,49 @@ export function loginTarget(target, role) {
   if (role !== 'reader') params.append('action', 'create')
   if (owner) for (const op of ['create', 'update']) params.append('manage', op)
   return { target, role, scope: 'atproto space:' + type + '?' + params }
+}
+
+// Local CLI only. Do not expand the ordinary writer or console pairing grants.
+export function profileTarget(target, role) {
+  const sources = {
+    // Any kind of message. Only the command limits it to handoffs.
+    handoff: collectionsForType(namespace)[1],
+    linear: linearCollection,
+    publisher: releaseCollection,
+    provider: releaseCollection,
+    manager: installationCollection,
+    curator: installationCollection,
+    notion: notionCollection,
+    slack: slackCollection,
+  }
+  const [, purpose, name] = /^(source|worker|withdraw):(.*)$/s.exec(role) ?? []
+  // The only sign-in that can delete. It can't add or change anything.
+  const removes = purpose === 'withdraw'
+  if (purpose) {
+    if (
+      !applicationCollection(name) &&
+      !(removes && collectionsForType(namespace).includes(name))
+    )
+      throw new ProfileError('Invalid source collection.')
+    sources[role] = name
+  }
+  if (typeof role !== 'string' || !Object.hasOwn(sources, role))
+    return loginTarget(target, role)
+  loginTarget(target, 'reader')
+  const ref = SpaceRef.parse(target)
+  if (ref.spaceType !== namespace) throw new ProfileError('Expected a Droidspace Space.')
+  const params = new URLSearchParams({
+    authority: ref.spaceDid,
+    skey: ref.skey,
+    collection: sources[role],
+  })
+  params.append('action', 'read')
+  if (role === 'provider') params.append('collection', appRelease)
+  if (role === 'manager') params.append('collection', appInstallation)
+  if (role.startsWith('worker:')) params.append('collection', appReport)
+  params.append('action', removes ? 'delete' : 'create')
+  if (role === 'curator' || role === 'manager') params.append('action', 'update')
+  return { target, role, scope: 'atproto space:' + namespace + '?' + params }
 }
 
 export function profileFile(profile) {
@@ -102,6 +179,11 @@ function loginSelector(config) {
   return config.target
 }
 export function targetSpace(config, did) {
+  if (
+    ['curator', 'manager'].includes(config.role) &&
+    SpaceRef.parse(config.target).spaceDid !== did
+  )
+    throw new ProfileError('Sign in as the Space owner to manage lenses or apps.')
   if (config.role !== 'owner') return config.target
   const target = loginSelector(config)
   if (isValidRecordKey(target)) return new SpaceRef(did, namespace, target).toString()
@@ -114,7 +196,7 @@ export function targetSpace(config, did) {
 export async function verifyGrant(
   agent,
   config,
-  requestedScope = loginTarget(loginSelector(config), config.role).scope,
+  requestedScope = profileTarget(loginSelector(config), config.role).scope,
 ) {
   const { scope } = await agent.getTokenInfo(false)
   // The PDS expands "self" and can reorder or re-encode query parameters.
@@ -151,6 +233,20 @@ async function withLock(file, fn) {
   }
 }
 
+// Connector state lives beside the profile in the same private directory.
+// A separate lock lets OAuth refresh run while a connector checkpoints.
+export function connectorState(file) {
+  return {
+    load: () => (existsSync(file) ? read(file) : null),
+    save: (value) => save(file, value),
+    remove: () => {
+      if (existsSync(file)) unlinkSync(file)
+    },
+    lock: (run) => withLock(file, run),
+    singleRun: (run) => withLock(file + '.run', run),
+  }
+}
+
 // Reuse the guarded dispatcher across OAuth refreshes and pairing requests.
 let guarded
 export function remoteFetch(url, init) {
@@ -165,7 +261,7 @@ export function oauthClient(
   testing = {},
   state = new Map(),
 ) {
-  const { scope } = loginTarget(loginSelector(config), config.role)
+  const { scope } = profileTarget(loginSelector(config), config.role)
   return new NodeOAuthClient({
     ...testing,
     requestLock,
@@ -201,7 +297,8 @@ function clientFor(file, config, initial = false, testing, alreadyLocked = false
   let pending
   const current = () => {
     const data = read(file)
-    if (id !== data.id) throw new ProfileError('Profile replaced')
+    // This can run while a request is in flight.
+    if (id !== data.id) throw retryable(new ProfileError('Profile replaced'))
     return data
   }
   const client = oauthClient(
@@ -216,7 +313,7 @@ function clientFor(file, config, initial = false, testing, alreadyLocked = false
         if (initial) pending = { did, session }
         else {
           const data = current()
-          if (data.did !== did) throw new ProfileError('Account changed')
+          if (data.did !== did) throw retryable(new ProfileError('Account changed'))
           save(file, { ...data, session })
         }
       },
@@ -272,16 +369,27 @@ export function stagePair(profile, config, testing) {
 
 export async function restore(profile, testing) {
   const file = profileFile(profile)
-  const data = read(file)
+  const data = given(() => read(file))
   if (data.space !== targetSpace(data, data.did))
     throw new ProfileError(
       'Profile Space does not match OAuth target. Sign in again with a new profile.',
     )
   const { client } = clientFor(file, data, false, testing)
-  const agent = await client.restore(data.did)
+  // The OAuth client has removed the saved session by then.
+  const agent = await client.restore(data.did).catch((error) => {
+    if (!isExpectedSessionError(error)) throw error
+    throw new ProfileError('Sign-in expired or was revoked. Use login again.')
+  })
   if (agent.did !== data.did) throw new ProfileError('Unexpected account')
   await verifyGrant(agent, data)
-  return { agent, role: data.role, space: data.space, identifier: data.did, profile }
+  return {
+    agent,
+    role: data.role,
+    space: data.space,
+    identifier: data.did,
+    profile,
+    profileId: data.id,
+  }
 }
 
 // The console a profile was paired through. Undefined for a sign-in without one.
@@ -320,7 +428,7 @@ export async function login({ profile, target, role, service }, show, testing) {
     throw new ProfileError('Use the HTTPS origin of your PDS')
   const file = profileFile(profile)
   if (existsSync(file)) throw new ProfileError(existing)
-  const { scope } = loginTarget(target, role)
+  const { scope } = profileTarget(target, role)
   const server = createServer()
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -383,6 +491,9 @@ export async function login({ profile, target, role, service }, show, testing) {
       })
       Promise.resolve(show(auth.href, host, scope)).catch(reject)
     })
+  } catch (error) {
+    // A person can always try to sign in again.
+    throw retryable(error)
   } finally {
     active = false
     deadlineListener?.[Symbol.dispose]()

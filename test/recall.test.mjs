@@ -23,5 +23,9 @@ test('rank quotes and show both directions of evidence without claiming consensu
   assert.equal(result.matches[1].related[0].relation, 'Cited by')
   assert.equal(recall([source], 'why?').total, 0)
   assert.equal(recall([source], 'banana').total, 0)
-  assert.throws(() => recall([], 'X'.repeat(513)))
+  assert.throws(() => recall([], 'X'.repeat(513)), RangeError)
+  assert.throws(
+    () => recall([], Array.from({ length: 33 }, (_, i) => 'w' + i).join(' ')),
+    RangeError,
+  )
 })

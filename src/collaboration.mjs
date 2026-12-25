@@ -1,21 +1,27 @@
 import {catchup} from './catchup.mjs'
-import {recall} from './recall.mjs'
+import { recall, showing } from './recall.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { brief, priorWork } from './brief.mjs'
-import { identity, reconstruct, ref } from './model.mjs'
+import { brief, nothingToRecall, nothingWithAll, priorWork } from './brief.mjs'
+import { absent, leftOut, omission, taken } from './left-out.mjs'
+import { builtinLens, cite, identity, recordId, reconstruct, ref } from './model.mjs'
 import { collectionsFor } from './namespace.mjs'
 import { pin } from './wire.mjs'
+import { given, refusal, retryable, UsageError } from './refusal.mjs'
 
 export const help = `Project history and collaboration
-  brief                               Read recent conversations, decisions, unanswered questions, citations and Git links
+  brief                               Read recent conversations, decisions, unanswered questions, citations and Git links.
+                                      Lists records and writers that this Space leaves out, with the reason
   catchup [ISO_TIMESTAMP]              Review activity, questions and possible overlap
   recall QUESTION...                  Find source quotations and follow the evidence
   prior WORDS...                      Find overlapping threads, evidence and decisions
-  search WORDS...                     Search text, writer DIDs and Git objects
-  read ID | related ID                Inspect a record or follow its links
+  search --messages WORDS...          Search messages and Git links only, also by kind and writer DID
+  read ID                             Read a message, conversation title or Git link
+  related ID                          Follow links both ways, also to what apps share, such as
+                                      the issue, pull request and reviews behind a decision
   inbox                               Review questions and replies addressed to you
   include ID --approve DIGEST          Claim a message once for local context
   ask THREAD RECIPIENT_DID [CITE...]   Preview a question from stdin
@@ -24,20 +30,27 @@ export const help = `Project history and collaboration
   alternative THREAD CITE...           Preview a proposed alternative from stdin
   observation THREAD CITE...           Preview an observation from stdin
   link THREAD HTTPS_REPO OID CITE...   Preview a link to a local commit
-  commits THREAD                      List Git links for a thread
-  threads-for HTTPS_REPO OID          Find threads associated with a commit
+  commits THREAD                      List Git links for a thread, and app records with those commits
+  threads-for HTTPS_REPO OID          Find threads associated with a commit, and app records that name it
 Use thread and message IDs. To publish, repeat the preview command with identical input and
---approve DIGEST after human review. Every Space reader can read these writes.`
+--approve DIGEST after human review. A repeat gives the ID of the record that is already
+there, with "created": false, and writes nothing. Every Space reader can read these writes.`
+
+// speaker is a role. A shared exchange names nobody, unlike a decision or a
+// question, which the account that records it makes.
+export const unnamedSpeaker =
+  'Not recorded. speaker is only a role. The account in sharedBy shared this and may not be who said it.'
 
 const notes = ['decision', 'alternative', 'observation']
 export const writeActions = ['ask', 'reply', 'link', ...notes]
 
+const stale = 'Review changed content or revisions before publishing.'
 const digest = (data) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
-export const recordId = (target) => digest(identity(target))
+export { recordId }
 const same = (a, b) => identity(a) === identity(b)
 const links = (value) => [value.thread, value.replyTo, ...(value.citations ?? [])].filter(Boolean)
 const check = (condition, reason = 'Invalid arguments. See collaboration help.') => {
-  if (!condition) throw Error(reason)
+  if (!condition) throw refusal(Error(reason))
 }
 
 function commit(repository, oid) {
@@ -93,12 +106,19 @@ function indexState(state, account, space) {
   const locate = (row) => ref(space, row)
   const revision = (target) => {
     const cid = revisions.get(identity(target))
+    const reason = !cid && absent(state, { id: recordId(target), repo: target.repo })
+    if (reason) throw reason
     check(typeof cid === 'string' && cid.length, 'Missing record revision.')
     return cid
   }
-  function find(id, type) {
+  function find(id, type, repo) {
     const row = index.get(id)
-    check(row && (!type || row.collection === type), 'Record missing or wrong type.')
+    const reason = !row && absent(state, { id, repo })
+    if (reason) throw reason
+    // It may be in a repository that could not be read this time.
+    if (!row && state.omitted) throw retryable(new UsageError('Record missing.'))
+    if (!row || (type && row.collection !== type))
+      throw new UsageError('Record missing or wrong type.')
     return row
   }
   function present(row) {
@@ -178,7 +198,13 @@ function reviewPath(stateDir, approval) {
   return join(stateDir, 'receipts', approval)
 }
 
-export async function runAction(args, project, { input, stateDir, cwd } = {}) {
+// handoff.mjs may open a thread with this title, or cite no message, once it has
+// resolved the evidence in the text.
+export async function runAction(
+  args,
+  project,
+  { input, stateDir, cwd, opening, uncited } = {},
+) {
   const [action, ...params] = args
   let approval
   if (params.includes('--approve')) {
@@ -207,7 +233,12 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
     ...(state.omitted ? { omitted: state.omitted } : {}),
   }
   const results = (rows) => ({ ...untrusted, items: rows.map(present) })
-  if (action === 'brief') return { ...untrusted, ...brief(records.map(present)) }
+  if (action === 'brief')
+    return {
+      ...untrusted,
+      ...brief(records.map(present)),
+      ...(state.omitted ? { leftOut: leftOut(state) } : {}),
+    }
   if(action==='catchup'){
     check(params.length<=1)
     return {...untrusted,...catchup(records.map(present),params[0])}
@@ -215,7 +246,30 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
   if (action === 'recall') {
     const question=params.join(' ').trim()
     check(question.length>0)
-    return {...untrusted,...recall(records.map(present),question)}
+    try {
+      const items = records.map(present)
+      const { total, notice, matches, terms } = recall(items, question)
+      return {
+        total,
+        untrusted: true,
+        notice,
+        ...showing(matches.length, total),
+        ...(!total && { note: nothingToRecall }),
+        matches: matches.map(({ source, ...match }) => {
+          const { ref, revision, id, kind } = source
+          const item = items.find((i) => i.id === id)
+          const text = item.text ?? [item.repository, item.oid].join(' ')
+          const passage = { anchor: id, field: kind, text }
+          const citation = cite({ ...ref, cid: revision }, builtinLens('droidspace'), passage)
+          return { source: { citation, ...source }, ...match }
+        }),
+        terms,
+        ...untrusted,
+      }
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+      throw new UsageError(error.message)
+    }
   }
   if (action === 'prior') {
     const query = params.join(' ').trim()
@@ -223,6 +277,8 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
     return { ...untrusted, ...priorWork(records.map(present), query) }
   }
   if (action === 'search') {
+    // dispatch gives every other search to evidence.
+    check(params.shift() === '--messages')
     const query = params.join(' ').trim().toLowerCase()
     check(query.length > 0 && query.length <= 1024)
     const terms = query.split(/\s+/)
@@ -230,7 +286,11 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
       const words = [repo, v.kind, v.text, v.title, v.repository, v.oid].join(' ').toLowerCase()
       return terms.every((term) => words.includes(term))
     })
-    return { ...results(hits.slice(-50)), total: hits.length }
+    return {
+      ...results(hits.slice(-50)),
+      total: hits.length,
+      ...(!hits.length && { note: nothingWithAll }),
+    }
   }
   if (action === 'threads-for') {
     check(params.length === 2)
@@ -246,7 +306,11 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
     check(params.length === 1)
     const row = find(id, action === 'commits' ? thread : undefined)
     const target = locate(row)
-    if (action === 'read') return { ...untrusted, item: present(row) }
+    if (action === 'read') {
+      const item = present(row)
+      const unnamed = item.kind === 'exchange' && { author: unnamedSpeaker }
+      return { ...untrusted, item: { ...item, ...unnamed, sharedBy: row.repo } }
+    }
     if (action === 'commits')
       return results(
         records.filter((other) => other.collection === gitLink && same(other.value.thread, target)),
@@ -303,15 +367,18 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
   check(writing, 'Unknown collaboration action.')
   const linking = action === 'link'
   const replying = action === 'reply'
-  check(params.length >= (linking ? 4 : replying ? 1 : 2))
-  const source = find(id, replying ? message : thread)
+  const least = opening ? 0 : replying || uncited ? 1 : 2
+  check(params.length >= (linking ? 4 : least))
+  const source = opening ? null : find(id, replying ? message : thread)
+  // Say which conversation is left out before judging the question.
+  if (replying) find(recordId(source.value.thread), thread, source.value.thread.repo)
   if (replying)
     check(
       source.value.kind === 'question' && addressed(source),
       'Expected a question addressed to this account.',
     )
-  const target = replying ? source.value.thread : locate(source)
-  const cited = params.slice(linking ? 3 : replying || note ? 1 : 2)
+  const target = opening ? null : replying ? source.value.thread : locate(source)
+  const cited = params.slice(linking ? 3 : opening ? 0 : replying || note ? 1 : 2)
   check(cited.length <= 64 && new Set(cited).size === cited.length)
   const citations = cited.map((key) => locate(find(key, message)))
   if (linking) {
@@ -328,7 +395,7 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
   const collection = linking ? gitLink : message
   const body = {
     $type: collection,
-    thread: target,
+    ...(target && { thread: target }),
     ...(citations.length ? { citations } : {}),
     ...(linking
       ? { repository: second, oid: third }
@@ -348,32 +415,72 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
   check(project.space === space && project.did === did, 'Project changed.')
   check(canWrite(roster, did), 'Writer access required.')
   if (body.to) check(readers.includes(body.to[0]), 'Choose a recipient who can read this Space.')
-  const expected = authorization(action, [body, readers], targets)
+  const expected = authorization(
+    action,
+    opening ? [body, readers, opening] : [body, readers],
+    targets,
+  )
+  const createdAt = new Date().toISOString()
+  // Both keys come from the approval, so a repeat cannot open a second thread.
+  const opened = opening && {
+    repo: did,
+    collection: thread,
+    rkey: 'handoff_' + expected,
+    value: { $type: thread, title: opening, createdAt },
+  }
+  if (opened) body.thread = locate(opened)
   const row = {
     repo: did,
     collection,
     rkey: 'review_' + expected,
-    value: { ...body, createdAt: new Date().toISOString() },
+    value: { ...body, createdAt },
   }
   const location = locate(row)
-  check(
-    !records.some((other) => same(locate(other), location)),
-    'This exact contribution is already published.',
-  )
-  reconstruct({ space, records: [...records, row] })
+  let rows = opened ? [opened, row] : [row]
+  const receipt = (created) => ({
+    published: true,
+    created,
+    id: recordId(location),
+    ref: location,
+    ...(opened && { threadId: recordId(body.thread) }),
+  })
+  // The keys come from the content, so what has them now was read for this request.
+  // The approval binds the revisions behind these references.
+  for (const { value, ...at } of [row, opened].filter(Boolean)) {
+    const there = [...records, ...(state.excluded ?? [])].find(
+      (other) => other.collection && same(locate(other), locate(at)),
+    )
+    if (!there) continue
+    const words = ({ createdAt, ...rest }) => rest
+    if (!there.value || !isDeepStrictEqual(words(there.value), words(value)))
+      throw taken(locate(at))
+    // Its message was withdrawn. The conversation needs no second title.
+    if (at.collection === thread) {
+      rows = [row]
+      continue
+    }
+    check(!approval || approval === expected, stale)
+    return {
+      ...receipt(false),
+      notice: 'This is already published, under this ID. Nothing new was written.',
+    }
+  }
+  given(() => reconstruct({ space, records: [...records, ...rows] }))
   const pinned = pin(body, state.revisions)
   if (!approval)
     return {
       ...untrusted,
+      ...omission(state),
       preview: true,
       writer: did,
       audience: 'All Space readers',
       readers,
+      ...(opened && { opens: { title: opening } }),
       draft: pinned,
       sources: targets.map((r) => present(find(recordId(r)))),
       approval: expected,
     }
-  check(approval === expected, 'Review changed content or revisions before publishing.')
+  check(approval === expected, stale)
   // Thread references have no wire CID. Check the reviewed revision too.
   const unchanged = (projected) =>
     targets.every((target) => {
@@ -381,13 +488,13 @@ export async function runAction(args, project, { input, stateDir, cwd } = {}) {
       return projected?.revisions.get(key) === state.revisions.get(key)
     })
   await project.publish(
-    [{ ...row, value: { ...pinned, createdAt: row.value.createdAt } }],
+    [...rows.slice(0, -1), { ...row, value: { ...pinned, createdAt } }],
     async (latest, projected) =>
-      (!note || unchanged(projected)) &&
+      unchanged(projected) &&
       project.space === space &&
       project.did === did &&
       canWrite(latest, did) &&
       JSON.stringify(readerIds(latest)) === JSON.stringify(readers),
   )
-  return { published: true, id: recordId(location), ref: location }
+  return receipt(true)
 }

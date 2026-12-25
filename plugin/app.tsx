@@ -1472,16 +1472,25 @@ export default definePluginApp((app) => {
                     }
                   />
                 ) : (
-                  state.groups
-                    .filter((group) => !state.target || owns(state, group))
-                    .map((group) => (
-                      <ProjectSharing
-                        key={group.projectId}
-                        state={state}
-                        projects={projects}
-                        selected={group.projectId}
-                      />
-                    ))
+                  // Without access, still offer to stop what was turned on.
+                  [
+                    ...new Set(
+                      [
+                        ...state.groups.filter((g) => !state.target || owns(state, g)),
+                        ...(state.lookups ?? []).filter(
+                          (on) =>
+                            !state.target || on.connectionId === state.target.connectionId,
+                        ),
+                      ].map((row) => row.projectId),
+                    ),
+                  ].map((id) => (
+                    <ProjectSharing
+                      key={id}
+                      state={state}
+                      projects={projects}
+                      selected={id}
+                    />
+                  ))
                 )}
               </>
             )}

@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "org.example.fieldnotes.survey",
+      "version": 1,
+      "when": { "path": "format", "equals": "survey/1" },
+      "kind": "survey",
+      "title": "trip.name",
+      "actor": "trip.leader",
+      "revision": "trip.revision",
+      "losses": ["GPS and battery telemetry omitted."],
+      "passages": [
+        {
+          "each": "stops",
+          "field": "stop",
+          "anchor": "tag",
+          "text": "note",
+          "authorId": "observer"
+        }
+      ],
+      "relations": [{ "each": "tests", "kind": "tests", "target": "decision" }]
+    }
+  ]
+}

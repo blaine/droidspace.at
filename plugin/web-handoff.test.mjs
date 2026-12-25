@@ -8,10 +8,25 @@ import { landscape } from '../src/landscape.mjs'
 const asset = (name) => readFileSync(new URL('../web/ui/' + name, import.meta.url), 'utf8')
 async function mount(w) {
   w.landscape = landscape
+  w.sourcePanel = w.eval(
+    '(() => { ' +
+      asset('sources.js').replace('export function sourcePanel', 'function sourcePanel') +
+      '\nreturn sourcePanel })()',
+  )
+  w.renderExplorer = w.eval(
+    '(() => { ' +
+      asset('../../src/recall.mjs').replaceAll('export ', '') +
+      asset('explorer.js')
+        .replace(/^import [^]*? from .*\n/m, '')
+        .replace('export function renderExplorer', 'function renderExplorer') +
+      '\nreturn renderExplorer })()',
+  )
   // JSDOM's outside-only mode evaluates classic scripts. Inline the local
   // module in the same realm so its DOM and the shell share a document.
   w.eval(
     asset('app.js')
+      .replace("import { sourcePanel } from './sources.js'", '')
+      .replace("import { renderExplorer } from './explorer.js'", '')
       .replace("import { landscape } from './landscape.js'", '')
       .replace("import { renderHistory } from './history.js'", () =>
         asset('history.js').replace(
@@ -27,6 +42,7 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
     const dom = new JSDOM(asset('index.html'), {
       url: 'https://console.example.org/',
       runScripts: 'outside-only',
+      pretendToBeVisual: role === 'owner',
     })
     const w = dom.window
     t.after(() => w.close())
@@ -54,6 +70,12 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
       ok: true,
       json: async () => ({
         mode: 'hosted',
+        reader: account.identifier,
+        space: account.space,
+        items: [],
+        resources: [],
+        omitted: 0,
+        gaps: 0,
         account,
         members,
         csrf: 'private-csrf',
@@ -89,6 +111,21 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
     assert.equal(spec.publish, false)
     button('Copy bb connection').click()
     assert.deepEqual(JSON.parse(copied), plan.connection)
+    if (role === 'owner') {
+      const explore = async () => {
+        button('Explore project memory').click()
+        await new Promise((resolve) => setImmediate(resolve))
+        assert.ok(w.document.querySelector('.mx-root'))
+      }
+      await explore()
+      button('Back to history').click()
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(w.document.querySelector('.mx-root'), null)
+      await explore()
+      Object.defineProperty(w.document, 'hidden', { value: true })
+      w.dispatchEvent(new w.Event('visibilitychange'))
+      assert.equal(w.document.querySelector('.mx-root'), null)
+    }
   })
 }
 
@@ -617,4 +654,265 @@ test('a pending bb connection still goes directly to the account picker', async 
   assert.equal(w.document.querySelector('.hero'), null)
   assert.match(w.document.body.textContent, /Cancel setup/)
   assert.match(w.document.querySelector('#view').textContent, /Sign in with AT Protocol/)
+})
+
+test('source management previews before connecting, renders inert data and clears on hide', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  const identifier = 'did:web:team.example.org',
+    space = 'at:space/' + identifier + '/at.droidspace.project/garden'
+  const calls = []
+  const operator = '<img src="x">'
+  w.fetch = async (path, opts) => ({
+    ok: true,
+    json: async () => {
+      if (path === '/api/state')
+        return {
+          mode: 'hosted',
+          account: { identifier, space, role: 'owner' },
+          members: [{ did: identifier, read: true, write: true }],
+          csrf: 'test',
+        }
+      if (path === '/api/history')
+        return {
+          reader: identifier,
+          space,
+          items: [],
+          members: [{ did: identifier, read: true, write: true }],
+        }
+      const body = JSON.parse(opts.body)
+      const route = body.action === 'list' ? 'sources' : 'integrations'
+      assert.equal(path, '/api/' + route)
+      calls.push(body)
+      if (body.action === 'list')
+        return { sources: [{ kind: 'github', items: ['orchard/maps'] }] }
+      return {
+        key: 'proof',
+        source: { repository: 'orchard/maps', visibility: 'PRIVATE', viewer: operator },
+        counts: { issues: 1, pullRequests: 0, discussions: 0 },
+        readers: [identifier],
+        writer: identifier,
+        notice: 'Full copies',
+        initial: 'No backfill',
+      }
+    },
+  })
+  await mount(w)
+  const click = async (name) => {
+    const b = [...d.querySelectorAll('.ds-sources button')].find(
+      (x) => x.textContent === name,
+    )
+    assert(b, name)
+    b.click()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await click('Manage sources')
+  await click('Connect')
+  await click('Review')
+  assert.deepEqual(calls, [
+    { space, action: 'list' },
+    {
+      space,
+      action: 'preview',
+      kind: 'github',
+      item: 'orchard/maps',
+      mode: 'future',
+      message: 'none',
+    },
+  ])
+  assert(d.querySelector('.ds-sources').textContent.includes(operator))
+  assert(!d.querySelector('.ds-sources img'))
+  Object.defineProperty(d, 'hidden', { value: true })
+  d.dispatchEvent(new w.Event('visibilitychange', { bubbles: true }))
+  assert(!d.querySelector('.ds-sources').textContent.includes(operator))
+})
+
+test('an unfamiliar app is discovered and reviewed through a fixed, inert management UI', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  const identifier = 'did:web:team.example.org',
+    space = 'at:space/' + identifier + '/at.droidspace.project/garden'
+  const publisher = 'did:web:garden.example.org'
+  const release = {
+    name: '<img src=x> Almanac',
+    version: 7,
+    publisher,
+    collection: 'org.example.garden.note',
+    key: 'offer',
+    cid: 'revision',
+    summary: '<script>throw 1</script>',
+    choices: [
+      { id: 'first', label: 'One', description: 'One entry' },
+      { id: 'other', label: 'All', description: 'All entries' },
+    ],
+  }
+  const requests = []
+  let installed = false
+  w.fetch = async (path, opts) => ({
+    ok: true,
+    json: async () => {
+      const members = [{ did: identifier, read: true, write: true }]
+      if (path === '/api/state')
+        return {
+          mode: 'hosted',
+          account: { identifier, space, role: 'owner' },
+          members,
+          csrf: 'test',
+        }
+      if (path === '/api/history') return { reader: identifier, space, items: [], members }
+      const body = JSON.parse(opts.body)
+      const route = body.action === 'list' ? 'sources' : 'integrations'
+      assert.equal(path, '/api/' + route)
+      requests.push(body)
+      const value = { choice: 'other', collection: release.collection, publisher }
+      if (body.action === 'list')
+        return {
+          sources: [],
+          canManage: true,
+          apps: {
+            releases: [release],
+            installations: installed
+              ? [
+                  {
+                    ...value,
+                    enabled: true,
+                    status: 'installed',
+                    offer: { cid: 'revision' },
+                  },
+                ]
+              : [],
+          },
+        }
+      if (body.action === 'confirm') {
+        installed = !installed
+        return {}
+      }
+      return {
+        key: 'review',
+        release,
+        value,
+        audience: [[identifier, true, true]],
+        ...(body.action === 'install' && {
+          existing: {
+            total: 12,
+            truncated: false,
+            alreadyReadable: false,
+            sample: [{ writer: publisher, title: '<img src=x> Seeds', kind: 'note' }],
+          },
+        }),
+      }
+    },
+  })
+  await mount(w)
+  const panel = d.querySelector('.ds-sources')
+  const click = async (text) => {
+    const btn = [...panel.querySelectorAll('button')].find((b) => b.textContent === text)
+    assert(btn, text)
+    btn.click()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await click('Manage sources')
+  assert(panel.textContent.includes(release.name))
+  assert(!panel.querySelector('img,script'))
+  const select = panel.querySelector('select')
+  select.value = [...select.options].find((o) => o.textContent === 'All').value
+  select.dispatchEvent(new w.Event('change'))
+  assert.match(panel.textContent, /All entries/)
+  await click('Review app')
+  assert.deepEqual(requests.at(-1), {
+    space,
+    action: 'install',
+    key: 'offer',
+    publisher,
+    choice: 'other',
+  })
+  assert(!installed)
+  assert.match(
+    panel.textContent,
+    /12 matching records already in this Space become searchable as soon as you install/,
+  )
+  assert(panel.textContent.includes('<img src=x> Seeds · note'))
+  assert.doesNotMatch(panel.textContent, /can share data once its operator starts/)
+  assert(panel.textContent.includes(release.name))
+  assert(!panel.querySelector('img,script'))
+  await click('Install app')
+  assert.deepEqual(requests.at(-2), { space, action: 'confirm', key: 'review' })
+  assert.match(panel.textContent, /No run reported/)
+  await click('Disconnect app…')
+  assert(installed)
+  assert.doesNotMatch(panel.textContent, /null|undefined/)
+  assert.match(panel.textContent, /can still publish.*change their access/)
+  await click('Disconnect app')
+  assert(!installed)
+})
+test('an empty history search leads to the same search in project memory', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  const identifier = 'did:web:reader.example.org',
+    space = 'at:space/did:web:team.example.org/at.droidspace.project/garden'
+  const members = [{ did: identifier, read: true, write: false }]
+  const view = { reader: identifier, space, members, omitted: 0, gaps: 0 }
+  const resource = {
+    id: 'ticket',
+    kind: 'ticket',
+    title: 'Night pump trips the breaker',
+    ref: { space, repo: identifier, collection: 'org.example.ticket', rkey: 'a', cid: 'b' },
+    passages: [{ field: 'note', anchor: '1', text: 'The breaker is fine.' }],
+    relations: [],
+  }
+  const data = {
+    '/api/state': {
+      mode: 'hosted',
+      account: { identifier, space, role: 'reader' },
+      members,
+      csrf: 'test',
+    },
+    '/api/history': {
+      ...view,
+      items: [],
+      omitted: 30,
+      leftOut: [
+        { repo: identifier, reason: 'unavailable' },
+        { repo: identifier, collection: 'c', rkey: 'broken', id: '1', reason: 'invalid' },
+      ],
+    },
+    '/api/memory': { ...view, resources: [resource] },
+  }
+  w.fetch = async (path) => ({ ok: true, json: async () => data[path] })
+  await mount(w)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  await tick()
+  const panel = d.querySelector('.ds-history')
+  const left = panel.querySelector('details').textContent
+  assert.match(left, /Server cannot be read now/)
+  assert.match(left, /Malformed record.*broken.*The first 2 of 30/)
+  const search = panel.querySelector('input[type=search]')
+  search.value = 'breaker'
+  search.dispatchEvent(new w.Event('input'))
+  assert.match(panel.textContent, /No matches in available history.*project memory/)
+  const lead = [...panel.querySelectorAll('button')].find(
+    (b) => b.textContent === 'Search project memory for “breaker”',
+  )
+  lead.click()
+  await tick()
+  assert.equal(panel.querySelector('input[type=search]').value, 'breaker')
+  assert.equal(panel.querySelector('.mx-summary').textContent, '1 result')
 })

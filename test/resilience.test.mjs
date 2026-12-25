@@ -35,13 +35,13 @@ const reply = await item('reply', {
   text: 'Question',
   replyTo: { space, repo, collection: messages, rkey: 'bad', cid: bad.cid.toString() },
 })
-const read = (items, isolate = true) =>
-  readProject(
-    { authorize: async () => {}, uri: space, allRecords: () => items },
-    { isolate },
-  )
+const read = (items) =>
+  readProject({ authorize: async () => {}, uri: space, allRecords: () => items })
+const input = (did = repo) => [
+  { repo: did, collection: threads, rkey: 'new', value: title.record },
+]
 
-test('unusable records leave a gap and no pin, strict validation still fails', async () => {
+test('unusable records leave a gap, no pin and one fixed reason each', async () => {
   const rows = [title, bad, reply]
   const result = await read(rows)
   assert.equal(result.omitted, 1)
@@ -54,9 +54,8 @@ test('unusable records leave a gap and no pin, strict validation still fails', a
     result.gaps.map((g) => g.field),
     ['replyTo'],
   )
-  await assert.rejects(read(rows, false))
   await assert.rejects(read([title, bad, { ...bad, cid: title.cid }]), /duplicate/)
-  // Each of these is left out on its own. Strict reads reject the project.
+  // Each of these is left out on its own.
   const elsewhere = { ...thread, space: space + '2' }
   const other = await item('u', { ...title.record })
   const crossed = await item('reply', {
@@ -66,17 +65,18 @@ test('unusable records leave a gap and no pin, strict validation still fails', a
   })
   const good = await item('good', { ...bad.record, text: 'Fine' })
   crossed.record.replyTo.cid = good.cid.toString()
-  for (const [rows, kept, reason] of [
-    [[title, { ...bad, cid: title.cid }, reply], ['t'], /Revision mismatch/],
-    [[title, await item('bad', { ...bad.record, text: 'x', thread: elsewhere })], ['t'], /scope/],
-    [[title, { ...bad, valid: false, error: Error('remote text') }], ['t'], /Invalid project/],
-    [[title, other, good, crossed], ['good', 't', 'u'], /Cross-thread/],
+  for (const [rows, kept, reasons] of [
+    [[title, { ...bad, cid: title.cid }, reply], ['t'], ['revision', 'invalid']],
+    [[title, await item('bad', { ...bad.record, text: 'x', thread: elsewhere })], ['t'], ['invalid']],
+    [[title, { ...bad, valid: false, error: Error('remote text') }], ['t'], ['invalid']],
+    [[title, other, good, crossed], ['good', 't', 'u'], ['cross-thread']],
   ]) {
     const result = await read(rows)
     assert.deepEqual(result.snapshot.records.map((r) => r.rkey).sort(), kept)
     assert.equal(result.omitted, rows.length - kept.length)
     assert.equal(result.revisions.size, kept.length)
-    await assert.rejects(read(rows, false), reason)
+    assert.deepEqual(result.excluded.map((r) => r.reason), reasons)
+    assert(!JSON.stringify(result.excluded).includes('remote text'))
   }
 })
 
@@ -174,7 +174,7 @@ test('one authority download per refresh, no reuse after change, denial or accou
   await assert.rejects(s.api.snapshot(), /Account/)
   assert.equal(s.loads.length, 17)
 })
-test('repeated cursor, invalid roster, archive failure and unsafe writes fail closed', async (t) => {
+test('repeated cursor, invalid roster, and archive failure fail closed, a bad record does not', async (t) => {
   const s = fixture(t)
   const page = s.page
   s.page = () => ({ repos: [], cursor: 'loop' })
@@ -189,19 +189,21 @@ test('repeated cursor, invalid roster, archive failure and unsafe writes fail cl
   s.rows.pop()
   s.rows.push(bad)
   assert.equal((await s.api.snapshot()).omitted, 1)
-  await assert.rejects(
-    s.api.publish(
-      [{ repo, collection: threads, rkey: 'new', value: title.record }],
-      () => true,
-    ),
-  )
-  assert.equal(s.writes, 0)
+  await s.api.publish(input(), () => true)
+  assert.equal(s.writes, 1)
+  // The bad one still holds its key, and is never replaced.
+  const again = [{ repo, collection: messages, rkey: 'bad', value: bad.record }]
+  await assert.rejects(s.api.publish(again, () => true), /duplicate/)
   const rows = s.rows
-  s.rows = (async function* () {
-    yield* rows
-    throw Error('verification failed')
-  })()
+  Object.defineProperty(s, 'rows', {
+    get: async function* () {
+      yield* rows
+      throw Error('verification failed')
+    },
+  })
   await assert.rejects(s.api.snapshot(), /verification failed/)
+  await assert.rejects(s.api.publish(input(), () => true), /verification failed/)
+  assert.equal(s.writes, 1)
 })
 test('record limit stops an unbounded source', async () => {
   let count = 0
@@ -216,10 +218,9 @@ test('record limit stops an unbounded source', async () => {
 })
 
 test('a roster or policy change while awaiting approval prevents the write', async (t) => {
-  const input = [{ repo, collection: threads, rkey: 'new', value: title.record }]
   const s = fixture(t)
   await assert.rejects(
-    s.api.publish(input, () => {
+    s.api.publish(input(), () => {
       if (s.latest.rev === 'one') changingRoster(s)
       return true
     }),
@@ -229,7 +230,7 @@ test('a roster or policy change while awaiting approval prevents the write', asy
 
   const p = fixture(t)
   await assert.rejects(
-    p.api.publish(input, () => {
+    p.api.publish(input(), () => {
       const [first, ...rest] = p.rows
       const policy = { ...first.record.policy, publicRead: true }
       p.rows = [{ ...first, cid: 'new', record: { ...first.record, policy } }, ...rest]
@@ -311,10 +312,51 @@ test('an unreadable or oversized writer is counted and never blocks other writer
   )
   assert.equal(result.unavailable, 3)
   assert.equal(result.omitted, 3)
-  await assert.rejects(
-    s.api.publish([{ repo, collection: threads, rkey: 'new', value: title.record }], () => true),
-  )
+  const { excluded } = result
+  assert.deepEqual(excluded.map((e) => [e.repo.split(/[:.]/)[2], e.reason]).sort(), [
+    ['down', 'unavailable'],
+    ['forged', 'unavailable'],
+    ['huge', 'too-large'],
+  ])
+  await s.api.publish(input(), () => true)
+  assert.equal(s.writes, 1)
+})
+
+test('a writer’s own repository must load, whatever the others do', async (t) => {
+  const s = fixture(t)
+  const me = 'did:web:me.example',
+    huge = 'did:web:huge.example'
+  const many = (count) => async () =>
+    (function* () {
+      for (let i = 0; i < count; i++) yield { ...title, rkey: 'r' + i }
+    })()
+  const others = {
+    [huge]: many(0),
+    [me]: async () => {
+      throw Error('mine is down')
+    },
+  }
+  roster(s, others)
+  s.agent.did = me
+  s.api = s.open()
+  const publish = () => s.api.publish(input(me), () => true)
+  assert.equal((await s.api.snapshot()).unavailable, 1)
+  await assert.rejects(publish(), /mine is down/)
   assert.equal(s.writes, 0)
+  // The larger repository is this account's own, so the other one gives way.
+  others[me] = many(30000)
+  others[huge] = many(25000)
+  assert.equal((await s.api.snapshot()).excluded[0].repo, me)
+  let seen
+  await s.api.publish(input(me), (_, view) => (seen = view.excluded) && true)
+  assert.deepEqual(seen, [{ repo: huge, reason: 'too-large' }])
+  assert.equal(s.writes, 1)
+  // Filling the Space to its exact limit leaves no room for a new record.
+  others[me] = many(1)
+  others[huge] = many(50000 - s.rows.length - 1)
+  assert.equal((await s.api.snapshot()).omitted, undefined)
+  await publish()
+  assert.equal(s.writes, 2)
 })
 
 test('a writer whose server never answers is counted after its own time limit', async (t) => {
@@ -333,6 +375,8 @@ test('a writer whose server never answers is counted after its own time limit', 
   const result = await s.api.snapshot()
   assert.equal(result.snapshot.records.length, 2)
   assert.equal(result.unavailable, 1)
+  await s.api.publish(input(), () => true)
+  assert.equal(s.writes, 1)
 })
 
 test('giving up on a busy project reports failure but keeps verified repositories', async (t) => {

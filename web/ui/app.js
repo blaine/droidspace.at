@@ -1,10 +1,20 @@
+import { sourcePanel } from './sources.js'
+import { renderExplorer } from './explorer.js'
 import { renderHistory } from './history.js'
 import { landscape } from './landscape.js'
 
 document.head.append(
   Object.assign(document.createElement('link'), {
     rel: 'stylesheet',
+    href: '/sources.css',
+  }),
+  Object.assign(document.createElement('link'), {
+    rel: 'stylesheet',
     href: '/history.css',
+  }),
+  Object.assign(document.createElement('link'), {
+    rel: 'stylesheet',
+    href: '/explorer.css',
   }),
 )
 const $ = (selector) => document.querySelector(selector)
@@ -91,7 +101,10 @@ async function run(fn) {
 }
 async function api(path, body, signal) {
   const session = state
-  if (['switch', 'logout', 'confirm'].includes(path)) clearHistory()
+  if (['switch', 'logout', 'confirm'].includes(path)) {
+    clearHistory()
+    clearSources()
+  }
   const response = await fetch('/api/' + path, {
     signal,
     cache: 'no-store',
@@ -760,7 +773,7 @@ function login(initial = 0, webOnly = false) {
         : el('div', 'switch', ...tabs),
       demo
         ? note(
-            'Disposable demo. Create as Alice, grant Bob access, then sign out and join as Bob. Use test data only.',
+            'Disposable demo. Choose Manage as Alice with key “sources” to try integrations, or create a new Space. Use test data only.',
           )
         : null,
       form(
@@ -1004,30 +1017,48 @@ function setup() {
   )
 }
 let clearHistory = () => {}
+let clearSources = () => {}
+// What the owner sees of the apps in a Space, kept current while someone looks.
+let hideSources = () => {}
+let refreshSources = () => {}
+let openRecord = () => {}
 function historyPanel() {
   const session = state
   const body = stack()
-  const panel = card(el('h2', '', 'Project history'), body)
+  const heading = el('h2', '', 'Project history')
+  const panel = card(heading, body)
   panel.classList.add('ds-history')
   let controller, checkTimer
-  function clear(reason = 'History closed.') {
+  function clear(reason = 'Project view closed.') {
     clearTimeout(checkTimer)
     controller?.abort()
-    body.replaceChildren(small(reason), button('Open history', load))
+    body.replaceChildren(
+      small(reason),
+      line(
+        button('Open history', () => load('history')),
+        button('Explore project memory', () => load('memory')),
+      ),
+    )
   }
   clearHistory = clear
-  async function load() {
+  openRecord = (id) => {
+    panel.scrollIntoView?.()
+    return load('memory', '', '', id)
+  }
+  async function load(mode = 'history', query = '', kind = '', record) {
     if (document.hidden || session !== state) return
     clear()
     controller = new AbortController()
     const { signal } = controller
-    body.replaceChildren(small('Checking access and loading history…'))
+    const exploring = mode === 'memory'
+    heading.textContent = exploring ? 'Project memory' : 'Project history'
+    body.replaceChildren(small('Checking access and loading ' + mode + '…'))
     const roster = (members) =>
       JSON.stringify(members.map((m) => [m.did, m.read, m.write]).sort())
-    async function read(path) {
+    async function read(path, body = {}) {
       const data = await api(
         path,
-        {},
+        body,
         AbortSignal.any([signal, AbortSignal.timeout(path === 'access' ? 15000 : 90000)]),
       )
       if (
@@ -1046,22 +1077,50 @@ function historyPanel() {
         if (!signal.aborted) expire()
       }
     }
+    // Only one read runs at a time, so the access check waits for this one,
+    // which checks the same things.
+    async function ask(citation) {
+      clearTimeout(checkTimer)
+      try {
+        return (await read('quote', { citation })).found
+      } finally {
+        if (!signal.aborted) checkTimer = setTimeout(check, 5000)
+      }
+    }
     try {
-      const data = await read('history')
+      const data = await read(mode)
       if (signal.aborted || document.hidden || session !== state) return
       body.replaceChildren(
         el(
           'div',
           'tools',
-          button('Reload history', load),
-          button('Close history', () => clear()),
+          exploring
+            ? button('Back to history', () => load('history'))
+            : button('Explore project memory', () => load('memory')),
+          button('Reload ' + mode, () => load(mode)),
+          button('Close ' + mode, () => clear()),
         ),
-        renderHistory(data, { el, button, small, stack, input, field, accountName }),
+        exploring
+          ? renderExplorer({ ...data, initial: query, kind, record, ask })
+          : renderHistory(data, {
+              el,
+              button,
+              small,
+              stack,
+              input,
+              field,
+              accountName,
+              explore: (text, kind) => load('memory', text, kind),
+            }),
       )
+      if (record) {
+        panel.scrollIntoView?.()
+        body.querySelector('.mx-reader h3')?.focus({ preventScroll: true })
+      }
       checkTimer = setTimeout(check, 30000)
     } catch {
       if (!signal.aborted)
-        clear('Could not load history. Refresh the project to check access.')
+        clear('Could not load ' + mode + '. Refresh the project to check access.')
     }
   }
   clear()
@@ -1069,8 +1128,13 @@ function historyPanel() {
   return panel
 }
 addEventListener('visibilitychange', () => {
-  if (document.hidden) clearHistory()
+  if (document.hidden) {
+    clearHistory()
+    hideSources()
+  } else refreshSources()
 })
+addEventListener('focus', () => refreshSources())
+setInterval(() => refreshSources(), 60000)
 addEventListener('pagehide', () => {
   if (state?.account) expire()
 })
@@ -1231,6 +1295,28 @@ function project() {
           ),
         )
       : null
+  const sources =
+    owner && actual === 'owner'
+      ? sourcePanel({
+          el,
+          button,
+          stack,
+          line,
+          select,
+          small,
+          field,
+          api,
+          run,
+          session: state,
+          accountName,
+          spaceName,
+          // The history panel is made after this one.
+          openRecord: (id) => openRecord(id),
+        })
+      : null
+  clearSources = sources?.clear ?? (() => {})
+  hideSources = sources?.hide ?? (() => {})
+  refreshSources = sources?.refresh ?? (() => {})
   view.replaceChildren(
     stack(
       title,
@@ -1244,6 +1330,7 @@ function project() {
             )
           : null,
       historyPanel(),
+      sources?.panel,
       el(
         'div',
         'columns',
@@ -1264,6 +1351,8 @@ function expire() {
   clearTimeout(expiryTimer)
   clearHistory()
   clearHistory = () => {}
+  clearSources()
+  clearSources = hideSources = refreshSources = () => {}
   state = null
   dialog.close()
   dialog.replaceChildren()
@@ -1289,6 +1378,8 @@ async function refresh(webOnly = false) {
   leaveLanding()
   clearHistory()
   clearHistory = () => {}
+  clearSources()
+  clearSources = hideSources = refreshSources = () => {}
   const first = !state
   $('#actions').replaceChildren()
   view.replaceChildren(el('p', '', 'Checking access…'))

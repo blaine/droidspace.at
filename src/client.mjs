@@ -1,8 +1,10 @@
 import { cidForLex } from '@atproto/lex-cbor'
 import { connect } from './transport.mjs'
-import { restore } from './profile.mjs'
+import { canPublish, restore } from './profile.mjs'
 import { collectionsFor } from './namespace.mjs'
-import { identity, reconstruct, ref } from './model.mjs'
+import { identity, recordId, reconstruct, ref } from './model.mjs'
+import { absent } from './left-out.mjs'
+import { UsageError } from './refusal.mjs'
 
 const maxTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
 
@@ -35,6 +37,20 @@ export function bindProject(
     grant: api.grant,
     remove: api.remove,
     close: () => connection.close?.(),
+    // For lookups from a thread that shares nothing. It has no way to write, and
+    // takes no probe, which would name a local thread.
+    lookup: Object.freeze({
+      did: repo,
+      /** @param {string} target */
+      open(target) {
+        if (target !== space) throw Error('Unexpected Space')
+        return Object.freeze({
+          snapshot: () => api.snapshot(),
+          snapshotWithCollections: (schemas, discover = undefined) =>
+            api.snapshotWithCollections(schemas, discover),
+        })
+      },
+    }),
     /** @param {{threadKey: string, turnKeys: string[]}} [probe] */
     async history(probe = undefined) {
       const { snapshot, omitted, unavailable, discovery } = await api.snapshot(probe)
@@ -71,10 +87,12 @@ export function bindProject(
         timed &&
         (![promptCreatedAt, replyCreatedAt].every(
           (ms) => Number.isSafeInteger(ms) && ms >= 0 && ms <= maxTimestamp,
-        ) || replyCreatedAt < promptCreatedAt)
+        ) ||
+          replyCreatedAt < promptCreatedAt)
       )
         throw Error('Invalid exchange timestamps')
-      const { snapshot, revisions } = await state()
+      const view = await state()
+      const { snapshot, revisions } = view
       const index = new Map(
         snapshot.records.map((row) => [identity(ref(space, row)), row.value]),
       )
@@ -85,6 +103,11 @@ export function bindProject(
       if (!unchanged(revisions)) throw Error('Thread changed since preview')
       const question = { space, repo, collection: messages, rkey: turnKey + ':q' }
       const response = { ...question, rkey: turnKey + ':r' }
+      // A record of ours that is left out still holds its key.
+      for (const own of [thread, question, response]) {
+        const reason = absent(view, { id: recordId(own), repo })
+        if (reason) throw reason
+      }
       const prior = index.get(identity(question)),
         answer = index.get(identity(response))
       if (prior || answer) {
@@ -99,7 +122,7 @@ export function bindProject(
           identity(answer.replyTo) === identity(question)
         )
           return { created: false, thread, question, response }
-        throw Error('Turn key already used for another exchange')
+        throw new UsageError('Turn key already used for another exchange')
       }
       const createdAt = new Date(timed ? promptCreatedAt : Date.now()).toISOString()
       const rows = []
@@ -143,13 +166,14 @@ export async function openProject(config, { cache, registration } = {}) {
   const session = await restore(config.profile)
   if (session.identifier !== config.identifier || session.space !== config.space)
     throw Error('OAuth profile does not match the local account and Space binding')
-  const canPublish = session.role !== 'reader'
+  const publishes = canPublish(session.role)
   const connection = await connect({ agent: session.agent })
   try {
     return {
       ...bindProject(connection, config.space, cache, registration),
-      canPublish,
-      canManage: session.role === 'owner' && config.identifier === config.space.split('/')[1],
+      canPublish: publishes,
+      canManage:
+        session.role === 'owner' && config.identifier === config.space.split('/')[1],
     }
   } catch (error) {
     await connection.close()

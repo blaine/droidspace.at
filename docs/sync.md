@@ -44,9 +44,25 @@ response does not prove a failed write. Check history before sharing again.
   a cited message, records citing the old version are left out.
 - **The authority stays strict.** A failure in its repository, policy or roster
   fails the read.
-- **Publication stays strict.** It validates the complete project, including
-  existing rows, before sending any creates. One bad record or unavailable
-  writer therefore blocks publishing for everyone.
+- **Publication checks what it needs.** It uses the same view as reading, with
+  the new records in it. They and everything they refer to must be there. The
+  publisher's own repository must load completely, like the authority's.
+
+## What is left out
+
+`droidspace brief`, the MCP `brief` tool and the console's history list up to 20
+records and writers that are left out, each with [a fixed
+reason](interfaces.md#9-one-bad-record-stops-nobody-else). The list never repeats
+what a record says.
+
+An owner has nothing to do about a bad record. It is left out, everyone can still
+publish, and the rest of that writer's history stays. Only its writer can correct
+or delete it.
+
+A writer who floods the Space is different. When the limits are exceeded, the
+largest writer is left out whole, and that can be someone with a long honest
+history. The answer to flooding is to remove the writer who floods. That hides
+everything they wrote.
 
 ## Incremental reads
 

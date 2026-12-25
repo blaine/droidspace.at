@@ -86,6 +86,13 @@ locked build under a private `~/.droidspace` and installs a local path.
 Rerun from a reviewed newer release to upgrade that path. Keep using the
 same installation method.
 
+The installer also updates a plugin that bb runs from another folder directly
+under `~/.droidspace`, if its name starts with `bb-plugin-droidspace-`, such as
+`bb-plugin-droidspace-preview3`. The folder keeps its name, and bb keeps the
+settings and connections. If the installer didn't make the files that were there, it
+moves them to `~/.droidspace/.previous-droidspace-…` and prints where. Delete that
+copy once the new version works. For a plugin anywhere else it stops and changes nothing.
+
 Both paths expose the **droidspace** skill. Check for its name in
 `bb skill list --json` and in a fresh thread’s slash-command skills list. It gives panel instructions. It does
 not sync messages into model context or authorize a reply or execution.

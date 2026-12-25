@@ -1,0 +1,49 @@
+.ds-sources [hidden] {
+  display: none;
+}
+.ds-sources {
+  overflow-wrap: anywhere;
+}
+.ds-sources .line {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ds-source-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.ds-source-row > small {
+  max-width: 10ch;
+  text-align: right;
+}
+.ds-source-row button {
+  min-width: 86px;
+}
+.ds-source-sync {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  gap: 10px;
+}
+.ds-sources pre,
+.ds-sources blockquote {
+  font-size: 14px;
+  white-space: pre-wrap;
+  max-height: 18rem;
+  overflow: auto;
+  margin: 0;
+  border-left: 3px solid var(--accent);
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+.ds-sources select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.ds-sources button {
+  white-space: normal;
+}

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "at.droidspace.source.github",
+      "version": 1,
+      "when": { "path": "format", "equals": "github-conversation/1" },
+      "kind": "githubThread",
+      "title": "title",
+      "actor": "authorId",
+      "revision": "updatedAt",
+      "losses": [
+        "One observation of visible GitHub text. Earlier edits, deleted or inaccessible comments, reactions and attachments are absent. Links in Markdown remain text.",
+        "Pull requests include conversation comments only. Code review threads, reviews, patches and checks are omitted.",
+        "Discussion replies follow their parent. Reply IDs remain in the record. Accepted answers and labels are omitted.",
+        "GitHub identities are reported by the importer. Access changes and deletions on GitHub do not remove this copy."
+      ],
+      "passages": [
+        { "field": "source", "anchor": "sourceId", "text": "url" },
+        { "each": "merge", "field": "mergeCommit", "anchor": "anchor", "text": "oid" },
+        {
+          "each": "description",
+          "field": "body",
+          "anchor": "anchor",
+          "text": "body",
+          "authorId": "authorId"
+        },
+        {
+          "each": "comments",
+          "field": "comment",
+          "anchor": "anchor",
+          "text": "body",
+          "authorId": "authorId"
+        }
+      ]
+    }
+  ]
+}

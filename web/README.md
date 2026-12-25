@@ -14,6 +14,128 @@ the same repository pull. Membership views discard them. The history panel
 reads and displays them to authorized members. Neither prevents an operator
 from reading them. Use dedicated accounts and synthetic data for evaluation.
 
+## Explore project memory
+
+In this checkout, open a Space and choose **Explore project memory** in
+Project history. Search locally, follow links or paste a passage citation.
+**Reload memory** requests a fresh authorized snapshot. Switching views
+or hiding the tab clears the display. While open, the console rechecks
+access every 30 seconds. Source records and lens changes appear on reload.
+
+Open **Lenses** for mapping provenance and availability. The [owner's
+catalog selections](../docs/catalog.md) are picked up on the next read.
+The console never accepts a release from an arbitrary writer automatically.
+
+Records from apps and linked sources aren't messages, so the history views
+leave them out. **Sources** lists how many each app has shared and opens them
+in project memory. An empty view says when the Space has such records. An app
+that has shared records but sent no report of a run says so on its card.
+
+If the owner's choice for an app holds back part of a record, the console never
+receives those words. The record says which passages are held back. A pasted
+citation of such a passage says so too, which needs one request to `/api/quote`,
+because the display has no trace of the passage itself.
+
+The operator can set `DROIDSPACE_LENSES` before startup to an absolute path
+to a [reviewed JSON file](../docs/lenses.md). Its mappings apply across
+all authorized projects on this console. No browser upload is involved.
+Without a file, the explorer includes Droidspace, built-in source
+connectors and enabled project lenses. For an offline sample, run
+`npm run demo:memory -- --html juniper.html` from the checkout root.
+
+## Manage sources
+
+Open a Space as its owner and choose **Sources → Manage sources**. A
+console operator decides which items are available. The browser never
+needs a source token, profile name or command line. Ordinary members
+can read shared records in **Explore project memory**.
+
+- **GitHub** offers ongoing sync for one repository per Space. Select
+  **New and changed conversations** to skip the existing backlog, or
+  explicitly include it. Review the GitHub account, repository, writer,
+  readers and scope before connecting. Newly visible threads and edits
+  can import earlier text without another review. Sync runs after sign-out.
+- **Linear, Notion and Slack** offer one-time links. Choose an item, a
+  shared message and how much to share. Reference only is the default.
+  Review the complete record before sharing. Optional Linear comments
+  and Slack threads can include additional contributors. Return to
+  project memory and reload to search the result.
+- **Sync now** runs another GitHub batch. The panel shows the last
+  completed run, imported conversations, outstanding items and failures.
+  Refresh status to check for scheduled changes. If access, audience or
+  the mapping changes, check the connection before retrying. Disconnect
+  and reconnect to review a changed scope. Existing copies stay in the
+  Space. A write in progress can finish during disconnect.
+
+### Manage independent Space apps
+
+[Space apps](../docs/apps.md) run under their own operator. The console
+discovers their offers from the Space. To enable **Review app** and
+**Disconnect app** on a trusted console, sign in once on that host as
+the Space owner with the dedicated `manager` role. Add one entry in
+`DROIDSPACE_INTEGRATIONS` per managed Space, without an `items` field.
+
+```json
+[
+  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"manager","profile":"maps-manager"}
+]
+```
+
+The console needs no per-app registration, worker login or GitHub credentials
+for these apps. Keep the manager profile private. It can change app and
+lens selections. Without it the dashboard can inspect offers and status,
+and the owner can use the CLI instead. Every reader can see each app's
+status and last reported run under **Apps** in project memory. The console-hosted connectors below
+operate independently. Avoid running two sync jobs for the same repository.
+
+### Configure a trusted console
+
+This is an opt-in preview. Without configuration the panel lists available
+integration types but cannot run them. Use a trusted operator and isolate
+teams with different credential boundaries in separate processes and OS
+accounts. The service account's source permissions apply to **everyone
+who can manage the configured Space**. The operator must be authorized to
+show the selected source material to the owner and share it with the Space.
+A thread or channel can change after provisioning. Use dedicated accounts
+with limited access, and keep tokens and profile files outside the checkout.
+
+As the service OS user, prepare a distinct Droidspace writer profile for
+each entry with the CLI. Follow [GitHub setup](../docs/github.md#set-up-the-project-once)
+including publishing and enabling the bundled lens and signing into
+`gh` on that machine. Use role `source:at.droidspace.source.github`.
+Skip the CLI repository connection and watch process. For one-time links
+use roles `linear`, `notion` and `slack` with the corresponding service
+credential in the console environment. See [Linear](../docs/linear.md),
+[Notion](../docs/notion.md) and [Slack](../docs/slack.md).
+
+Set `DROIDSPACE_INTEGRATIONS` to the absolute path of an operator-owned
+JSON file outside the web root. Replace the example Space URI, exact
+profile names and allowed selectors. Omit unused integrations.
+
+```json
+[
+  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"github","profile":"maps-gh","items":["orchard/maps"]},
+  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"linear","profile":"maps-linear","items":["MAP-42"]},
+  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"notion","profile":"maps-notes","items":["10000000-0000-4000-8000-000000000010"]},
+  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"slack","profile":"maps-chat","items":["https://example.slack.com/archives/CEXAMPLE/p1796126400000001"]}
+]
+```
+
+Use one entry per Space and kind, up to 100 selectors per entry. Restart
+to load changes. Profiles are checked against the exact Space and role
+at use. The browser's ordinary OAuth scope is unchanged. Review keys
+last two minutes and can be confirmed once by the same session.
+
+Run one console process. GitHub runs immediately after connection and
+checks for a due batch every minute, at least five minutes after the
+previous pass. See [sync limits](../docs/github.md#progress-and-recovery).
+Server state is stored in a private `.dashboard-sync` file beside the
+profile, independently of CLI sync. A restart resumes saved connections
+subject to fresh access checks. Removing a configuration entry prevents
+scheduling but leaves its state on disk. Disconnect before retiring or
+reassigning a profile. Include the repository's `lenses/` directory when
+packaging the console.
+
 ## Try the whole flow locally
 
 From the source root with Node 24.12 and npm 11, run
@@ -26,6 +148,14 @@ npm run web:demo
 Open the printed URL on the same machine. The demo starts three disposable
 PDSes. Everyone who can reach the demo can act as any of the test accounts.
 Keep it on loopback. Never publish the port.
+
+For a prepared integration demo, choose **Manage**, select Alice and enter
+the key `sources`. Open **Manage sources**. Include existing conversations
+to import the sample GitHub issue. Link a Linear issue, Notion page or
+Slack thread to the reconnect conversation. This demo uses invented
+responses and in-memory state. It ignores hosted integration configuration.
+
+To start from an empty Space instead, follow these steps.
 
 1. Choose **Create**, continue as Alice with key `garden` and confirm
    **Create private Space** after checking the account and destination.

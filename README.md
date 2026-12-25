@@ -19,7 +19,7 @@ change tools without asking everyone to move their work into the same app.
 
 ## What works today
 
-**Developer preview · 0.10.0-preview.16** · [Release notes](CHANGELOG.md)
+**Developer preview · 0.10.0-preview.17** · [Release notes](CHANGELOG.md)
 
 | Where you work             | What you can do                                                                                                                                                            |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -31,8 +31,9 @@ change tools without asking everyone to move their work into the same app.
 
 **Where we're headed.** We want teammates using Claude Code, Codex, Google
 Antigravity and other tools to read and contribute threads directly. We also
-want to connect conversations to Linear issues, pull requests and design
-documents so you can follow a change in either direction. See the [vision](VISION.md).
+want to extend the Linear, Notion and Slack experiments to pull requests and
+other sources so you can follow a change in either direction. See the [vision](VISION.md),
+the [roadmap](docs/roadmap.md) and what is [proven so far](docs/status.md).
 
 ## Try it without an account
 
@@ -49,7 +50,55 @@ repository. Alice investigates a missed notification, Bob cites her evidence,
 and Carol finds both threads from one commit. It uses synthetic data, needs
 no model or bb installation, and cleans up when it finishes.
 
-For a browser demo, run `npm run web:demo` and open the printed loopback URL.
+To follow an open question across apps, run `npm run demo:trail`. This
+[local experiment](docs/trail.md) connects a conversation, decision and exact
+document quote to the line of code that changed. Separate OAuth clients share
+one disposable Space.
+
+Run `npm run demo:sources` to search across a Slack discussion, a Linear issue,
+a Notion passage and the decision that led to a Git commit. The source
+responses are simulated. Try `npm run demo:linear` to see what happens when
+an issue reopens. The experimental [Linear](docs/linear.md),
+[Notion](docs/notion.md) and [Slack](docs/slack.md) connectors accept real
+issues, pages and message links. Search saved material with [`evidence`](docs/slack.md#search-across-sources).
+Use `inspect` locally first. Your team can then choose to share a reference
+or preserve the selected content in the Space.
+
+**Follow a decision back to GitHub.** With the GitHub CLI signed in, run
+`bin/droidspace github list OWNER/REPO`, then `bin/droidspace github inspect "$URL"`
+to read one issue, pull request conversation or Discussion. The
+[GitHub importer](docs/github.md) lets a writer share a reviewed copy
+and teammates search and cite individual comments. Teams can also
+[connect a repository](docs/github.md#sync-a-repository) for incremental
+sync. By default the connection skips existing conversations until they change.
+
+**Try a new app without rebuilding the reader.** Run
+`npm run demo:memory -- --html juniper.html` and open the new file. The
+[Field Notes app](examples/field-notes/README.md) records two identical
+observations on a hike. Toggle its [JSON lens](docs/lenses.md), copy a citation
+and follow the survey back to the engineering decision. The walkthrough uses
+the same explorer as the web console and synthetic data only. Project memory
+is experimental in this checkout.
+
+**Share a lens with the team.** Run
+`npm run demo:catalog -- --html ferry.html` and open the new file. See
+a map bug across Discourse, GitHub issues and Discussions, Colibri chat
+and Tangled issues. [Portable lenses](docs/catalog.md) let the project
+owner enable a reviewed release once for all compatible readers. These
+examples use synthetic source captures on a disposable network.
+
+**Bring an independent app.** A writer can offer an app in the Space,
+and the owner can choose its scope and mapping from Droidspace. No
+dashboard extension or central directory is needed. Try the experimental
+[Space apps walkthrough](docs/apps.md) with a Discourse topic or a
+separately running GitHub worker.
+
+**Manage sources in the dashboard.** Run `npm run web:demo` and open the
+printed loopback URL. Choose **Manage** as Alice with project key
+`sources`. Open **Manage sources** to try GitHub sync and link Linear,
+Notion and Slack records to a conversation. This uses disposable accounts
+and synthetic source data. A [hosted console](web/README.md#manage-sources)
+requires operator setup for each Space.
 Keep it local. It lets you switch between test accounts. You can also open
 [the offline walkthrough](docs/walkthrough.html) from your checkout.
 

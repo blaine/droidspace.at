@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "example.github.thread",
+      "version": 1,
+      "when": { "path": "format", "equals": "github-thread/1" },
+      "kind": "githubThread",
+      "title": "title",
+      "actor": "authorId",
+      "losses": [
+        "Only captured bodies are shown. Deleted or inaccessible comments may be absent.",
+        "Discussion replies appear after their parent as comments. Reply links, accepted answers, labels, state, reactions, attachments and edit history are omitted.",
+        "Repository node ID and local number remain in the record only."
+      ],
+      "passages": [
+        { "field": "body", "anchor": "sourceId", "text": "body", "authorId": "authorId" },
+        {
+          "each": "comments",
+          "field": "comment",
+          "anchor": "anchor",
+          "text": "body",
+          "authorId": "authorId"
+        }
+      ]
+    }
+  ]
+}

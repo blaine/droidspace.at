@@ -1,0 +1,51 @@
+// The only way to Droidspace: its command, with JSON in and out. This app never
+// sees the login that the command uses.
+import { spawnSync } from 'node:child_process'
+import { isAbsolute } from 'node:path'
+import { check, InputError } from './check.mjs'
+
+// refused: the same request will be refused again, and nothing was written.
+// withdrawn: the writer took back the last record of this item. left: the new
+// version was written all the same, and the message says how to take it back too.
+// Otherwise the outcome is unknown, so send the same record again.
+export class PortError extends InputError {
+  constructor(message, status = 1) {
+    super(message)
+    this.refused = status === 2
+    this.withdrawn = status === 3 || status === 4
+    this.left = status === 4
+  }
+}
+export function profileName(value) {
+  const ok = typeof value === 'string' && /^\w[\w-]{0,47}$/.test(value)
+  check(ok, 'Use --profile NAME before the command.')
+  return value
+}
+
+export function port(profile, env = process.env) {
+  const file = env.DROIDSPACE_CLI || 'droidspace'
+  check(file === 'droidspace' || isAbsolute(file), 'Use an absolute DROIDSPACE_CLI path.')
+  // The command gets nothing else, above all no login for your source.
+  const passed = ['HOME', 'PATH', 'TMPDIR', 'LANG', 'NODE_EXTRA_CA_CERTS']
+  const known = passed.filter((name) => env[name]).map((name) => [name, env[name]])
+  return async (args, value) => {
+    const result = spawnSync(file, ['--profile', profileName(profile), ...args], {
+      env: Object.fromEntries(known),
+      encoding: 'utf8',
+      input: value ? JSON.stringify(value) : '',
+      timeout: 120_000,
+      maxBuffer: 8 * 1024 * 1024,
+    })
+    if (result.error?.code === 'ENOENT')
+      throw new PortError('Droidspace not found. Set DROIDSPACE_CLI to its path.')
+    if (result.status !== 0) {
+      const reason = (result.stderr ?? '').replace(/\p{Cc}+/gu, ' ').trim()
+      throw new PortError(reason || 'Droidspace gave no answer.', result.status ?? 1)
+    }
+    try {
+      return JSON.parse(result.stdout)
+    } catch {
+      throw new PortError('Droidspace gave an answer that is not JSON.')
+    }
+  }
+}

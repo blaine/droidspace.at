@@ -63,8 +63,9 @@ including for empty ranges. The join uses currently visible records, even
 for historical commits. Git queries, paths and repository identifiers stay
 local. No evidence is published or cached between invocations.
 
-Check `status` before using results. Resolve `mapping-required` by checking
-the local setting. Missing commits, incomplete walks and unavailable diffs
+Check `status` before using results. A new clone gives `mapping-required` until
+you set `droidspace.repository`, and `next` says how. It also names a search that
+needs no setting. Missing commits, incomplete walks and unavailable diffs
 stop the query. Review needs exactly one merge base. Shallow repositories
 support single-commit evidence only. Access and record verification errors
 stop the read.

@@ -1,3 +1,4 @@
+import './loopback.mjs'
 import { PasswordSession } from '@atproto/lex-password-session'
 import { bindProject } from '../src/client.mjs'
 import test from 'node:test'

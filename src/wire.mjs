@@ -73,7 +73,7 @@ function edges(value) {
 // its own content, or by a claim it makes about another record. It can never
 // cause an unrelated record, or the target of its claim, to be left out.
 function unusable(space, records) {
-  const bad = new Set()
+  const bad = new Map()
   const index = new Map()
   for (const row of records) {
     const id = identity({ space, ...row })
@@ -81,23 +81,24 @@ function unusable(space, records) {
       reconstruct({ space, records: [row] })
       index.set(id, row)
     } catch {
-      bad.add(id)
+      bad.set(id, 'invalid')
     }
   }
   for (const [id, { value }] of index) {
     const parent = value.replyTo && index.get(identity(value.replyTo))
-    if (parent && identity(parent.value.thread) !== identity(value.thread)) bad.add(id)
+    if (parent && identity(parent.value.thread) !== identity(value.thread))
+      bad.set(id, 'cross-thread')
   }
   return bad
 }
 
 // The local tools expect logical references. Project to that format only
 // after checking every historical edge against this authorized snapshot.
-// With isolate, leave out and count records that fail. Publication never
-// isolates, so it still requires a completely valid project.
-export async function readProject(client, { isolate = false, signal } = {}) {
+// Records that fail are left out and listed. A publication reads the same view
+// with its new records in it, and requires those and their targets to be there.
+export async function readProject(client, { signal } = {}) {
   await client.authorize({ signal })
-  const omitted = new Set()
+  const omitted = new Map()
   let count = 0
   const space = client.uri.toString()
   const collections = collectionsFor(space)
@@ -116,21 +117,18 @@ export async function readProject(client, { isolate = false, signal } = {}) {
     revisions.set(id, revision)
     if (item.valid === true)
       records.push({ repo, collection, rkey, value: structuredClone(record) })
-    else if (isolate) omitted.add(id)
-    else throw Error('Invalid project record')
+    else omitted.set(id, 'invalid')
   }
   for (const row of records) {
     for (const target of edges(row.value)) {
       const actual = revisions.get(identity(target))
-      if (!cidString.matches(target.cid) || (actual && actual !== target.cid)) {
-        if (!isolate) throw Error('Revision mismatch')
-        omitted.add(identity({ space, ...row }))
-      }
+      if (!cidString.matches(target.cid) || (actual && actual !== target.cid))
+        omitted.set(identity({ space, ...row }), 'revision')
       delete target.cid
     }
   }
   const drop = () => {
-    for (const id of omitted) revisions.delete(id)
+    for (const id of omitted.keys()) revisions.delete(id)
     records = records.filter((row) => revisions.has(identity({ space, ...row })))
   }
   if (omitted.size) drop()
@@ -138,15 +136,20 @@ export async function readProject(client, { isolate = false, signal } = {}) {
   let projected
   try {
     projected = reconstruct({ space, records })
-  } catch (error) {
-    if (!isolate) throw error
-    for (const id of unusable(space, records)) omitted.add(id)
+  } catch {
+    for (const [id, reason] of unusable(space, records)) omitted.set(id, reason)
     signal?.throwIfAborted()
     drop()
     projected = reconstruct({ space, records })
   }
   const { records: sorted, gaps } = projected
   const result = { snapshot: { space, records: sorted }, revisions, gaps }
-  if (omitted.size) result.omitted = omitted.size
+  if (omitted.size) {
+    result.omitted = omitted.size
+    result.excluded = [...omitted].map(([id, reason]) => {
+      const [, repo, collection, rkey] = JSON.parse(id)
+      return { repo, collection, rkey, reason }
+    })
+  }
   return result
 }

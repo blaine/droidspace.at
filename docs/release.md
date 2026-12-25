@@ -59,8 +59,10 @@ credentials. Treat build and test logs as private.
   output to the same digest. Use that verifier's separate SHA-256 of
   `SHA256SUMS` for the [managed installation procedure](../plugin/NATIVE.md).
 - Only the full run performs clean locked installs, compiles the local
-  SQLite binding, runs core tests and the synthetic reconnect demo, runs
-  plugin tests with simulated registration, and checks a production-only
+  SQLite binding, runs core and MCP tests, exercises the synthetic reconnect
+  and [project memory](lenses.md) demos, generates the offline walkthrough,
+  checks the [portable lens demo](catalog.md),
+  runs plugin tests with simulated registration and checks a production-only
   native build. Require exit zero and the final local pass message.
   Temporary source and package trees are removed on normal exit or
   failure. No publication, installation into bb or deployment is part of

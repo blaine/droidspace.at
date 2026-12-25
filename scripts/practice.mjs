@@ -1,0 +1,247 @@
+// A disposable project Space on this machine, driven by the documented CLI
+// commands from any number of separate processes. All accounts are synthetic.
+// Commands arrive as files, so a caller needs no network access.
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { UsageError } from '../src/commands.mjs'
+import { dispatch, exitCode, explain, manual, statusOf } from '../src/dispatch.mjs'
+import { loadLenses } from '../src/lenses.mjs'
+import { withProject } from '../test/trail-network.mjs'
+
+// The caller's half has no imports from this checkout, so it can be handed over.
+const shim = `#!/usr/bin/env node
+import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+const at = (name) => import.meta.dirname + '/' + name
+// The server touches this file every second. One left by a crash goes stale.
+const up = () => Date.now() - (statSync(at('ready'), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 60000
+const stopped = () => { console.error('This practice Space has stopped.'); process.exit(1) }
+async function send(request) {
+  if (!up()) stopped()
+  const id = randomUUID()
+  writeFileSync(at('in/' + id + '.tmp'), JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), ...request }))
+  renameSync(at('in/' + id + '.tmp'), at('in/' + id + '.json'))
+  while (!existsSync(at('out/' + id + '.json'))) { if (!up()) stopped(); await sleep(20) }
+  const reply = JSON.parse(readFileSync(at('out/' + id + '.json'), 'utf8'))
+  rmSync(at('out/' + id + '.json'))
+  return reply
+}
+async function read() {
+  let input = ''
+  if (!process.stdin.isTTY) for await (const part of process.stdin.setEncoding('utf8')) if ((input += part).length > 131072) { console.error('Input exceeds 128 KiB.'); process.exit(2) }
+  return input
+}
+// Like the real CLI, read stdin only for a command that needs it. Some callers
+// never close it.
+let reply = await send({})
+if (reply.wants === 'input') reply = await send({ input: await read() })
+const { code, text, found } = reply
+// Results are JSON on one line. Only a person at a terminal needs it indented.
+const shown = !code && process.stdout.isTTY && /^[[{]/.test(text) ? JSON.stringify(JSON.parse(text), null, 2) : text
+if (!code) process.stdout.write(shown + '\\n')
+else { process.stderr.write(text + '\\n'); process.exitCode = code }
+if (found) process.exitCode = found
+`
+
+function desk(dir) {
+  for (const path of [dir, join(dir, 'in'), join(dir, 'out')])
+    mkdirSync(path, { recursive: true, mode: 0o700 })
+  writeFileSync(join(dir, 'droidspace'), shim, { mode: 0o700 })
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n')
+  let beat
+  return {
+    open() {
+      const touch = () => writeFileSync(join(dir, 'ready'), '')
+      touch()
+      beat = setInterval(touch, 1000)
+    },
+    take: () =>
+      readdirSync(join(dir, 'in'))
+        .filter((name) => name.endsWith('.json'))
+        .map((name) => {
+          const path = join(dir, 'in', name)
+          const request = JSON.parse(readFileSync(path, 'utf8'))
+          rmSync(path)
+          return { ...request, name }
+        }),
+    reply(name, value) {
+      const temporary = join(dir, 'out', name + '.tmp')
+      writeFileSync(temporary, JSON.stringify(value))
+      renameSync(temporary, join(dir, 'out', name))
+    },
+    close() {
+      clearInterval(beat)
+      rmSync(join(dir, 'ready'), { force: true })
+    },
+  }
+}
+
+const wantsInput = Symbol('wants input')
+
+// What a query gave back, without its text, so a run can be scored later.
+export function returned(value) {
+  const rows = new Map()
+  const visit = (item, section) => {
+    if (!item || typeof item !== 'object') return
+    if (/^[a-f0-9]{64}$/.test(item.id) && item.ref) {
+      const cid = item.ref.cid ?? item.revision
+      rows.set([section, item.id, cid].join(), { in: section, id: item.id, cid })
+    }
+    for (const child of Object.values(item)) visit(child, section)
+  }
+  for (const [section, child] of Object.entries(value ?? {})) visit(child, section)
+  const { outcome, total, omitted } = value ?? {}
+  return { outcome, total, omitted, returned: [...rows.values()] }
+}
+
+/**
+ * Serves until stopped or until dir/stop exists. dir/droidspace has every role.
+ * The reader and checker folders each hold one read-only profile, for two
+ * different people. They can go elsewhere, away from the rest.
+ */
+export async function practice(dir, stopped, ready = () => {}, readers = dir) {
+  dir = resolve(dir)
+  readers = resolve(readers)
+  for (const path of new Set([dir, readers]))
+    if (existsSync(path) && readdirSync(path).length)
+      throw new UsageError('Choose an empty or new directory.')
+  await withProject(async ({ space, people, signIn, settle }) => {
+    const owned = desk(dir)
+    const desks = [[owned, null]]
+    for (const only of ['reader', 'checker']) desks.push([desk(join(readers, only)), only])
+    const profiles = new Map()
+    async function login(profile, service, target, role) {
+      const person = Object.values(people).find((p) => p.service === service)
+      if (!person || target !== space)
+        throw new UsageError('Use a PDS and the Space from practice.json.')
+      if (profiles.has(profile)) throw new UsageError('This profile already exists.')
+      const account = await signIn(person, role)
+      const session = { profile, role, space, identifier: person.did }
+      profiles.set(profile, { account, session })
+      return { identifier: person.did, space }
+    }
+    const { alice, bob, carol } = people
+    await login('owner', alice.service, space, 'owner')
+    await login('writer', bob.service, space, 'writer')
+    await login('reader', carol.service, space, 'reader')
+    await login('checker', alice.service, space, 'reader')
+    async function run({ args, input, cwd }, only) {
+      args = [...args]
+      const flag = args.indexOf('--profile')
+      const profile = flag === -1 ? (only ?? 'reader') : args.splice(flag, 2)[1]
+      const [op, ...rest] = args
+      if (!op || ['help', '-h', '--help'].includes(op)) return manual
+      if (only && profile !== only)
+        throw new UsageError('Only the ' + only + ' profile is available here.')
+      if (op === 'login') {
+        if (only || rest.length !== 3)
+          throw new UsageError('Use login PDS SPACE ROLE with a new --profile.')
+        return login(profile, ...rest)
+      }
+      const signedIn = profiles.get(profile)
+      if (!signedIn) throw new UsageError('Unknown profile. Use login first.')
+      const { account, session } = signedIn
+      const result = await dispatch(args, account, session, {
+        input: async () => {
+          if (input === undefined) throw wantsInput
+          return input
+        },
+        lenses: loadLenses,
+        cwd,
+        stateDir: join(dir, 'state', profile),
+      })
+      if (args.includes('--approve')) await settle()
+      return result
+    }
+    const details = {
+      space,
+      people: Object.fromEntries(
+        Object.entries(people).map(([name, { did, service }]) => [
+          name,
+          { did, pds: service },
+        ]),
+      ),
+      profiles: { owner: 'alice', writer: 'bob', reader: 'carol', checker: 'alice' },
+    }
+    writeFileSync(join(dir, 'practice.json'), JSON.stringify(details, null, 2) + '\n')
+    writeFileSync(join(dir, 'log.jsonl'), '')
+    // Callers wait for this file, so everything they need comes before it.
+    for (const [each] of desks) each.open()
+    ready(details)
+    try {
+      while (!stopped.aborted && !existsSync(join(dir, 'stop'))) {
+        for (const [from, only] of desks)
+          for (const request of from.take()) {
+            const at = new Date().toISOString()
+            let code = 0
+            let found
+            let result
+            const text = await run(request, only).then(
+              (value) => {
+                if (typeof value === 'string') return value
+                result = returned(value)
+                found = statusOf(value)
+                return JSON.stringify(value)
+              },
+              (error) => {
+                if (error === wantsInput) return wantsInput
+                code = exitCode(error)
+                return explain(error)
+              },
+            )
+            if (text === wantsInput) {
+              from.reply(request.name, { wants: 'input' })
+              continue
+            }
+            const { args } = request
+            appendFileSync(
+              join(dir, 'log.jsonl'),
+              JSON.stringify({ at, desk: only ?? 'owner', args, ok: !code, ...result }) +
+                '\n',
+            )
+            from.reply(request.name, { code, text, ...(found && { found }) })
+          }
+        await sleep(20)
+      }
+    } finally {
+      for (const [each] of desks) each.close()
+    }
+  }, 'practice')
+}
+
+if (import.meta.main) {
+  const [dir, minutes = '120', readers = dir] = process.argv.slice(2)
+  if (!dir || !/^[1-9]\d{0,3}$/.test(minutes)) {
+    console.error(
+      'Use node scripts/practice.mjs NEW_DIRECTORY [MINUTES] [NEW_DIRECTORY_FOR_READERS]',
+    )
+    process.exit(1)
+  }
+  const stop = new AbortController()
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => stop.abort())
+  setTimeout(() => stop.abort(), Number(minutes) * 60_000).unref()
+  const lines = [
+    'Practice Space ready for ' + minutes + ' minutes.',
+    'Every role  ' + join(resolve(dir), 'droidspace'),
+    'Reader only ' + join(resolve(readers), 'reader', 'droidspace'),
+    'Checker     ' + join(resolve(readers), 'checker', 'droidspace'),
+    'Addresses   ' + join(resolve(dir), 'practice.json'),
+  ]
+  await practice(dir, stop.signal, () => console.log(lines.join('\n')), readers).catch(
+    (error) => {
+      console.error(explain(error))
+      process.exitCode = 1
+    },
+  )
+}

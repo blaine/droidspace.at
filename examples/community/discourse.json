@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "example.discourse.topic",
+      "version": 1,
+      "when": { "path": "format", "equals": "discourse-topic/1" },
+      "kind": "discourseTopic",
+      "title": "title",
+      "actor": "authorId",
+      "losses": [
+        "Only the captured stream is represented. Filtered, deleted or inaccessible posts may be absent.",
+        "Raw post text only. Rendering, reply links, attachments, reactions and edit history are omitted."
+      ],
+      "passages": [
+        {
+          "each": "posts",
+          "field": "post",
+          "anchor": "anchor",
+          "text": "raw",
+          "authorId": "authorId"
+        }
+      ]
+    }
+  ]
+}

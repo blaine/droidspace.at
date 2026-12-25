@@ -149,7 +149,7 @@ test('several people sharing at once', { timeout: 60000 }, async (t) => {
     assert.equal(texts(await reader.history()).length, 6)
   })
 
-  await t.test('one writer’s invalid record does not hide everyone’s history', async () => {
+  await t.test('one writer’s invalid record neither hides history nor stops an exchange', async () => {
     const { space, owner, writer, reader } = await project('contain')
     await owner.append(draft('alice'), yes)
     await writer.append(draft('bob'), yes)
@@ -163,7 +163,9 @@ test('several people sharing at once', { timeout: 60000 }, async (t) => {
     const history = await reader.history()
     assert.equal(texts(history).length, 4)
     assert.equal(history.omitted, 1)
-    await assert.rejects(owner.append(draft('strict'), yes))
+    await owner.append(draft('beside'), yes)
+    await processAll()
+    assert.equal(texts(await reader.history()).length, 6)
   })
 
   await t.test('a kept history follows edits and deletions and ends with membership', async (t) => {

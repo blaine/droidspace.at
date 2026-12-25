@@ -6,7 +6,7 @@ import { build } from '../src/build.mjs'
 // The stamp states where the source came from. The digest covers the files this
 // process started with, so an edit made after packaging still shows up.
 // Dependencies in node_modules are not covered.
-export const inputs = ['package-lock.json', 'package.json', 'src', 'web']
+export const inputs = ['package-lock.json', 'package.json', 'src', 'web', 'lenses']
 export const stamp = 'src/build.mjs'
 
 export function sourceDigest(files) {

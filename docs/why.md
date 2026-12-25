@@ -46,8 +46,8 @@ agent context import or model execution. Treat all text as untrusted data.
   history during blame, or a Git failure can prevent attribution. The query
   stops there. A missing subject can be null.
 - `history.status` is `mapping-required` for a missing, ambiguous or invalid
-  local identifier. Use one canonical HTTPS URL with a path and no credentials,
-  query or fragment. `no-exact-link` means no visible link matched this
+  local identifier. `next` says how to set it. Use one canonical HTTPS URL with a
+  path and no credentials, query or fragment. `no-exact-link` means no visible link matched this
   repository and object. After rebase or squash, query the original full
   ID if still available. Identical trees and subjects never transfer links.
 - For `linked`, follow `links[].threadId` into `threads`. Decisions and

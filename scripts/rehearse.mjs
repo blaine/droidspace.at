@@ -19,7 +19,7 @@ import { pathToFileURL } from 'node:url'
 import { isUtf8 } from 'node:buffer'
 import { sourceBuild } from '../plugin/package-native.mjs'
 
-const reviewed = new Set(
+export const reviewed = new Set(
   `
 .github/workflows/ci.yml
 .gitignore
@@ -33,8 +33,11 @@ VISION.md
 bin/droidspace
 bin/droidspace.mjs
 docs/agents.md
+docs/apps.md
 docs/archaeology.md
 docs/browser.md
+docs/build-an-app.md
+docs/catalog.md
 docs/catchup.md
 docs/cli.md
 docs/conversation.md
@@ -42,20 +45,56 @@ docs/decisions.md
 docs/dependency-review.md
 docs/design.md
 docs/federation.md
+docs/github.md
 docs/hosting.md
+docs/interfaces.md
+docs/lenses.md
+docs/linear.md
 docs/memory.md
+docs/notion.md
+docs/practice.md
+docs/product.md
 docs/publication.md
 docs/records.md
 docs/recovery.md
 docs/release.md
+docs/roadmap.md
+docs/slack.md
+docs/status.md
 docs/sync.md
+docs/trail.md
 docs/walkthrough.html
 docs/why.md
+examples/community/README.md
+examples/community/chat.json
+examples/community/chat.mjs
+examples/community/convert.mjs
+examples/community/discourse-app.mjs
+examples/community/discourse.json
+examples/community/discourse.mjs
+examples/community/github.graphql
+examples/community/github.json
+examples/community/github.mjs
+examples/community/protocols.md
+examples/community/tangled.json
+examples/community/tangled.mjs
+examples/field-notes/README.md
+examples/field-notes/app.mjs
+examples/field-notes/lenses.json
+examples/github/worker.mjs
+lenses/github.json
+lexicons/at/droidspace/app/installation.json
+lexicons/at/droidspace/app/release.json
+lexicons/at/droidspace/app/report.json
 mcp/README.md
 mcp/fixture.mjs
+mcp/limit-fixture.mjs
 mcp/package-lock.json
 mcp/package.json
+mcp/practice.mjs
+mcp/practice.test.mjs
 mcp/protocol.test.mjs
+mcp/review-fixture.mjs
 mcp/server.mjs
 package-lock.json
 package.json
@@ -81,6 +120,8 @@ plugin/incoming.test.mjs
 plugin/install.mjs
 plugin/install.test.mjs
 plugin/invite.ts
+plugin/lookup.test.mjs
+plugin/lookup.ts
 plugin/mark.svg
 plugin/mirror-model.ts
 plugin/mirror.tsx
@@ -108,32 +149,71 @@ plugin/tsconfig.json
 plugin/visibility.test.mjs
 plugin/web-handoff.test.mjs
 scripts/bench-sync.mjs
+scripts/demo-catalog.mjs
+scripts/demo-integrations.mjs
+scripts/demo-feature.mjs
+scripts/demo-linear.mjs
+scripts/demo-memory.mjs
+scripts/demo-sources.mjs
+scripts/demo-trail.mjs
 scripts/demo.mjs
 scripts/lexicons.mjs
+scripts/new-app.mjs
+scripts/practice-keep.mjs
+scripts/practice-noise.mjs
+scripts/measure-leads.mjs
+scripts/measure-search.mjs
+scripts/practice-seed.mjs
+scripts/practice.mjs
 scripts/rehearse.mjs
+scripts/search-questions.json
+scripts/trail.mjs
 scripts/verify-plugin.mjs
+scripts/walkthrough-html.mjs
+src/agent-text.mjs
+src/app-command.mjs
+src/apps.mjs
 src/archaeology.mjs
 src/archive.mjs
 src/bounded.mjs
 src/brief.mjs
 src/build.mjs
 src/cache.mjs
+src/catalog-command.mjs
+src/catalog.mjs
 src/catchup.mjs
 src/client.mjs
 src/collaboration.mjs
 src/commands.mjs
+src/conversation.mjs
 src/defs.json
+src/dispatch.mjs
+src/draft.mjs
+src/evidence.mjs
+src/github.mjs
+src/github-sync.mjs
 src/gitLink.json
+src/handoff.mjs
 src/join.mjs
 src/landscape.mjs
+src/left-out.mjs
+src/lenses.mjs
+src/memory.mjs
+src/linear.mjs
+src/links.mjs
 src/message.json
 src/model.mjs
 src/namespace.mjs
+src/names.mjs
+src/notion.mjs
 src/pair-metadata.mjs
 src/profile.mjs
 src/recall.mjs
+src/refusal.mjs
 src/remote.mjs
 src/repair.mjs
+src/slack.mjs
+src/sources.mjs
 src/space.json
 src/thread.json
 src/transport.mjs
@@ -141,6 +221,31 @@ src/updates.mjs
 src/vault.mjs
 src/why.mjs
 src/wire.mjs
+src/withdraw.mjs
+starter/.gitignore
+starter/README.md
+starter/bin.mjs
+starter/lens.json
+starter/lexicon.json
+starter/package.json
+starter/sample.json
+starter/src/app.mjs
+starter/src/check.mjs
+starter/src/manager.mjs
+starter/src/observe.mjs
+starter/src/port.mjs
+starter/src/record.mjs
+starter/src/source.mjs
+starter/src/store.mjs
+starter/src/sync.mjs
+starter/test/app.test.mjs
+starter/test/contract.mjs
+starter/test/example.mjs
+starter/test/local.test.mjs
+starter/test/manager.mjs
+starter/test/practice.mjs
+starter/test/sync.test.mjs
+test/apps.test.mjs
 test/archaeology.test.mjs
 test/archive.test.mjs
 test/bounded.test.mjs
@@ -150,25 +255,58 @@ test/catchup.test.mjs
 test/collaboration.test.mjs
 test/commands.test.mjs
 test/consent.mjs
+test/conversation.test.mjs
 test/decision.test.mjs
 test/design.test.mjs
+test/draft.test.mjs
 test/federation.test.mjs
 test/git.mjs
+test/github.test.mjs
+test/github-sync.test.mjs
+test/handoff.test.mjs
 test/join.test.mjs
+test/left-out.test.mjs
+test/catalog.test.mjs
+test/community.test.mjs
+test/community-protocols.test.mjs
+test/explorer.test.mjs
+test/failing.test.mjs
+test/independent-lens.test.mjs
+test/lenses.test.mjs
 test/lexicons.test.mjs
+test/evidence.test.mjs
+test/limit-network.test.mjs
+test/limit.test.mjs
+test/limited.mjs
+test/linear.test.mjs
+test/links.test.mjs
+test/loopback.mjs
+test/loopback.test.mjs
+test/lookup.test.mjs
+test/names.test.mjs
 test/network.mjs
+test/new-app.test.mjs
+test/notion.test.mjs
 test/onboarding.test.mjs
 test/pair.test.mjs
+test/practice.test.mjs
 test/prior.test.mjs
 test/profile.test.mjs
 test/recall.test.mjs
 test/records.test.mjs
+test/refusal.test.mjs
 test/rehearse.test.mjs
 test/relay.test.mjs
 test/remote.test.mjs
 test/repair.test.mjs
 test/resilience.test.mjs
+test/review.mjs
+test/slack.test.mjs
+test/standing.test.mjs
 test/sync.test.mjs
+test/titles.test.mjs
+test/trail-network.mjs
+test/trail.test.mjs
 test/transport.test.mjs
 test/updates.test.mjs
 test/vault.test.mjs
@@ -176,10 +314,12 @@ test/web-limits.test.mjs
 test/web-oauth.test.mjs
 test/web.test.mjs
 test/why.test.mjs
+test/withdraw.test.mjs
 web/README.md
 web/build.mjs
 web/directory.mjs
 web/handoff.mjs
+web/integrations.mjs
 web/link.mjs
 web/oauth.mjs
 web/pair.mjs
@@ -189,9 +329,13 @@ web/start.mjs
 web/ui/app.js
 web/ui/connect.html
 web/ui/connect.js
+web/ui/explorer.css
+web/ui/explorer.js
 web/ui/history.css
 web/ui/history.js
 web/ui/index.html
+web/ui/sources.js
+web/ui/sources.css
 web/ui/style.css
 `
     .trim()
@@ -427,6 +571,20 @@ function main(args) {
       '--nodedir=' + dirname(dirname(process.execPath)),
     )
     run(source, 'npm', 'run', 'check')
+    run(
+      source,
+      process.execPath,
+      'scripts/demo-memory.mjs',
+      '--html',
+      join(tmp, 'juniper.html'),
+    )
+    run(
+      source,
+      process.execPath,
+      'scripts/demo-catalog.mjs',
+      '--html',
+      join(tmp, 'ferry.html'),
+    )
     const mcp = join(source, 'mcp')
     run(mcp, 'npm', 'ci', '--ignore-scripts')
     run(mcp, 'npm', 'test')

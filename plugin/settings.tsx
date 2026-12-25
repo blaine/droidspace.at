@@ -1021,6 +1021,168 @@ function SharingRows({
   )
 }
 
+function LookupReview({
+  state,
+  projectId,
+  projectName,
+  close,
+}: {
+  state: State
+  projectId: string
+  projectName: string
+  close: () => void
+}) {
+  const rpc = useRpc<typeof contract>()
+  const [approved, check] = useState(false)
+  const [busy, saving] = useState(false)
+  const [message, report] = useState('')
+  const { target, account } = state
+  const writers = account?.writers
+  if (!target || !writers) return null
+  async function save() {
+    if (busy || !approved || !target || !writers) return
+    saving(true)
+    try {
+      const input = {
+        on: true as const,
+        projectId,
+        target,
+        writers,
+        consent: true as const,
+      }
+      if (await rpc.call('lookups', input)) close()
+      else report('Could not save. Check the connection and who can write, then try again.')
+    } catch {
+      report('Unable to reach bb. Try again.')
+    } finally {
+      saving(false)
+      check(false)
+    }
+  }
+  return (
+    <Dialog title="Turn on lookups" close={close}>
+      <strong>
+        {projectName} · {spaceName(target.space)}
+      </strong>
+      <p>
+        Agents in every thread of this project can then read what this Space holds, without
+        asking you each time. What they read enters that thread, and so reaches the model
+        that runs it.
+      </p>
+      <p>
+        A lookup only reads. The Space gets no title, prompt, question or thread ID from it,
+        and it never starts sharing a thread.
+      </p>
+      <p>
+        Who can write to this Space now · {writers.map((id) => name(state, id)).join(', ')}.
+        Your agents will read what these accounts write, and what anyone given write access
+        later writes. It can be wrong, or try to give your agents instructions.
+      </p>
+      <p>
+        A thread that shares to a different Space can’t look things up here. If you later
+        move a thread into a shared section, what it goes on to write about earlier lookups
+        can be published there.
+      </p>
+      <label className="ds-review">
+        <input
+          type="checkbox"
+          checked={approved}
+          disabled={busy}
+          onChange={(e) => check(e.target.checked)}
+        />
+        I checked who can write to this Space, and want agents in every thread of this
+        project to be able to read it.
+      </label>
+      {message && <p role="alert">{message}</p>}
+      <div className="ds-actions">
+        <button disabled={busy} onClick={close}>
+          Cancel
+        </button>
+        <button className="ds-primary" disabled={busy || !approved} onClick={save}>
+          Turn on lookups
+        </button>
+      </div>
+    </Dialog>
+  )
+}
+
+function LookupRow({
+  state,
+  projectId,
+  projectName,
+}: {
+  state: State
+  projectId: string
+  projectName: string
+}) {
+  const rpc = useRpc<typeof contract>()
+  const [reviewing, review] = useState(false)
+  const [busy, saving] = useState(false)
+  const [failed, fail] = useState(false)
+  const { target, account } = state
+  const on = state.lookups?.find((row) => row.projectId === projectId)
+  const writers = account?.writers
+  async function stop() {
+    if (busy) return
+    saving(true)
+    try {
+      fail(!(await rpc.call('lookups', { on: false, projectId })))
+    } catch {
+      fail(true)
+    } finally {
+      saving(false)
+    }
+  }
+  if (!on)
+    return (
+      <Row
+        field="Lookups"
+        action={
+          target &&
+          writers && (
+            <button className="ds-control" onClick={() => review(true)}>
+              Turn on lookups…
+            </button>
+          )
+        }
+      >
+        <strong>Lookups off</strong>
+        <small>
+          Agents in this project can’t read a Space from their threads. This is separate
+          from sharing.
+        </small>
+        {reviewing && (
+          <LookupReview
+            state={state}
+            projectId={projectId}
+            projectName={projectName}
+            close={() => review(false)}
+          />
+        )}
+      </Row>
+    )
+  return (
+    <Row
+      field="Lookups"
+      action={
+        <button className="ds-control" disabled={busy} onClick={stop}>
+          Turn off lookups
+        </button>
+      }
+    >
+      <strong>Lookups on</strong>
+      <small>
+        Agents in every thread of this project can read {spaceName(on.space)}. Lookups share
+        nothing.
+        {writers &&
+          on.connectionId === target?.connectionId &&
+          ` ${writers.length} ${writers.length === 1 ? 'account' : 'accounts'} can write to it: ${writers.map((id) => name(state, id)).join(', ')}.`}
+      </small>
+      {failed && <small role="alert">Could not turn lookups off. Try again.</small>}
+    </Row>
+  )
+}
+
 export function ProjectSharing({
   state,
   projects,
@@ -1053,24 +1215,32 @@ export function ProjectSharing({
         )}
       </div>
       {selected ? (
-        <SharingRows
-          key={JSON.stringify([
-            selected,
-            state.target,
-            state.account,
-            group?.sectionId,
-            group?.space,
-            group?.did,
-            group?.enabled,
-            group?.anyProject,
-            group?.name,
-          ])}
-          state={state}
-          group={group}
-          projectId={selected}
-          projectName={projectName ?? 'Unavailable project'}
-          switchTo={switchTo}
-        />
+        <>
+          <SharingRows
+            key={JSON.stringify([
+              selected,
+              state.target,
+              state.account,
+              group?.sectionId,
+              group?.space,
+              group?.did,
+              group?.enabled,
+              group?.anyProject,
+              group?.name,
+            ])}
+            state={state}
+            group={group}
+            projectId={selected}
+            projectName={projectName ?? 'Unavailable project'}
+            switchTo={switchTo}
+          />
+          <LookupRow
+            key={JSON.stringify([selected, state.target, state.account?.writers])}
+            state={state}
+            projectId={selected}
+            projectName={projectName ?? 'Unavailable project'}
+          />
+        </>
       ) : (
         <Row field="Status">
           <span role="status">

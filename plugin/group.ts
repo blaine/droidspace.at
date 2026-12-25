@@ -14,6 +14,7 @@ import {
   readPolicy,
   type FilterPolicy,
 } from './filter-policy.ts'
+import { refusal } from '../src/refusal.mjs'
 import { SkipError, skipNote, type SkipReason } from './skip-reason.ts'
 
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>
@@ -23,18 +24,25 @@ export type Destination = {
   space: string
   did: string
   readers: string[]
+  writers?: string[]
   writer: boolean
 }
+export const writersOf = (roster: Member[]) =>
+  roster
+    .filter((m) => m.write)
+    .map((m) => m.did)
+    .sort()
 export function destination(space: string, did: string, roster: Member[]): Destination {
   const readers = roster
     .filter((m) => m.read)
     .map((m) => m.did)
     .sort()
-  if (!readers.includes(did)) throw Error()
+  if (!readers.includes(did)) throw refusal(Error('Read access lost'))
   return {
     space,
     did,
     readers,
+    writers: writersOf(roster),
     writer: roster.some((m) => m.did === did && m.write),
   }
 }
@@ -469,6 +477,11 @@ export function groups(
     })
   }
   return {
+    // The Space that new exchanges of a thread are set to go to. A binding that
+    // is only paused still counts, because sharing resumes with access.
+    async publishesTo(threadId: string) {
+      return (await sectionBinding(await threads.get({ threadId })))?.space
+    },
     async inspect(
       projectId: string,
       threadId: string,

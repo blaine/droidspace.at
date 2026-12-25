@@ -1,5 +1,23 @@
 # Releases
 
+## 0.10.0-preview.17
+
+**Update first: consoles, then every reader, before an owner offers or installs an app.** Readers are the `droidspace` command, the MCP server and the bb plugin of everyone in the Space. Apps and their operators come last. Preview.16 and earlier don't show what apps share. A build from between the two releases can show more than the owner allowed. After a console's update, people authorize a Space again when they open it. Their list of Spaces stays.
+
+- **The owner decides what each app may share, and readers hold it to that.** An app offers choices, such as "Reference only" or "Issue and comments", and the owner picks one. Droidspace then holds back every other part from readers, whoever wrote it, also in earlier records. A choice can hide titles too. The limit covers what Droidspace shows. The whole record is still in its writer's repository, where another program with access can read it. See [Space apps](docs/apps.md) and [the exact rules](docs/interfaces.md#10-a-choice-limits-what-anyone-is-shown).
+- **Scripts that use `droidspace search` need a change.** It now covers what apps share as well as conversations, and returns `matches`, `partials` and `leads`, best first, instead of `items`. For the old result, with `items`, use `droidspace search --messages`. The MCP `search` tool changed in the same way and takes up to 512 characters.
+- **Take back what you shared.** `droidspace withdraw ID` deletes a record of your own with all its versions. It needs a separate `withdraw:COLLECTION` sign-in, which can do nothing else but read. Copies that people already made may remain. [How it works](docs/cli.md#5-take-back-what-you-shared).
+- **Check a text before you share it.** `droidspace check-draft FILE` finds citations that were cut short and quoted words that differ from the source. It lists what it couldn't check. [What it covers](docs/memory.md#check-a-text-before-you-share-it).
+- **Agents in bb can look up earlier work, if you allow it.** Lookups are off until you turn them on for a project under Settings → Project sharing. Agents in its threads can then search the Space, read the messages around a result and open a citation. A lookup only reads, and sends nothing about the thread to the Space. What an agent reads enters its thread. [What to know first](plugin/README.md#let-agents-look-things-up).
+- **Hand work over.** `droidspace handoff` publishes a result with its evidence, and refuses citations that don't resolve. `handoff check` tells the next person which still hold. A narrow `handoff` sign-in lets an agent leave handoffs only.
+- Read the messages around a result with `droidspace conversation ID`, and see further results with `--after`.
+- Publishing the same handoff, question, reply, decision or link again succeeds with its ID and writes nothing new. It used to say "Request failed".
+- One bad record or one unavailable writer no longer stops everyone from publishing. `brief` lists what was left out, and why.
+- **For scripts:** a refusal exits with 2 and any other failure with 1. Results are on one line when piped. `brief` shows up to three items of each kind instead of five, without empty fields and `ref`. `read` still gives those.
+- **For app developers:** `npm run app:new` starts an app from a tested copy, and `npm run practice` runs a Space without accounts to try it in. An app's report can say that it shares automatically and until when to expect its next word. It can name its project if the owner's choice allows that. Older versions of the `droidspace` command refuse such a report. [Build an app](docs/build-an-app.md).
+- **Experimental:** [lenses](docs/lenses.md) that let every reader understand a new kind of record, and connectors for [GitHub](docs/github.md), [Linear](docs/linear.md), [Notion](docs/notion.md) and [Slack](docs/slack.md).
+- The bb plugin's installer also updates an installation in a folder with an earlier name, such as `bb-plugin-droidspace-preview3`.
+
 ## 0.10.0-preview.16
 
 - **Quick updates:** bb notices a teammate's message within seconds instead of up to a minute, for Spaces connected through a console. The console can see which Spaces are active and who writes, never the text. To turn this off, clear **Quick updates** in bb's plugin settings. Upgrade consoles first. Until then, bb keeps checking every minute.

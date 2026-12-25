@@ -124,7 +124,7 @@ test(
     await owner.grant(carol.did, 'reader')
     await processAll()
     await assert.rejects(run(carol, args, text), /Writer access/)
-    assert.equal((await run(alice, ['search', 'observation'])).total, 0)
+    assert.equal((await run(alice, ['search', '--messages', 'observation'])).total, 0)
 
     async function publish(args, input) {
       const draft = await run(bob, args, input)
@@ -145,7 +145,7 @@ test(
     const summary = await run(carol, ['brief'])
     const [decision] = summary.decisions.items
     assert.equal(decision.id, choice)
-    assert.equal(decision.ref.repo, bob.did)
+    assert.equal(decision.writer, bob.did)
     assert.equal(decision.threadId, threadId)
     assert.deepEqual(decision.citationIds, [observed, other])
     for (const [kind, id] of [
@@ -153,7 +153,7 @@ test(
       ['alternative', other],
       ['decision', choice],
     ])
-      assert.equal((await run(carol, ['search', kind, bob.did])).items[0].id, id)
+      assert.equal((await run(carol, ['search', '--messages', kind, bob.did])).items[0].id, id)
     assert.deepEqual((await run(carol, ['read', observed])).item.citationIds, [answerId])
     assert.deepEqual((await run(alice, ['inbox'])).items, [])
   },

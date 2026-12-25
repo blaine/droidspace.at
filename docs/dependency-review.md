@@ -1,6 +1,7 @@
 # Dependency and SDK review
 
-Reviewed 2026-12-23 with Node 24.12.0 on Linux. Production audits report one
+Reviewed 2026-12-23 with Node 24.12.0 on Linux, and the audits again on 2026-12-25
+for 0.10.0-preview.17, which changes no dependency. Production audits report one
 advisory, in Zod 3. It is reachable, no compatible fix exists upstream, and
 Droidspace limits the documents that reach it. Repeat the audits on the final
 release tree. Registry results change.
@@ -13,9 +14,9 @@ affected packages, including dependents.
 | Lock and scope | Moderate | High | Critical | Distinct advisories |
 | --- | ---: | ---: | ---: | ---: |
 | Core, full, before | 6 | 52 | 1 | 61 |
-| Core, full | 0 | 39 | 0 | 1 |
-| Core, production | 0 | 17 | 0 | 1 |
-| `plugin/` and `mcp/`, full | 0 | 0 | 0 | 0 |
+| Core, full, 2026-12-25 | 0 | 38 | 0 | 1 |
+| Core, production, 2026-12-25 | 0 | 17 | 0 | 1 |
+| `plugin/` and `mcp/`, full and production, 2026-12-25 | 0 | 0 | 0 | 0 |
 
 ## Zod 3 in the AT Protocol packages
 

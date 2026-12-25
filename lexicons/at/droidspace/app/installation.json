@@ -1,0 +1,83 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.app.installation",
+  "description": "Authority selection and checkpoint for one collection. A disconnect retains its original pins.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "space",
+          "collection",
+          "sequence",
+          "previous",
+          "enabled",
+          "publisher",
+          "offer",
+          "choice",
+          "lensCid",
+          "audience"
+        ],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "collection": {
+            "type": "string",
+            "format": "nsid"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "previous": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "publisher": {
+            "type": "string",
+            "format": "did"
+          },
+          "offer": {
+            "type": "ref",
+            "ref": "#offer"
+          },
+          "choice": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "lensCid": {
+            "type": "string",
+            "format": "cid"
+          },
+          "audience": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      }
+    },
+    "offer": {
+      "type": "object",
+      "required": [
+        "key",
+        "cid"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid"
+        }
+      }
+    }
+  }
+}

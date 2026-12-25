@@ -48,6 +48,64 @@ without implying agreement by others. These commands neither address an
 inbox nor add agent context or start work.
 
 Use `droidspace brief` for recent decisions and cited evidence.
-Search by kind, text or writer DID, for example `droidspace search alternative poll`.
+Search messages by kind, text or writer DID, for example
+`droidspace search --messages alternative poll`.
 Follow `citationIds` with `read` or explore both directions with `related ID`.
 An incomplete record may have unavailable sources.
+
+## Hand work to whoever comes next
+
+Search first, then cite what you found by its `citation` value. The text can
+cite any passage in project memory, including records from apps.
+
+```sh
+droidspace handoff "$THREAD" <<'END'
+Handoff: reconnect recovery
+Result: the client refreshes once after a reconnect.
+Evidence: dsc1_... is the decision.
+Open question: do we need a retry if that refresh fails?
+Next action: write a failing test for a refresh that errors.
+END
+```
+
+The preview shows the words behind every citation and refuses any that don't
+resolve. Repeat with `--approve "$APPROVAL"` to publish an observation in that
+thread. Messages linked to the evidence are cited too, and you can name others
+after the thread ID.
+
+A Space that holds only app records has no thread yet. Open one with the
+handoff itself.
+
+```sh
+droidspace handoff --new "Handoff: reconnect recovery" < handoff.txt
+```
+
+The preview shows the title, and one approval covers both. Use an existing
+thread when there is one, because each `--new` opens another.
+
+### Give an agent only what a handoff needs
+
+An agent that reads a Space with a `reader` profile can keep it for that and use
+a second profile for the handoff alone.
+
+```sh
+droidspace --profile leave login "$PDS" "$SPACE" handoff
+droidspace --profile leave handoff "$THREAD" < handoff.txt
+```
+
+The account must be a writer in the Space. The server enforces that this sign-in
+can read the Space and add messages, and that it can't open a conversation, link
+a commit, manage the Space, or change or delete anything. That is also why
+`--new` needs a writer profile.
+
+**The rest is our own check, not the server's.** A handoff is an ordinary message,
+and the server doesn't look at the kind of message. The `droidspace` command
+refuses to send a decision, a question or any other message with this profile, but
+other software holding its credentials could. Reducing the account to reader
+later hides the handoffs it has already left.
+
+### Take over from a handoff
+
+A successor finds the handoff by searching and runs
+`droidspace handoff check MESSAGE`. Check that each quotation supports its
+claim, and look for newer evidence before relying on it.

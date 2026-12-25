@@ -5,14 +5,39 @@ import { bindProject } from './client.mjs'
 import { collectionsFor, namespace } from './namespace.mjs'
 import { identity } from './model.mjs'
 import { SpaceRef } from '@atproto/syntax'
+import { absent, omission } from './left-out.mjs'
+import { given, retryable, UsageError } from './refusal.mjs'
+import { canPublish } from './profile.mjs'
+import { named, names } from './names.mjs'
+
+export { UsageError }
 
 export const help = `Droidspace • private project history
+Start with:  droidspace search WORDS, or a whole question
+  It covers everything you can read here, both conversations and what apps share.
+Then:
+  quote CITATION         Open the exact words that a result quotes
+  check-draft FILE       Before you share a text, check all its quotations and citations
+  memory ID              Open any record in full, with the records that link to it
+  conversation ID        Read the messages around a result, in order
+  related ID             Follow the links of a decision, message, issue or pull request
+  threads-for REPO OID   Find what is behind a commit. In a clone, use why HEAD --space
+  brief                  Get an overview when you have no question yet
+Only for conversations, without what apps share:
+  prior WORDS            Check for overlapping work before you start
+  recall QUESTION        Quote messages together with the messages they cite
+
+Commands
   login HTTPS_PDS KEY|SPACE owner       Use full URI for earlier preview projects
   login HTTPS_PDS SPACE writer|reader    Join with your own account
+  login HTTPS_PDS SPACE handoff          Read, and only leave handoffs
+  login HTTPS_PDS SPACE ROLE             One narrow role for a source, lens or app
+    linear, notion, slack, source:COLLECTION, publisher, curator,
+    provider, manager, worker:COLLECTION, withdraw:COLLECTION
   whoami                                Show bb connection JSON without credentials
   create                                Create this private Space once
   doctor                                Verify access without printing conversations
-  members                               Show readers and writers
+  members                               Show readers and writers. Any sign-in can use it
   grant DID writer|reader               Preview access to all available history
   remove DID                            Preview revocation
   threads                               List conversation titles and IDs
@@ -28,12 +53,21 @@ ${commands}`
 function requireArg(ok, reason = 'Invalid command. Run droidspace help.') {
   if (!ok) throw new UsageError(reason)
 }
-export class UsageError extends Error {}
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const sorted = (members) =>
   members
     .map(({ did, read, write }) => ({ did, read, write }))
     .sort((a, b) => a.did.localeCompare(b.did))
+
+// Every ordinary share needs this. A handoff may also use its own sign-in.
+export function requirePublisher(role) {
+  requireArg(
+    canPublish(role),
+    role === 'handoff'
+      ? 'This sign-in can only leave a handoff in an existing conversation. Find one with droidspace threads, or use a writer profile.'
+      : 'Writer login required.',
+  )
+}
 
 export async function command(args, account, config, options) {
   const { space, role, profile } = config
@@ -47,16 +81,20 @@ export async function command(args, account, config, options) {
   if (op === 'create' && !params.length) {
     requireArg(ref.spaceType===namespace,'New projects use at.droidspace.project.')
     const created = await account.create(ref.skey)
-    requireArg(created === space, 'Unexpected project reference.')
+    // The Space exists by now.
+    if (created !== space)
+      throw retryable(new UsageError('Unexpected project reference.'))
     return { created, owner: did }
   }
+  // The grant covers every kind of message, so this is the only place that says no.
+  if (writeActions.includes(op) || op === 'share') requirePublisher(role)
   const project = bindProject(account, space)
   if (op === 'doctor' && !params.length) {
     const audience = sorted(await project.members())
     const self = audience.find((m) => m.did === did)
     requireArg(self?.read, 'No read access. Ask the owner to verify your DID.')
     const { snapshot, gaps } = await project.state()
-    const canShare = role !== 'reader' && self.write
+    const canShare = canPublish(role) && self.write
     return {
       connection: { profile, identifier: did, space },
       loginRole: role,
@@ -69,11 +107,19 @@ export async function command(args, account, config, options) {
         ? 'Try a synthetic exchange and confirm another member can find it.'
         : role === 'reader'
           ? 'Read-only login. Use threads or search.'
+          : role === 'handoff' && self.write
+            ? 'Use droidspace handoff THREAD to leave a handoff in a conversation.'
           : 'Read access only. Confirm the writer grant with the owner.',
     }
   }
-  if (op === 'members' && !params.length)
-    return { space, members: sorted(await project.members()) }
+  if (op === 'members' && !params.length) {
+    const members = sorted(await project.members())
+    const known = await names(options?.resolve, members.map((m) => m.did))
+    return {
+      space,
+      members: members.map((m) => ({ ...m, ...(known[m.did] && { name: known[m.did] }) })),
+    }
+  }
   if (op === 'threads' && !params.length) {
     const history = await project.history()
     const items = history.records
@@ -88,8 +134,6 @@ export async function command(args, account, config, options) {
     return { untrusted: true, space, items }
   }
   if (!['grant', 'remove', 'share'].includes(op)) {
-    if (writeActions.includes(op))
-      requireArg(role !== 'reader', 'Writer login required.')
     return runAction(args, project, options)
   }
   let token
@@ -100,7 +144,7 @@ export async function command(args, account, config, options) {
   }
   const [first, second] = params
   const roster = sorted(await project.members())
-  let change
+  let change, view
   if (op === 'share') {
     requireArg(
       params.length === 2 &&
@@ -109,10 +153,11 @@ export async function command(args, account, config, options) {
         second.length <= 500,
     )
     requireArg(
-      role !== 'reader' && roster.some((m) => m.did === did && m.write),
+      roster.some((m) => m.did === did && m.write),
       'Writer access required.',
     )
-    const input = JSON.parse(await options.input())
+    const body = await options.input()
+    const input = given(() => JSON.parse(body))
     requireArg(
       input &&
         Object.keys(input).sort().join(',') === 'prompt,reply,title' &&
@@ -129,16 +174,12 @@ export async function command(args, account, config, options) {
         ),
       'Exchange exceeds the project limits.',
     )
-    const { snapshot, revisions } = await project.state()
-    const expectedThreadRevision =
-      revisions.get(
-        identity({
-          space,
-          repo: did,
-          collection: threadCollection,
-          rkey: first,
-        }),
-      ) ?? null
+    view = await project.state()
+    const { snapshot, revisions } = view
+    const target = { space, repo: did, collection: threadCollection, rkey: first }
+    const reason = absent(view, { id: recordId(target), repo: did })
+    if (reason) throw reason
+    const expectedThreadRevision = revisions.get(identity(target)) ?? null
     const existing = snapshot.records.find(
       (r) =>
         r.repo === did && r.collection === threadCollection && r.rkey === first,
@@ -176,6 +217,8 @@ export async function command(args, account, config, options) {
       preview: true,
       untrusted: true,
       ...action,
+      ...(await named(options?.resolve, [...roster.map((m) => m.did), change.member ?? did])),
+      ...omission(view),
       approval,
       notice:
         op === 'share'

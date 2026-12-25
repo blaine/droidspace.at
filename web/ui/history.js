@@ -1,10 +1,19 @@
+// Fixed reasons from src/left-out.mjs. Never show anything the record says.
+const reasons = {
+  invalid: 'Malformed record',
+  revision: 'Names a revision that its target does not have',
+  'cross-thread': 'Replies across conversations',
+  unavailable: 'Server cannot be read now. Nothing by this writer is shown',
+  'too-large': 'Over the size limit. Nothing by this writer is shown',
+}
+
 // A single authorized snapshot. Navigation, search and selection live only
 // in this component. Never interpret record text as HTML, Markdown or URLs.
 export function renderHistory(
   data,
-  { el, button, small, stack, input, field, accountName },
+  { el, button, small, stack, input, field, accountName, explore },
 ) {
-  const { items, reader, omitted, gaps } = data
+  const { items, reader, omitted, leftOut = [], gaps, shared } = data
   const byId = new Map(items.map((item) => [item.id, item]))
   const threads = new Map()
   const citations = new Map()
@@ -47,6 +56,26 @@ export function renderHistory(
             ' missing references. History is incomplete.',
         )
       : null,
+    leftOut.length
+      ? el(
+          'details',
+          '',
+          el('summary', '', 'What is left out'),
+          ...leftOut.map(({ repo, collection, rkey, reason }) =>
+            el(
+              'p',
+              '',
+              [reasons[reason], person(repo), collection, rkey].filter(Boolean).join(' · '),
+            ),
+          ),
+          omitted > leftOut.length
+            ? small('The first ' + leftOut.length + ' of ' + omitted + '.')
+            : null,
+          small(
+            'These records stop nobody from sharing, and the rest of a writer’s history stays. Removing a writer hides everything they wrote.',
+          ),
+        )
+      : null,
     tabs,
     field('Search all history', search),
     results,
@@ -61,6 +90,43 @@ export function renderHistory(
     ['Sources', recent.filter((item) => citations.has(item.id))],
     ['Git', recent.filter((item) => item.kind === 'gitLink')],
   ])
+  // What each view holds, for when it holds nothing.
+  const nothing = {
+    Conversations: 'conversations',
+    Activity: 'messages',
+    Decisions: 'decisions',
+    Sources: 'cited messages',
+    Git: 'Git commits',
+  }
+  // Records that apps and linked sources keep in this Space. They are not
+  // messages, so these views leave them out, and each says where they are.
+  const records = (n) => n + (n === 1 ? ' record' : ' records')
+  const others = (shared ?? []).reduce((sum, row) => sum + row.total, 0)
+  function fromApps() {
+    if (!shared) return []
+    return [
+      el('h4', '', 'From apps and linked sources'),
+      ...(shared.length
+        ? shared.map(({ name, repo, collection, kind, total }) =>
+            el(
+              'article',
+              'ds-history-record',
+              el('strong', '', name),
+              small(records(total) + ' · Shared by ' + person(repo) + ' · ' + collection),
+              button('Open in project memory', () => explore('', kind)),
+            ),
+          )
+        : [small('Nothing from apps or linked sources yet.')]),
+      el('h4', '', 'Cited messages'),
+    ]
+  }
+  function elsewhere() {
+    if (!others || tab === 'Sources') return []
+    return [
+      small('This Space also has ' + records(others) + ' from apps and linked sources.'),
+      button('See them under Sources', () => choose('Sources')),
+    ]
+  }
   let tab = 'Conversations'
   const pageSize = 15
   const kind = (item) => (item.kind === 'gitLink' ? 'Git commit' : item.kind)
@@ -203,6 +269,7 @@ export function renderHistory(
       : views.get(tab)
     results.replaceChildren(
       el('h3', '', terms.length ? 'Search results' : tab),
+      ...(!terms.length && tab === 'Sources' ? fromApps() : []),
       rows.length
         ? pages(
             rows,
@@ -212,20 +279,31 @@ export function renderHistory(
           )
         : small(
             terms.length
-              ? 'No matches in available history.'
-              : 'No entries here yet. Share project history from bb or the CLI.',
+              ? 'No matches in available history. Records shared by apps are in project memory.'
+              : 'No ' +
+                  nothing[tab] +
+                  ' here yet.' +
+                  (items.length || tab === 'Sources'
+                    ? ''
+                    : ' Share project history from bb or the CLI.'),
           ),
+      ...(!rows.length && !terms.length ? elsewhere() : []),
+      ...(!rows.length && terms.length && explore
+        ? [
+            button('Search project memory for “' + search.value.trim() + '”', () =>
+              explore(search.value.trim()),
+            ),
+          ]
+        : []),
     )
   }
-  for (const name of views.keys())
-    tabs.append(
-      button(name, () => {
-        tab = name
-        search.value = ''
-        offset = 0
-        list()
-      }),
-    )
+  function choose(name) {
+    tab = name
+    search.value = ''
+    offset = 0
+    list()
+  }
+  for (const name of views.keys()) tabs.append(button(name, () => choose(name)))
   search.oninput = () => {
     offset = 0
     list()

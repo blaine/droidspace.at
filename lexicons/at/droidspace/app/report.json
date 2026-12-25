@@ -1,0 +1,80 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.app.report",
+  "description": "Self-reported counts for one run of a particular installation, or the fact that the app has stopped.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "installation", "at", "processed", "failed", "remaining"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "installation": {
+            "type": "string",
+            "format": "cid"
+          },
+          "at": {
+            "type": "string",
+            "format": "datetime"
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "remaining": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000
+          },
+          "stopped": {
+            "type": "boolean",
+            "const": true,
+            "description": "The operator stopped the app after its last run. The counts are zero. A later run means that it is back."
+          },
+          "failing": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 20,
+            "description": "Keys of the app's own last records of items that failed in this run, distinct and sorted. An item that was never shared is only counted in failed.",
+            "items": {
+              "type": "string",
+              "format": "record-key"
+            }
+          },
+          "standing": {
+            "type": "ref",
+            "ref": "#standing"
+          }
+        }
+      }
+    },
+    "standing": {
+      "type": "object",
+      "description": "The operator lets the app share by itself. This is the app's own claim about a past run.",
+      "required": ["until"],
+      "properties": {
+        "until": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When readers should have heard from the app again. After the report and at most 14 days later."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "The project that it shares from. A reader shows it only if the owner's choice has namesSource."
+        }
+      }
+    }
+  }
+}

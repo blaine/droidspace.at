@@ -1,3 +1,4 @@
+import './loopback.mjs'
 import { randomUUID } from 'node:crypto'
 import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { PasswordSession } from '@atproto/lex-password-session'

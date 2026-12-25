@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "example.tangled.issue",
+      "version": 1,
+      "when": { "path": "format", "equals": "tangled-issue/1" },
+      "kind": "tangledIssue",
+      "title": "title",
+      "actor": "authorId",
+      "revision": "ticketCid",
+      "losses": [
+        "The ticket CID covers only the issue. Comments can refer to earlier versions. Missing or inaccessible comments cannot be recovered.",
+        "Issue attribution identifies the opener. Comment attribution identifies the editor of the captured version. Edit history is unavailable.",
+        "Markdown text only. State, labels, assignees, timestamps, reply structure, mentions, blobs and embeds are outside this view."
+      ],
+      "passages": [
+        {
+          "each": "description",
+          "field": "body",
+          "anchor": "anchor",
+          "text": "text",
+          "authorId": "authorId"
+        },
+        {
+          "each": "comments",
+          "field": "comment",
+          "anchor": "anchor",
+          "text": "text",
+          "authorId": "authorId"
+        }
+      ]
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -125,6 +126,18 @@ test(
       },
     )
 
+    await t.test('a restored Linear profile reads the Space but cannot create native threads', async () => {
+      const importer = await enroll(net.pds, 'linear-demo', 'linear', space, operator.handle, operator)
+      const project = importer.open(space)
+      assert.equal((await project.snapshot()).snapshot.records.length, 3)
+      const collection = 'at.droidspace.project.thread'
+      await assert.rejects(project.publish([{
+        repo: importer.did, collection, rkey: 'denied',
+        value: { $type: collection, title: 'Denied', createdAt: new Date().toISOString() },
+      }]), { status: 403, error: 'ScopeMissingError' })
+      await logout('linear-demo', opts)
+    })
+
     const alice = await account(net.pds, 'alice.test')
     const config = {
       profile: 'scratch',
@@ -202,8 +215,21 @@ test(
         await assert.rejects(restore(config.profile, opts), /does not match OAuth target/)
         writeFileSync(file, JSON.stringify({ ...saved, role: 'writer' }))
         await assert.rejects(restore(config.profile, opts), /Missing OAuth permission/)
+        // What a revoked or expired login meets when it next needs a token.
+        const past = new Date(0).toISOString()
+        const tokenSet = { ...saved.session.tokenSet, expires_at: past }
+        const ended = { ...tokenSet, refresh_token: 'ref-' + 'f'.repeat(64) }
+        writeFileSync(
+          file,
+          JSON.stringify({ ...saved, session: { ...saved.session, tokenSet: ended } }),
+        )
+        await assert.rejects(
+          restore(config.profile, opts),
+          (error) => error instanceof ProfileError && /^Sign-in expired/.test(error.message),
+        )
+        assert.equal(existsSync(file), false)
         saved.session.tokenSet.scope = 'atproto'
-        writeFileSync(file, JSON.stringify(saved))
+        writeFileSync(file, JSON.stringify(saved), { mode: 0o600 })
         await assert.rejects(restore(config.profile, opts), /Missing OAuth permission/)
         await logout(config.profile, opts)
         assert.equal(existsSync(file), false)

@@ -1,0 +1,99 @@
+{
+  "lexicon": 1,
+  "id": "example.orchard.task",
+  "description": "One observation of a task. Records by one writer with the same taskId describe the same task, and revision orders them.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "format",
+          "taskId",
+          "name",
+          "title",
+          "revision",
+          "revisionBasis",
+          "state",
+          "descriptions",
+          "comments",
+          "unsigned",
+          "links"
+        ],
+        "properties": {
+          "format": { "type": "integer", "const": 1 },
+          "taskId": { "type": "string", "maxLength": 512 },
+          "name": { "type": "string", "maxLength": 1024 },
+          "title": { "type": "string", "maxLength": 1024 },
+          "revision": { "type": "string", "format": "datetime" },
+          "revisionBasis": { "type": "string", "enum": ["source", "observed"] },
+          "state": { "type": "string", "maxLength": 128 },
+          "descriptions": {
+            "type": "array",
+            "maxLength": 1,
+            "items": { "type": "ref", "ref": "#description" }
+          },
+          "comments": {
+            "type": "array",
+            "maxLength": 200,
+            "items": { "type": "ref", "ref": "#comment" }
+          },
+          "unsigned": {
+            "type": "array",
+            "description": "Comments whose author the source does not name.",
+            "maxLength": 200,
+            "items": { "type": "ref", "ref": "#unsigned" }
+          },
+          "links": {
+            "type": "array",
+            "maxLength": 1,
+            "items": { "type": "ref", "ref": "#link" }
+          }
+        }
+      }
+    },
+    "description": {
+      "type": "object",
+      "required": ["taskId", "text"],
+      "properties": {
+        "taskId": { "type": "string", "maxLength": 512 },
+        "text": { "type": "string", "maxLength": 65536 }
+      }
+    },
+    "comment": {
+      "type": "object",
+      "required": ["id", "author", "text"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 512 },
+        "author": { "type": "string", "maxLength": 512 },
+        "text": { "type": "string", "maxLength": 65536 }
+      }
+    },
+    "unsigned": {
+      "type": "object",
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 512 },
+        "text": { "type": "string", "maxLength": 65536 }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": ["target"],
+      "properties": { "target": { "type": "ref", "ref": "#target" } }
+    },
+    "target": {
+      "type": "object",
+      "description": "Another record in the same Space, at one exact revision.",
+      "required": ["space", "repo", "collection", "rkey", "cid"],
+      "properties": {
+        "space": { "type": "string", "format": "space-ref" },
+        "repo": { "type": "string", "format": "did" },
+        "collection": { "type": "string", "format": "nsid" },
+        "rkey": { "type": "string", "format": "record-key" },
+        "cid": { "type": "string", "format": "cid" }
+      }
+    }
+  }
+}

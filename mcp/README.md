@@ -6,8 +6,7 @@ with stdio MCP clients without a bb installation or a running web server.
 
 ## Setup
 
-Use Node.js 24.11.1 or later on a POSIX host with an existing Droidspace
-profile. Prefer a dedicated reader login. Keep this directory beside
+Use Node.js 24.11.1 or later on a POSIX host. Keep this directory beside
 `src/` in the Droidspace distribution. The SDK has its own lockfile here,
 and the shared source resolves its dependencies from the parent package.
 
@@ -19,6 +18,24 @@ cd mcp
 npm ci --ignore-scripts
 npm test
 ```
+
+### Sign in as a reader
+
+The server uses a profile that a person has signed in to, preferably one with
+the reader role that nothing else uses. The account must already
+[be a member of the Space](../docs/cli.md#2-invite-a-writer). From the Droidspace
+root, with that account's own server and the full Space URI:
+
+```sh
+bin/droidspace --profile project-reader login https://pds.example.org "$SPACE" reader
+bin/droidspace --profile project-reader doctor
+```
+
+Login prints a private link to open in a browser on the same computer within
+three minutes. For a remote machine,
+[forward the callback port](../docs/hosting.md#remote-bb-servers) first.
+
+### Configure the client
 
 Example client configuration (replace the executable, path, profile and full
 Space URI with your own). Launch Node directly so stdout carries only MCP.
@@ -40,21 +57,97 @@ Space URI with your own). Launch Node directly so stdout carries only MCP.
 
 Both flags are required in this order. There is no default profile or Space.
 Discovery is local. Each tool call restores the named profile, verifies its
-Space and reads a fresh authorized snapshot. A mismatch or failed read returns
-a generic error. The normal OAuth client may refresh credentials and maintain
-local profile files and locks. No tool changes project data or permissions,
-runs shell commands, opens Git links or accepts a path, credentials or command line.
+Space and reads a fresh authorized snapshot. No tool changes project data or
+permissions, runs shell commands, opens Git links or accepts a path, credentials
+or command line.
+
+Listing the tools works offline, so it proves nothing. Call `brief` to check
+the connection.
+
+### If the client runs in a sandbox
+
+The server process needs the following. Without them the tools are still listed,
+but a call says that the Space can't be reached. That can start only when the
+sign-in next has to be refreshed.
+
+- **Files.** Read access to the Droidspace directory with both `node_modules`,
+  and to the file in `DROIDSPACE_LENSES` if you set it. Read and write access to
+  `~/.droidspace/profiles`, because the sign-in is refreshed there and locked
+  while that happens. `HOME` must be the home of the person who signed in.
+- **Network.** DNS and direct HTTPS on port 443 to the reader's own server, the
+  Space owner's server, the server of every member who has shared something, and
+  `plc.directory`. Requests for Space data don't use `HTTPS_PROXY` and refuse
+  private addresses. If only one member's server is blocked, calls succeed without
+  that member's records. `brief` then lists the member under `leftOut` as
+  `unavailable`. Members can join or move, so a fixed list goes out of date.
+
+Don't give the sandbox the rest of the home directory. The profile file holds
+credentials, so keep it out of reach of the agent's other tools if you can.
+
+### When the sign-in ends
+
+A sign-in can expire or be revoked. The first call after that says `Sign-in
+expired or was revoked`, and the saved profile is removed. Later calls say
+`Profile or file missing`. Some failures show only as `The Space can't be
+reached` at first. An agent can't repair this. The person runs the same `login`
+command again, with the same profile name, and the running server uses it on the
+next call. If `doctor` works and the tools don't, check the sandbox.
+
+## When a call fails
+
+A failed call has `isError: true` and one line of text. It never means that
+there is no evidence. The first sentence says what kind of failure it is, and
+the rest names the next step.
+
+| Starts with | Meaning | Next step |
+| --- | --- | --- |
+| `Fix the request.` | The tool doesn't exist, or an argument is missing, unknown or invalid. The text names it. | Correct it and call again |
+| `This source can't be read.` | The Space answered, but this citation, ID or revision isn't in it, or its mapping is off. | Follow the text to find a current one |
+| `The Space can't be reached.` | The network, the sign-in or the account's access failed. The arguments are fine. | Repeat later, or ask the person the text names |
+
+Errors from the network, the sign-in or a member's server can contain private
+URLs or credentials, so their text is never passed on.
+
+## Try it without an account
+
+Start a [practice Space](../docs/practice.md), then give an MCP client this
+configuration. The path is the practice Space's `reader` folder.
+
+```json
+{
+  "mcpServers": {
+    "practice-history": {
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/droidspace/mcp/practice.mjs", "/tmp/practice/reader"]
+    }
+  }
+}
+```
+
+The tools are the same. They read synthetic data through that folder's command,
+and stop working when the practice Space stops.
 
 ## Tools
 
 | Tool | Arguments | Result |
 | --- | --- | --- |
-| `brief` | none | Recent conversations, decisions, questions, citations and Git links |
+| `apps` | none | Space-local app offers, owner selections, recent changes and self-reported counts. Descriptions are untrusted data. |
+| `brief` | none | Recent conversations, decisions, questions, open questions in handoffs, citations and Git links. `leftOut` lists [records and writers left out](../docs/sync.md#what-is-left-out), with a reason |
 | `catchup` | none | Activity, possible overlap and unanswered questions |
-| `recall` | `query` | Matching quotations and cited evidence, up to 512 characters of input |
-| `prior` | `query` | Related work grouped by thread |
-| `search` | `query` | Matching records and total count |
-| `read` | `id` | One record by its full 64-character lowercase hexadecimal ID |
+| `recall` | `query` | Messages quoted together with the messages they cite, up to 512 characters of input. Not what apps share. |
+| `memory` | optional `after` | Browse 50 authorized resources at a time. Pass the previous page's `next` as `after`. |
+| `resource` | `id`, optional `cid` | Read one resource, its passages, provenance and relations. `linked` lists [what apps share about it](../docs/memory.md#follow-a-decision-or-commit-to-what-apps-share). Pass the CID from the link to pin the revision. |
+| `quote` | `citation` | Check a passage against the current record and lens, then return its exact text. The answer starts with the words, who wrote them and the citation. The Space's `catalog` of mappings is only in `memory` and `resource`. `resource.observation` says if [a newer observation](../docs/memory.md#tell-old-observations-from-new-ones) exists. `earlierMapping` means that the citation needed [an earlier mapping](../docs/lenses.md#cite-across-mapping-versions). |
+| `handoff_check` | `id` | Check every citation in a handoff or another message, with the same result as [`droidspace handoff check`](../docs/decisions.md#take-over-from-a-handoff) |
+| `search` | `query`, optional `after` | Start here. Pass `next` as `after` for more results. [Search shared source passages and Droidspace messages](../docs/slack.md#search-across-sources), including exact anchors and related decision revisions. `supersededCitations` on a message says that it [relies on something old](../docs/memory.md#see-when-a-message-relies-on-something-old). Read `outcome` first: `match`, [`partial`](../docs/memory.md#search-every-application) or `none`. Up to 512 characters. |
+| `evidence` | `query`, optional `after` | The same as `search`, under its earlier name |
+| `conversation` | `id`, optional `after` | [The messages around a result](../docs/memory.md#see-more-results-or-read-around-one), in order. Give the `threadId` of a message to start at the beginning. |
+| `slack` | `query` | [Saved Slack references and captures](../docs/slack.md) by channel, Slack timestamp, message ID or link ID. No live Slack access. |
+| `linear` | `query` | [Shared Linear links and captures](../docs/linear.md) by exact issue key, issue UUID, message ID or link ID. No live Linear access. |
+| `notion` | `query` | [Shared page and block observations](../docs/notion.md) by page or block UUID, message ID or link ID. |
+| `notion_quote` | `id`, `anchor` | One saved passage by link ID and block UUID, with the capture revision and message status. |
+| `prior` | `query` | Conversations that overlap planned work, grouped by thread. Not what apps share. |
+| `read` | `id` | One conversation, message or Git link by its full 64-character lowercase hexadecimal ID |
 
 Queries must contain non-whitespace text and fit in 1024 UTF-16 code units.
 Extra arguments are rejected. Results are JSON in MCP text content with
@@ -62,5 +155,29 @@ Extra arguments are rejected. Results are JSON in MCP text content with
 embedded in it. Only connect clients and models authorized to receive private
 project content. The client can retain or forward results.
 
+Start with `search` for any question. It needs no source tokens.
+`slack`, `linear` and `notion` find only what the built-in connectors shared. An
+app shares its items in records of its own, which `search` and `resource` read.
+`read` covers messages and Git links. For a conversation it gives only the title,
+so read its messages with `conversation`.
+Use `quote` with a match's `citation` to get the full passage. Check each
+relation's status before attributing a decision. Preserve the writer, CID,
+field and anchor alongside a citation.
+
+[Owner-selected project lenses](../docs/catalog.md) are discovered on
+each memory read. An MCP client needs no local file to use them.
+
+To enable [additional applications](../docs/lenses.md), set
+`DROIDSPACE_LENSES` to an absolute reviewed JSON file path in the MCP
+server's environment. The four project memory tools reload the file on
+each call. Clients cannot supply mappings or change the Space.
+
+For example, look up a Linear issue, then use its `messageId` to query
+`notion`. Look for `linked` status and matching `target.cid` values before
+claiming the records cite the same decision revision. Pass the Notion
+observation's `id` and a block's `anchor` to `notion_quote`. Cite the
+returned record reference including its CID and the block anchor. These
+tools read only from the Space and require no source account.
+
 The tests launch child processes and use an SDK client over real stdio with
-a synthetic profile and snapshot. They require no login or live project.
+a synthetic profile and snapshot, or a practice Space. They require no login or live project.

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 
 import {
@@ -25,7 +25,7 @@ import {
 
 const root = dirname(import.meta.dirname)
 const parent = join(homedir(), '.droidspace')
-const target = join(parent, 'bb-plugin-droidspace')
+const usual = join(parent, 'bb-plugin-droidspace')
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'))
 const manifest = read(join(root, 'plugin/package.json'))
 const marker = '.droidspace-install'
@@ -62,9 +62,21 @@ function run(cwd, command, args, quiet = false) {
 function installed() {
   const { plugins } = JSON.parse(run(root, 'bb', ['plugin', 'list', '--json'], true))
   const item = plugins.find((p) => p.id === 'droidspace')
-  if (item && (item.source !== 'path:' + target || item.rootDir !== target))
+  if (item && (item.source !== 'path:' + item.rootDir || !ours(item.rootDir)))
     throw Error('Droidspace is already installed elsewhere. Update it from that source.')
   return item
+}
+// A folder beside the usual one, under an earlier name, is updated where it is. bb
+// keeps settings and secrets with the registered path. Anything else, such as a
+// source checkout or a link to one, is not for this installer to replace.
+function ours(dir) {
+  if (dir === usual) return true
+  if (dirname(dir) !== parent || !/^bb-plugin-droidspace-[\w.-]+$/.test(basename(dir)))
+    return false
+  const stat = lstatSync(dir, { throwIfNoEntry: false })
+  if (!stat?.isDirectory() || stat.uid !== process.getuid()) return false
+  const file = join(dir, 'package.json')
+  return existsSync(file) && read(file).name === manifest.name
 }
 function build(stage) {
   const copy = (src, dest, files) => {
@@ -140,22 +152,21 @@ function build(stage) {
 }
 function install() {
   const confirmed = process.argv.length === 3 && process.argv[2] === '--yes'
-  if (
-    (!confirmed && process.argv.length !== 2) ||
-    manifest.name !== 'bb-plugin-droidspace'
-  )
+  if ((!confirmed && process.argv.length !== 2) || manifest.name !== 'bb-plugin-droidspace')
     throw Error('Run node plugin/install.mjs from a full release')
   if (!existsSync(parent)) mkdirSync(parent, { mode: 0o700 })
   const stat = lstatSync(parent)
   if (!stat.isDirectory() || stat.mode & 0o077 || stat.uid !== process.getuid())
     throw Error('Expected a private ~/.droidspace directory (0700)')
   const current = installed()
+  const target = current?.rootDir ?? usual
+  let managed = true
   if (existsSync(target)) {
-    if (
-      !lstatSync(target).isDirectory() ||
-      readFileSync(join(target, marker), 'utf8') !== '1'
-    )
-      throw Error('Refusing unmanaged installation')
+    managed =
+      lstatSync(target).isDirectory() &&
+      existsSync(join(target, marker)) &&
+      readFileSync(join(target, marker), 'utf8') === '1'
+    if (!managed && target === usual) throw Error('Refusing unmanaged installation')
     const previous = read(join(target, 'package.json'))
     if (previous.name !== manifest.name || !current || current.version !== previous.version)
       throw Error('Existing files do not match this bb server')
@@ -166,7 +177,8 @@ function install() {
   let complete = false
   try {
     const next = build(stage)
-    if (installed()?.version !== current?.version)
+    const now = installed()
+    if (now?.version !== current?.version || now?.rootDir !== current?.rootDir)
       throw Error('Installation changed during build')
     if (current) renameSync(target, backup)
     try {
@@ -192,6 +204,12 @@ function install() {
         else console.error('Check bb plugin list. Files retained at', target)
       }
       throw error
+    }
+    // This installer didn't make those files, so it doesn't delete them either.
+    if (!managed) {
+      const kept = mkdtempSync(join(parent, '.previous-droidspace-'))
+      renameSync(backup, kept)
+      console.log('Kept the previous files at', kept)
     }
     complete = true
     console.log(

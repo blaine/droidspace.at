@@ -12,7 +12,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { snapshot, digest, verify } from '../scripts/rehearse.mjs'
+import { execFileSync } from 'node:child_process'
+import { snapshot, digest, verify, reviewed } from '../scripts/rehearse.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'source-test-'))
@@ -20,6 +21,20 @@ function fixture(t) {
   return root
 }
 
+test('all tracked code is on the reviewed release list', (t) => {
+  let tracked
+  try {
+    const cwd = join(import.meta.dirname, '..')
+    const options = { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    tracked = execFileSync('git', ['ls-files', '-z'], options).split('\0').filter(Boolean)
+  } catch {
+    return t.skip('A release copy has no Git history.')
+  }
+  assert.deepEqual(
+    tracked.filter((path) => !path.startsWith('docs/') && !reviewed.has(path)),
+    [],
+  )
+})
 test('source identity includes paths and contents but excludes build output', (t) => {
   const root = fixture(t)
   writeFileSync(join(root, 'LICENSE'), 'one')

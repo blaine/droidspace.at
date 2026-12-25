@@ -151,7 +151,7 @@ export async function archaeology(args, account, config, { cwd } = {}) {
     if (!oid.test(id)) return { ...result, status: 'history-incomplete' }
     const { commit, history } = await why([id, '--space'], reader, config, { cwd })
     if (!history) return { ...result, status: commit.status }
-    if (history.status === 'mapping-required') return { ...result, status: history.status }
+    if (history.status === 'mapping-required') return { ...result, ...history }
     repository ??= history.repository
     if (repository !== history.repository) throw Error('Project changed.')
     if (rows.length)

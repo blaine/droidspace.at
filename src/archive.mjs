@@ -215,7 +215,7 @@ if (import.meta.main) {
   try {
     const args = process.argv.slice(2)
     check(['verify', 'reconstruct'].includes(args[0]))
-    console.log(JSON.stringify(await archive(args), null, 2))
+    console.log(JSON.stringify(await archive(args), null, process.stdout.isTTY ? 2 : 0))
   } catch {
     console.error('Offline archive check failed. Check the file, format and digest.')
     process.exitCode = 1

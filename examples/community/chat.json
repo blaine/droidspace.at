@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "lenses": [
+    {
+      "collection": "example.chat.channel",
+      "version": 1,
+      "when": { "path": "format", "equals": "colibri-text/1" },
+      "kind": "groupChat",
+      "title": "title",
+      "losses": [
+        "One selected Colibri text channel excerpt in supplied order. Earlier, later, deleted or hidden messages may be missing.",
+        "Only message text is projected. Timestamps, formatting, reply links, reactions, attachments and edit history are omitted.",
+        "Source permissions and moderation do not transfer. The publisher supplies the title and claims each message's provenance."
+      ],
+      "passages": [
+        {
+          "each": "messages",
+          "field": "message",
+          "anchor": "anchor",
+          "text": "text",
+          "authorId": "authorId"
+        }
+      ]
+    }
+  ]
+}

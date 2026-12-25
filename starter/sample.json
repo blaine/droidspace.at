@@ -1,0 +1,49 @@
+{
+  "id": "orchard-tasks",
+  "name": "Orchard tasks",
+  "items": [
+    {
+      "id": "task-1",
+      "title": "Move the rain gauge",
+      "state": "open",
+      "text": "The gauge under the pear tree reads low after wind.",
+      "updatedAt": "2026-05-01T09:00:00.000Z",
+      "comments": [
+        {
+          "id": "comment-1",
+          "author": "robin",
+          "text": "Leaves cover it from June on.",
+          "updatedAt": "2026-05-01T10:00:00.000Z"
+        },
+        {
+          "id": "comment-2",
+          "author": "sam",
+          "text": "Two metres from the hedge is enough.",
+          "updatedAt": "2026-05-02T08:30:00.000Z"
+        }
+      ]
+    },
+    {
+      "id": "task-2",
+      "title": "Order netting for the cherries",
+      "state": "done",
+      "text": "Forty metres, the fine mesh.",
+      "updatedAt": "2026-05-03T07:15:00.000Z",
+      "comments": []
+    },
+    {
+      "id": "task-3",
+      "title": "Repair the cold store door",
+      "state": "open",
+      "text": "The lower hinge is bent and the seal leaks.",
+      "updatedAt": "2026-05-03T11:40:00.000Z",
+      "comments": [
+        {
+          "id": "comment-3",
+          "text": "The seal was still cold to the touch at noon.",
+          "updatedAt": "2026-05-03T12:05:00.000Z"
+        }
+      ]
+    }
+  ]
+}

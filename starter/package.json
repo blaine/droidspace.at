@@ -1,0 +1,16 @@
+{
+  "name": "droidspace-starter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shares items from one source with a Droidspace project",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "bin": "bin.mjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "practice": "node test/practice.mjs"
+  }
+}

@@ -46,6 +46,15 @@ test('compiled plugin makes no network request without valid configuration', asy
       name === 'droidspace_status' ? ['version', 'commit', 'tree', 'modified'] : [],
     )
   }
+  for (const [name, args] of [
+    ['droidspace_evidence', { question: 'Any words' }],
+    ['droidspace_open', { reference: 'a'.repeat(64) }],
+  ]) {
+    const signal = new AbortController().signal
+    const context = { threadId: 'current', projectId: 'project', signal }
+    const answer = await tools.get(name).execute(args, context)
+    assert.match(answer, /off for this project/)
+  }
   assert.equal(descriptors.connection.secret, true)
   const ctx = {
     experimental_caller: { kind: 'client' },

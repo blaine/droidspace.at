@@ -33,6 +33,7 @@ import {
   type Client,
   type Member,
 } from './group.ts'
+import { lookups, type Reader } from './lookup.ts'
 const str = z.string().min(1)
 const local = { projectId: str, id: str }
 const destination = {
@@ -40,6 +41,7 @@ const destination = {
   space: str,
   did: str,
   readers: z.array(str),
+  writers: z.array(str).optional(),
   writer: z.boolean(),
 }
 const policy = z.strictObject({
@@ -87,6 +89,8 @@ const view = z.object({
     }),
   ),
   account: z.object(destination).nullable(),
+  // Projects whose agents may read a Space from any thread.
+  lookups: z.array(target.extend({ projectId: str })).optional(),
   mirrors: z
     .array(
       z.object({
@@ -201,6 +205,19 @@ export const contract = defineRpcContract({
       policy,
       consent: z.literal(true),
     }),
+    output: z.boolean(),
+  },
+  lookups: {
+    input: z.discriminatedUnion('on', [
+      z.strictObject({
+        on: z.literal(true),
+        projectId: str,
+        target: target.strict(),
+        writers: z.array(str),
+        consent: z.literal(true),
+      }),
+      z.strictObject({ on: z.literal(false), projectId: str }),
+    ]),
     output: z.boolean(),
   },
   stop: {
@@ -402,59 +419,24 @@ export function register(
       }
     },
   })
-  async function connect<T>(fn: (client: Session) => Promise<T>, binding: Address) {
+  type Opened = Awaited<ReturnType<typeof openProject>>
+  // The only way to a connected Space. One call at a time, while it stays connected.
+  async function reach<T>(
+    use: (api: Opened, roster: Member[], config: Config, revision: number) => Promise<T>,
+    binding: Address,
+    ready = async () => true,
+  ) {
     const revision = epoch
     const next = queue.then(async () => {
       const config = (await read()).find((c) => matches(c, binding))
-      if (!config || editing) throw Error()
+      if (!config || editing || !(await ready())) throw Error()
       if (disposed || revision !== epoch) throw Error()
       const registration = updates.registration(address(config).connectionId)
       const api = await open(config, { cache, registration })
       try {
         if (disposed || revision !== epoch) throw Error()
         if (api.did !== config.identifier || api.space !== config.space) throw Error()
-        const roster = await api.members()
-        const access = scope(config.space, api.did, roster)
-        if ('canPublish' in api && api.canPublish === false) access.writer = false
-        return await fn({
-          ...access,
-          ...address(config),
-          invite:
-            config.manage && api.canManage
-              ? (input, signal) =>
-                  invite(
-                    input,
-                    api,
-                    roster,
-                    revision + ':' + address(config).connectionId,
-                    async () =>
-                      (await read()).some((c) => matches(c, address(config))) &&
-                      !signal.aborted &&
-                      !editing &&
-                      !disposed &&
-                      epoch === revision,
-                  )
-              : undefined,
-          perform: (input) =>
-            perform(
-              input,
-              api,
-              access.writer,
-              revision + ':' + address(config).connectionId,
-              async () => {
-                const active = (await read()).some((c) => matches(c, address(config)))
-                return active && !editing && !disposed && epoch === revision
-              },
-            ),
-          registration: api.registration,
-          history: (probe) => api.history(probe),
-          append: (draft, allowed) =>
-            api.append(draft, async (roster: Member[]) => {
-              if (!(await read()).some((c) => matches(c, address(config)))) return false
-              if (!(await allowed(roster))) return false
-              return !disposed && !editing && revision === epoch
-            }),
-        })
+        return await use(api, await api.members(), config, revision)
       } finally {
         await api.close?.()
       }
@@ -464,6 +446,51 @@ export function register(
       () => {},
     )
     return next
+  }
+  function connect<T>(fn: (client: Session) => Promise<T>, binding: Address) {
+    return reach(async (api, roster, config, revision) => {
+      const access = scope(config.space, api.did, roster)
+      if ('canPublish' in api && api.canPublish === false) access.writer = false
+      return fn({
+        ...access,
+        ...address(config),
+        invite:
+          config.manage && api.canManage
+            ? (input, signal) =>
+                invite(
+                  input,
+                  api,
+                  roster,
+                  revision + ':' + address(config).connectionId,
+                  async () =>
+                    (await read()).some((c) => matches(c, address(config))) &&
+                    !signal.aborted &&
+                    !editing &&
+                    !disposed &&
+                    epoch === revision,
+                )
+            : undefined,
+        perform: (input) =>
+          perform(
+            input,
+            api,
+            access.writer,
+            revision + ':' + address(config).connectionId,
+            async () => {
+              const active = (await read()).some((c) => matches(c, address(config)))
+              return active && !editing && !disposed && epoch === revision
+            },
+          ),
+        registration: api.registration,
+        history: (probe) => api.history(probe),
+        append: (draft, allowed) =>
+          api.append(draft, async (roster: Member[]) => {
+            if (!(await read()).some((c) => matches(c, address(config)))) return false
+            if (!(await allowed(roster))) return false
+            return !disposed && !editing && revision === epoch
+          }),
+      })
+    }, binding)
   }
   // Only index sign-ins intentionally left available on this server.
   // Never enumerate local CLI profiles or put OAuth credentials in bb.
@@ -600,6 +627,32 @@ export function register(
     return rows
   }
   const sharing = groups(bb, connect, changed)
+  // A lookup gets the view that cannot write, and nothing else of a connection.
+  function look<T>(
+    use: (reader: Reader, roster: Member[]) => Promise<T>,
+    target: Address,
+    ready: () => Promise<boolean>,
+  ) {
+    return reach(
+      async (api, roster, config) => {
+        scope(config.space, api.did, roster)
+        return use(api.lookup, roster)
+      },
+      target,
+      ready,
+    )
+  }
+  const reading = lookups(
+    bb,
+    look,
+    async (target) => (await read()).some((c) => matches(c, target)),
+    () => {
+      const revision = epoch
+      return () => !disposed && !editing && revision === epoch
+    },
+    sharing.publishesTo,
+    changed,
+  )
   async function prepareRepair(api: Session, signal: AbortSignal) {
     let stage = 'registration'
     try {
@@ -734,9 +787,10 @@ export function register(
             .map((c) => address(c).connectionId),
         ),
       )
-      await sharing.reset(
-        (b) => before.some((c) => matches(c, b)) && next.some((c) => matches(c, b)),
-      )
+      const kept = (b: Address) =>
+        before.some((c) => matches(c, b)) && next.some((c) => matches(c, b))
+      await sharing.reset(kept)
+      await reading.reset(kept)
       if (
         JSON.stringify(await read()) !== JSON.stringify(before) ||
         disposed ||
@@ -802,9 +856,9 @@ export function register(
     void configs
       .then((rows) => watches.retain(new Set(rows.map((c) => address(c).connectionId))))
       .catch(changed)
-    void sharing
-      .reset(async (b) => (await configs).some((c) => matches(c, b)))
-      .catch(changed)
+    const kept = async (b: Address) => (await configs).some((c) => matches(c, b))
+    void sharing.reset(kept).catch(changed)
+    void reading.reset(kept).catch(changed)
   })
   bb.rpc.register(contract, {
     async syncMirror({ binding, id, projectId, upgrade }, ctx) {
@@ -1096,9 +1150,10 @@ export function register(
         snapshot: null,
         bindings: [],
         groups: [],
+        lookups: await reading.list().catch(() => []),
         status: 'unavailable' as const,
       }
-      if (ctx.experimental_caller.kind !== 'client') return empty
+      if (ctx.experimental_caller.kind !== 'client') return { ...empty, lookups: [] }
       const revision = epoch
       const version = stateVersion
       try {
@@ -1124,6 +1179,7 @@ export function register(
                   space: api.space,
                   did: api.did,
                   readers: api.readers,
+                  writers: api.writers,
                   writer: api.writer,
                 },
               }
@@ -1181,6 +1237,7 @@ export function register(
               account.did,
               account.space.split('/')[1],
               ...account.readers,
+              ...(account.writers ?? []),
             ])
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
               return empty
@@ -1202,6 +1259,7 @@ export function register(
               }),
               bindings,
               groups: enabled,
+              lookups: empty.lookups,
             })
           } catch {
             spaces.push({ ...empty, saved, target, groups: await sharing.list() })
@@ -1247,6 +1305,17 @@ export function register(
         return false
       try {
         await sharing.filter(input.projectId, input.sectionId, input, input.policy)
+        return true
+      } catch {
+        return false
+      }
+    },
+    async lookups(input, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return false
+      try {
+        if (!input.on) await reading.disable(input.projectId)
+        else if (editing || input.consent !== true) return false
+        else await reading.enable(input.projectId, input.target, input.writers)
         return true
       } catch {
         return false

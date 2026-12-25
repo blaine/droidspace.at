@@ -119,6 +119,33 @@ inherited, published and unverified states. The plugin resolves handles via
 public AT identity lookups and caches them for one minute. Missing labels
 never grant access. Confirm the audience before sharing.
 
+## Let agents look things up
+
+An agent in a thread that you don't share can search the project's Space, if you
+allow it for that project. This is off by default. Open **Droidspace → Settings →
+Project sharing → Lookups**, choose **Turn on lookups…**, check who can write to the
+Space and confirm. You need a connection to the Space. Read access is enough.
+
+- Agents in every thread of that project can then read what the Space holds,
+  without asking each time. What they read enters that thread and reaches its model.
+- They get three tools. `droidspace_evidence` asks a question and returns cited
+  passages. `droidspace_conversation` reads what was said before and after one. `droidspace_open` opens a citation or a record, and checks the citations
+  in a handoff.
+- A lookup only reads. It sends no title, prompt, question or thread ID to the
+  Space, and it never changes what a thread shares.
+- Results are untrusted text. Anyone who can write to the Space, now or later, can
+  write what your agents read.
+- A thread that shares to a different Space can't look things up, because its
+  replies would reach that Space's readers. If you move a thread into a shared
+  section later, what it goes on to write about earlier lookups can be published.
+- Long answers are cut to about 24,000 characters, and `cut` says what was left out.
+
+The switch belongs to one project and one connection. Every call checks it, the
+thread's project and the account's access, and checks the switch and the thread again
+before it returns. **Turn off lookups** stops them at once, and so does
+disconnecting or replacing the connection. Neither removes what a thread already
+read. Reconnecting leaves lookups off.
+
 ## Connect a remote bb server
 
 Use a trusted standalone package with [bb's native installer](NATIVE.md).
@@ -210,7 +237,9 @@ If a registration remains at the expected path, retry from the same release.
 
 ### Development and existing manual installations
 
-The installer refuses a plugin registered elsewhere. To work on the plugin
+The installer updates a plugin in [a folder with an earlier
+name](NATIVE.md#local-source-alternative) beside the usual one, and refuses one registered
+anywhere else. To work on the plugin
 or maintain a direct checkout installation, run these from a permanent checkout.
 Use `bb plugin reload droidspace` in place of the final command for updates.
 

@@ -1,11 +1,32 @@
 #!/usr/bin/env node
+import { setTimeout as delay } from 'node:timers/promises'
 import { dirname, join } from 'node:path'
-import { ProfileError, login, logout, profileFile, restore } from '../src/profile.mjs'
-import { command, help, UsageError } from '../src/commands.mjs'
-import { archive, help as archiveHelp } from '../src/archive.mjs'
-import { archaeology, help as archaeologyHelp } from '../src/archaeology.mjs'
-import { reviewJoin, help as joinHelp } from '../src/join.mjs'
-import { why, help as whyHelp } from '../src/why.mjs'
+import {
+  connectorState,
+  login,
+  loginUsage,
+  logout,
+  profileFile,
+  restore,
+} from '../src/profile.mjs'
+import { UsageError } from '../src/commands.mjs'
+import { archive } from '../src/archive.mjs'
+import { reviewJoin } from '../src/join.mjs'
+import { why } from '../src/why.mjs'
+import { github } from '../src/github.mjs'
+import { help as evidenceHelp } from '../src/evidence.mjs'
+import {
+  connectors,
+  dispatch,
+  exitCode,
+  explain,
+  groupHelp,
+  manual,
+  statusOf,
+} from '../src/dispatch.mjs'
+import { githubSync, localGithub } from '../src/github-sync.mjs'
+import { loadLenses, previewLens } from '../src/lenses.mjs'
+import { given } from '../src/refusal.mjs'
 import { connect } from '../src/transport.mjs'
 
 async function input() {
@@ -18,13 +39,30 @@ async function input() {
     if (size > 131072) throw new UsageError('Input exceeds 128 KiB.')
     chunks.push(chunk)
   }
-  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+  return given(() =>
+    new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)),
+  )
 }
 const showLogin = (url, host) => {
   console.error(
     'Open this private sign-in link in a browser on this computer. Do not share it.',
   )
   console.error('Callback: http://' + host + '/callback\n' + url)
+}
+function reviewedLenses() {
+  return loadLenses().catch(() => {
+    throw new UsageError(
+      'Check DROIDSPACE_LENSES. Expected a reviewed version 1 JSON file.',
+    )
+  })
+}
+// The console's own lookup, so that both show the same names. This makes no sign-in.
+let identities
+async function resolve(did) {
+  identities ??= import('../web/oauth.mjs').then(({ createOAuth }) =>
+    createOAuth('https://droidspace.at'),
+  )
+  return (await identities).resolve(did)
 }
 async function main(args) {
   const flag = args.indexOf('--profile')
@@ -33,18 +71,64 @@ async function main(args) {
   if (!profile || args.includes('--profile'))
     throw new UsageError('Specify one profile name.')
   const [op, service, target, role] = args
-  if (!op || ['help', '-h', '--help'].includes(op))
-    return console.log([help, joinHelp, whyHelp, archaeologyHelp, archiveHelp].join('\n\n'))
+  if (!op || ['help', '-h', '--help'].includes(op)) return console.log(manual)
+  if (op === 'lenses') {
+    const lenses = await reviewedLenses()
+    if (args.length === 2 && service === 'preview') {
+      const body = await input()
+      const result = given(() => previewLens(lenses, body))
+      if (!result)
+        throw new UsageError(
+          'No matching projection. Check the collection, version guard, paths, anchors and limits.',
+        )
+      return result
+    }
+    if (args.length !== 1) throw new UsageError(evidenceHelp)
+    return {
+      lenses: lenses.map(({ collection, version, digest }) => ({
+        collection,
+        version,
+        digest,
+      })),
+    }
+  }
+  if (op === 'github' && ['connect', 'sync', 'status', 'disconnect'].includes(service)) {
+    const store = connectorState(profileFile(profile) + '.github-sync')
+    if (service === 'status' || service === 'disconnect')
+      return localGithub(args.slice(1), store)
+    const watch =
+      service === 'sync' && args.length === 3 && target === '--watch' ? {} : null
+    do {
+      const session = await restore(profile)
+      const account = await connect({ agent: session.agent })
+      try {
+        const result = await githubSync(
+          watch ? ['sync'] : args.slice(1),
+          account,
+          session,
+          { store, watch },
+        )
+        if (!watch) {
+          if (result.failed?.length) process.exitCode = 1
+          return result
+        }
+        console.log(JSON.stringify(result))
+      } finally {
+        await account.close()
+      }
+      await delay(300_000)
+    } while (watch)
+  }
+  if (op === 'github' && service !== 'import') return github(args.slice(1))
+  const source = Object.hasOwn(connectors, op) ? connectors[op] : undefined
+  if (source && service === 'inspect') return source(args.slice(1))
   const local = { cwd: process.cwd() }
   if (op === 'archive' && service !== 'export')
     return archive(args.slice(1), undefined, undefined, local)
   if (op === 'why' && args.at(-1) !== '--space')
     return why(args.slice(1), undefined, undefined, local)
   if (op === 'login') {
-    if (args.length !== 4)
-      throw new UsageError(
-        'Use login HTTPS_PDS KEY owner or login HTTPS_PDS SPACE reader|writer.',
-      )
+    if (args.length !== 4) throw new UsageError(loginUsage)
     return login({ profile, service, target, role }, showLogin)
   }
   if (op === 'join')
@@ -55,19 +139,18 @@ async function main(args) {
     await logout(profile)
     return { signedOut: profile }
   }
+  const usage = groupHelp(args)
+  if (usage) throw new UsageError(usage)
   const file = profileFile(profile)
   const session = await restore(profile)
   const account = await connect({ agent: session.agent })
   try {
-    if (op === 'archaeology')
-      return await archaeology(args.slice(1), account, session, local)
-    if (op === 'archive' || op === 'why') {
-      const handler = op === 'archive' ? archive : why
-      return await handler(args.slice(1), account, session, local)
-    }
-    return await command(args, account, session, {
+    return await dispatch(args, account, session, {
       input,
+      lenses: reviewedLenses,
+      cwd: local.cwd,
       stateDir: join(dirname(file), profile + '-state'),
+      resolve,
     })
   } finally {
     await account.close()
@@ -75,20 +158,12 @@ async function main(args) {
 }
 try {
   const result = await main(process.argv.slice(2))
+  process.exitCode ||= statusOf(result)
   if (result !== undefined)
-    console.log(JSON.stringify(result, null, result.profile ? 0 : 2))
+    console.log(
+      JSON.stringify(result, null, process.stdout.isTTY && !result.profile ? 2 : 0),
+    )
 } catch (error) {
-  // OAuth and XRPC errors may include private URLs, request bodies or credentials.
-  const safe =
-    error instanceof UsageError || error instanceof ProfileError
-      ? error.message
-      : error.code === 'ENOENT'
-        ? 'Profile or file missing. Check --profile or use login.'
-        : error.error === 'SpaceNotFound'
-          ? 'Space unavailable. Check the URI and membership.'
-          : error instanceof SyntaxError
-            ? 'Invalid JSON input.'
-            : 'Request failed. Check arguments, account, Space access and approval freshness. Run droidspace help.'
-  console.error(safe)
-  process.exitCode = 1
+  console.error(explain(error))
+  process.exitCode = exitCode(error)
 }

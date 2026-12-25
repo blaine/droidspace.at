@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { integrations } from './integrations.mjs'
 import { once } from 'node:events'
 import { createOAuth } from './oauth.mjs'
 import { createConsole } from './server.mjs'
@@ -31,7 +33,22 @@ async function start() {
       : undefined
   let app
   try {
-    app = createConsole({ origin, oauth, services, federated, demo: net, recent })
+    const hub = demo
+      ? await (await import('../scripts/demo-integrations.mjs')).sampleSources(net)
+      : process.env.DROIDSPACE_INTEGRATIONS
+        ? integrations(
+            JSON.parse(await readFile(process.env.DROIDSPACE_INTEGRATIONS, 'utf8')),
+          )
+        : undefined
+    app = createConsole({
+      origin,
+      oauth,
+      services,
+      federated,
+      demo: net,
+      recent,
+      integrations: hub,
+    })
     app.server.listen(port, '127.0.0.1')
     await once(app.server, 'listening')
     const local = 'http://127.0.0.1:' + app.server.address().port

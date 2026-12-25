@@ -1,0 +1,110 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.app.release",
+  "description": "An offer for one Space from the publishing writer. Each preset describes a fixed sharing scope.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": [
+          "space",
+          "app",
+          "version",
+          "name",
+          "summary",
+          "collection",
+          "digest",
+          "releaseCid",
+          "choices"
+        ],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "app": {
+            "type": "string",
+            "format": "nsid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "collection": {
+            "type": "string",
+            "format": "nsid"
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "releaseCid": {
+            "type": "string",
+            "format": "cid"
+          },
+          "choices": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 16,
+            "items": {
+              "type": "ref",
+              "ref": "#choice"
+            }
+          }
+        }
+      }
+    },
+    "choice": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "description"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "fields": {
+          "type": "array",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "The lens passages that this choice allows. A reader holds back all others. Without it, only the app keeps to the choice.",
+          "items": {
+            "type": "string",
+            "maxLength": 48
+          }
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 48,
+          "description": "The one of fields that readers see in place of every title. Without it, titles show."
+        },
+        "namesSource": {
+          "type": "boolean",
+          "const": true,
+          "description": "A report may name the project that the app shares from. Without it, a reader holds the name back."
+        }
+      }
+    }
+  }
+}

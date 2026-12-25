@@ -1,0 +1,16 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+*.pem
+*.jwk
+*.key
+*.sqlite*
+*.db
+*.log
+*.zip
+*.tgz
+*.tar.gz
+.DS_Store
+.droidspace/

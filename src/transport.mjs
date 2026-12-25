@@ -16,10 +16,19 @@ import {
   normalizeAndEnsureValidHandle,
 } from '@atproto/syntax'
 import { cidForLex } from '@atproto/lex-cbor'
-import { collectionsFor } from './namespace.mjs'
+import {
+  collectionsFor,
+  installationCollection,
+  releaseCollection,
+  applicationCollection,
+  appRelease,
+  appInstallation,
+} from './namespace.mjs'
 import { cacheKey } from './cache.mjs'
 import { projectFor, project, readProject } from './wire.mjs'
 import { identity } from './model.mjs'
+import { refusal } from './refusal.mjs'
+import { requireUsable } from './left-out.mjs'
 
 // Preserve the SDK error for callers without modifying or retaining it.
 const operations = new WeakMap()
@@ -52,7 +61,7 @@ const denials = new WeakSet()
 function denied(message) {
   const error = Error(message)
   denials.add(error)
-  return error
+  return refusal(error)
 }
 const refusals = new Set([
   'SpaceNotFound',
@@ -65,7 +74,7 @@ async function authorize(reader, options) {
   try {
     await reader.authorize(options)
   } catch (error) {
-    if (refusals.has(error?.error)) denials.add(error)
+    if (refusals.has(error?.error)) denials.add(refusal(error))
     throw error
   }
 }
@@ -90,13 +99,12 @@ async function retrying(run) {
 const limits = { records: 50000, bytes: 64 * 1024 * 1024 }
 const limitExceeded = () => Error('Project read limit exceeded')
 // All repositories in a read share one budget, including any still arriving.
-// With isolate, the largest contributor other than the authority is dropped.
-function readBudget(owner, isolate) {
+// Given the repositories that must stay, the largest of the others is dropped.
+function readBudget(required) {
   const used = new Map()
   const dropped = new Set()
   const total = { records: 0, bytes: 0 }
-  const share = (use) =>
-    Math.max(use.records / limits.records, use.bytes / limits.bytes)
+  const share = (use) => Math.max(use.records / limits.records, use.bytes / limits.bytes)
   function release(repo) {
     const use = used.get(repo)
     if (!use) return
@@ -114,9 +122,9 @@ function readBudget(owner, isolate) {
     total.bytes += bytes
     while (share(total) > 1) {
       const [largest] = [...used]
-        .filter(([id]) => id !== owner)
+        .filter(([id]) => !required?.has(id))
         .sort((a, b) => share(b[1]) - share(a[1]))
-      if (!isolate || !largest) throw limitExceeded()
+      if (!required || !largest) throw limitExceeded()
       dropped.add(largest[0])
       release(largest[0])
     }
@@ -204,7 +212,12 @@ function repoLoader(known = undefined, budget = readBudget()) {
 
 // The PDS keeps the roster and policy as reserved records in the authority's
 // repository. Compare those of two verified copies.
-const governing = new Set(['com.atproto.space.policy', 'com.atproto.memberspace.member'])
+const governing = new Set([
+  'com.atproto.space.policy',
+  'com.atproto.memberspace.member',
+  installationCollection,
+  appInstallation,
+])
 function sameAccess(before, after) {
   const state = ({ rows }) =>
     [...rows.values()]
@@ -233,8 +246,7 @@ async function writers(reader, signal, removed = new Set()) {
       } else if (repoRemoved.isTypeOf(entry)) {
         active.delete(entry.repo)
         removed.add(entry.repo)
-      }
-      else throw Error('Invalid writer entry')
+      } else throw Error('Invalid writer entry')
     }
     cursor = body.cursor
     if (cursor !== undefined) {
@@ -366,7 +378,10 @@ export function fromAgent(agent, options) {
         read: true,
         write: role === 'writer',
       }
-      if (allowed && !(await allowed((await access(true, AbortSignal.timeout(15000))).members)))
+      if (
+        allowed &&
+        !(await allowed((await access(true, AbortSignal.timeout(15000))).members))
+      )
         throw Error('Membership changed since preview')
       await admin.putMembers([member])
       return member
@@ -429,7 +444,9 @@ export function fromAgent(agent, options) {
         if (cache) {
           const writers = writable(members)
           const entry = cache.get(cached)
-          const repos = new Map([...(entry?.repos ?? [])].filter(([repo]) => writers.has(repo)))
+          const repos = new Map(
+            [...(entry?.repos ?? [])].filter(([repo]) => writers.has(repo)),
+          )
           const projection = repos.size === entry?.repos.size ? entry.projection : undefined
           repos.set(owner, authority)
           cache.set(cached, { projection, repos }, writers, started)
@@ -441,12 +458,12 @@ export function fromAgent(agent, options) {
       }
     }
     // Hold verified repositories for a later read only once this one succeeded.
-    async function scan(carry, extra = [], probe = undefined) {
+    async function scan(carry, options = {}) {
       const started = cache?.generation()
       const entry = cache?.get(cached)
       try {
         const known = async (repo) => carry.get(repo) ?? (await recall?.(repo))
-        const { projection, ...rest } = await read(known, carry, entry, extra, probe)
+        const { projection, ...rest } = await read(known, carry, entry, options)
         cache?.set(
           cached,
           { repos: new Map(carry), projection },
@@ -459,35 +476,42 @@ export function fromAgent(agent, options) {
         throw error
       }
     }
-    async function read(known, carry, entry, extra, probe) {
-      const isolate = !extra.length
+    // Reading and publishing share one view, in which a bad record or a writer
+    // who cannot be read is left out. The owner's repository never is, and
+    // neither is the account's own when it is about to write.
+    async function read(known, carry, entry, { writing = false, extra = [], probe }) {
       const controller = new AbortController()
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
       // Leave time to finish when some writers' servers do not answer.
       const waiting = AbortSignal.timeout(45000)
       try {
-        const budget = readBudget(owner, isolate)
+        const required = new Set(writing ? [owner, did] : [owner])
+        const budget = readBudget(required)
+        for (const { value } of extra) budget.add(did, 1, recordBytes(value))
         const load = repoLoader(known, budget)
-        const { reader, members, authority } = await access(isolate, signal, load)
+        const { reader, members, authority } = await access(!writing, signal, load)
         const permitted = writable(members)
         const repos = await writers(reader, signal)
         if (!repos.includes(owner) || repos.some((repo) => !permitted.has(repo)))
           throw conflict('Writer roster changed')
         const states = new Map([[owner, authority]])
-        const others = repos.filter((repo) => repo !== owner)
+        // This account's own goes first, before silent writers use up the time.
+        const others = repos
+          .filter((repo) => repo !== owner)
+          .sort((a, b) => (b === did) - (a === did))
         for (let i = 0; i < others.length; i += 4)
           await Promise.all(
             others.slice(i, i + 4).map(async (repo) => {
-              const limited = isolate
-                ? AbortSignal.any([signal, waiting, AbortSignal.timeout(20000)])
-                : signal
+              const limited = required.has(repo)
+                ? signal
+                : AbortSignal.any([signal, waiting, AbortSignal.timeout(20000)])
               try {
                 const state = await load(reader, repo, limited)
                 if (!budget.dropped.has(repo)) states.set(repo, state)
               } catch (error) {
                 signal.throwIfAborted()
                 // One writer's server cannot withhold everyone else's history.
-                if (!isolate) throw error
+                if (required.has(repo)) throw error
                 budget.release(repo)
               }
               for (const id of budget.dropped) states.delete(id)
@@ -495,7 +519,12 @@ export function fromAgent(agent, options) {
           )
         carry.clear()
         for (const [repo, state] of states) carry.set(repo, state)
-        const unavailable = repos.length - states.size
+        const missing = repos
+          .filter((repo) => !states.has(repo))
+          .map((repo) => ({
+            repo,
+            reason: budget.dropped.has(repo) ? 'too-large' : 'unavailable',
+          }))
         // Diagnostics never add unlisted records to the shared history.
         let ownRows = [...(states.get(did)?.rows.values() ?? [])]
         async function* allRecords() {
@@ -519,22 +548,23 @@ export function fromAgent(agent, options) {
             return [repo, commit && [commit.rev, Buffer.from(commit.data).toString('hex')]]
           }),
         )
-        let projection = isolate ? entry?.projection : undefined
+        let projection = extra.length ? undefined : entry?.projection
         if (projection?.version !== version)
           projection = {
             version,
             result: await readProject(
               { uri: space, authorize: () => register(reader, { signal }), allRecords },
-              { isolate, signal },
+              { signal },
             ),
           }
         // Callers own their result. The kept copy must not change under them.
         const result = cache ? structuredClone(projection.result) : projection.result
-        if (unavailable) {
-          result.unavailable = unavailable
-          result.omitted = (result.omitted ?? 0) + unavailable
+        if (missing.length) {
+          result.unavailable = missing.length
+          result.omitted = (result.omitted ?? 0) + missing.length
+          result.excluded = [...missing, ...(result.excluded ?? [])]
         }
-        if (!isolate) projection = entry?.projection
+        if (extra.length) projection = entry?.projection
         // Reauthorize independently after a potentially long multi-PDS read.
         async function confirm(signal) {
           const fresh = client()
@@ -543,8 +573,8 @@ export function fromAgent(agent, options) {
             body: { commit },
           } = await fresh.getLatestCommit({ repo: owner, signal })
           if (agent.did !== did) throw denied('Account changed')
-          // The owner's messages share a repository with the roster. Only a
-          // changed roster or policy makes this read or approval stale.
+          // The owner's messages share a repository with the roster. A changed
+          // roster, policy or lens selection invalidates the previous read.
           if (
             commit.rev !== authority.commit.rev ||
             !Buffer.from(commit.data).equals(authority.commit.data)
@@ -573,9 +603,11 @@ export function fromAgent(agent, options) {
           result.discovery = {
             listed,
             readable,
-            threadFound: readable && ownRows.some(
-              (r) => r.collection === collections[0] && r.rkey === probe.threadKey,
-            ),
+            threadFound:
+              readable &&
+              ownRows.some(
+                (r) => r.collection === collections[0] && r.rkey === probe.threadKey,
+              ),
             pairs: probe.turnKeys.map((k) => keys.has(k + ':q') && keys.has(k + ':r')),
           }
         }
@@ -585,8 +617,51 @@ export function fromAgent(agent, options) {
         controller.abort()
       }
     }
+    // Collection discovery and record validation use exactly the same verified
+    // commit per writer. Only local code can request rows. Do not expose cache
+    // references to callbacks or let them choose a network destination.
+    function selection(carry) {
+      return (names) => {
+        const selected = new Set(names)
+        const rows = []
+        for (const [repo, state] of carry) {
+          for (const { collection, rkey, record, cid } of state.rows.values()) {
+            if (selected.has(collection))
+              rows.push({
+                ref: { space, repo, collection, rkey, cid: cid.toString() },
+                value: structuredClone(record),
+              })
+          }
+        }
+        return rows
+      }
+    }
+    async function currentRelease(reader, pin) {
+      if (pin.app) {
+        const { body } = await reader.getRecord(appRelease, pin.app.key, {
+          repo: pin.publisher,
+          signal: AbortSignal.timeout(15000),
+        })
+        if (agent.did !== did || body.cid.toString() !== pin.app.cid)
+          throw Error('App release changed during review')
+      }
+      const { body } = await reader.getRecord(releaseCollection, pin.digest, {
+        repo: pin.publisher,
+        signal: AbortSignal.timeout(15000),
+      })
+      if (agent.did !== did || body.cid.toString() !== pin.releaseCid)
+        throw Error('Lens release changed during review')
+    }
+    // Disabling a lens requires only the authority. No other writer needs
+    // to be online to view, approve or commit that change.
+    async function authoritySelection() {
+      if (owner !== did) throw Error('Owner required')
+      const { reader, members, authority } = await access(false, AbortSignal.timeout(60000))
+      const select = selection(new Map([[owner, authority]]))
+      return { reader, members, select }
+    }
     async function snapshot(probe = undefined) {
-      return (await retrying((carry) => scan(carry, [], probe))).result
+      return (await retrying((carry) => scan(carry, { probe }))).result
     }
     async function publish(input, allowed) {
       const rows = structuredClone(input)
@@ -608,9 +683,9 @@ export function fromAgent(agent, options) {
       try {
         await retrying(async (carry) => {
           operation = undefined
-          const { result: projected, members, writer, confirm } = await scan(carry, rows)
-          if (projected.gaps.some(({ from }) => keys.has(identity(from))))
-            throw Error('A referenced project record is missing')
+          const view = await scan(carry, { writing: true, extra: rows })
+          const { result: projected, members, writer, confirm } = view
+          requireUsable(projected, rows)
           // Use a newly authorized client after potentially long validation.
           // The caller can bind consent to this exact set of recipients.
           if (allowed !== undefined && (await allowed(members, projected)) !== true)
@@ -630,11 +705,183 @@ export function fromAgent(agent, options) {
         throw error
       }
     }
+    // Check a review of one's own write against a fresh scan, just before it.
+    async function approved(allowed) {
+      const { result, members, confirm, select } = await retrying(async (carry) => ({
+        ...(await scan(carry, { writing: true })),
+        select: selection(carry),
+      }))
+      if (
+        !members.some((member) => member.did === did && member.write) ||
+        (await allowed(members, result, select)) !== true
+      )
+        throw Error('Publication was not approved')
+      return confirm(AbortSignal.timeout(60000))
+    }
+    // An app and its reviewed lens advance together or neither advances.
+    // Disconnect only the app, leaving historical citations readable.
+    async function installSelection(lens, app, allowed) {
+      const changes = structuredClone([lens, app])
+      const writes = []
+      const revisions = []
+      const { create, update } = lexicons.com.atproto.space.applyWrites
+      let ref
+      for (const [index, change] of changes.entries()) {
+        if (!change) continue
+        const { key, value } = change
+        const collection = index ? appInstallation : installationCollection
+        if (
+          owner !== did ||
+          value.$type !== collection ||
+          value.space !== space ||
+          !/^[0-9a-f]{64}-[1-9][0-9]*$/.test(key) ||
+          key.slice(65) !== String(value.sequence)
+        )
+          throw Error('Expected an owner selection')
+        const cid = (await cidForLex(value)).toString()
+        const head = value.sequence === 1 ? create : update
+        writes.push(
+          create.$build({ collection, rkey: key, value }),
+          head.$build({ collection, rkey: key.slice(0, 64), value }),
+        )
+        revisions.push(cid, cid)
+        ref = { space, repo: did, collection, rkey: key, cid }
+      }
+      const [mapping, application] = changes
+      const { reader, members, select } = await authoritySelection()
+      if (
+        !ref ||
+        (await allowed(members, select)) !== true ||
+        (application && application.value.enabled !== !!mapping) ||
+        (mapping?.value.enabled &&
+          !members.some((m) => m.did === mapping.value.publisher && m.write))
+      )
+        throw Error('Selection changed during review')
+      if (mapping?.value.enabled)
+        await currentRelease(reader, {
+          ...mapping.value,
+          app: application?.value.offer,
+        })
+      const { body } = await reader.applyWrites(() => writes)
+      if (
+        body.results?.length !== writes.length ||
+        !body.results.every((result, i) => result.cid?.toString() === revisions[i])
+      )
+        throw Error('Verify the installation before retrying')
+      return ref
+    }
     return {
       snapshot,
       async snapshotWithMembers() {
-        const { result, members } = await retrying(scan)
+        const { result, members } = await retrying((carry) => scan(carry))
         return { result, members }
+      },
+      async ownerCatalog() {
+        const { members, select } = await authoritySelection()
+        return { members, select }
+      },
+      // The event create fails on a competing review of this sequence.
+      // The fixed key prevents falling back to an old event on truncation.
+      installLens: (key, input, allowed) =>
+        installSelection({ key, value: input }, null, allowed),
+      installSelection,
+      // For an explicitly authorized connector. Recheck the reviewed target
+      // and roster against a fresh scan. Never retry a network write. The view
+      // can lack other writers, so "allowed" must check whatever the record needs.
+      async createAdditional(schema, key, input, allowed, releasePin) {
+        const value = structuredClone(input)
+        const name = schema.$type
+        if (
+          schema.type !== 'record' ||
+          collections.includes(name) ||
+          name.startsWith('com.atproto.') ||
+          !schema.keySchema.matches(key) ||
+          !schema.matches(value) ||
+          typeof allowed !== 'function'
+        )
+          throw Error('Invalid additional record')
+        const cid = (await cidForLex(value)).toString()
+        const writer = await approved(allowed)
+        if (releasePin) await currentRelease(writer, releasePin)
+        const { body } = await writer.createRecord(value, key)
+        if (body.cid.toString() !== cid) throw Error('Unexpected record revision')
+        return { space, repo: did, collection: name, rkey: key, cid }
+      },
+      // This account's records of one kind, complete and from its own server, or an
+      // error. A view of the Space can lack a repository that the Space's server
+      // doesn't list, which is no proof that a record is gone.
+      async ownRecords(name) {
+        const signal = AbortSignal.timeout(60000)
+        const reader = client()
+        await register(reader, { signal })
+        const state = await repoLoader()(reader, did, signal)
+        if (agent.did !== did) throw denied('Account changed')
+        return selection(new Map([[did, state]]))([name])
+      },
+      // The server allows 200 deletes in one write, and makes all of them or none.
+      // The last write is a full one, so the caller puts first what can go first.
+      // Never repeated. Only a new read shows what is left.
+      async withdraw(name, keys, allowed) {
+        if (!(collections.includes(name) || applicationCollection(name)) || !keys.length)
+          throw Error('Invalid withdrawal')
+        const left = [...keys]
+        const writer = await approved(allowed)
+        const { delete: remove } = lexicons.com.atproto.space.applyWrites
+        try {
+          while (left.length) {
+            const batch = left.splice(0, left.length % 200 || 200)
+            await writer.applyWrites(() =>
+              batch.map((rkey) => remove.$build({ collection: name, rkey })),
+            )
+          }
+        } catch (error) {
+          if (error instanceof Error) operations.set(error, 'applyWrites')
+          throw error
+        }
+      },
+      // Opt-in, local schemas only. Keep foreign data out of the native
+      // projection and never perform a second, differently authorized scan.
+      async snapshotWithCollections(schemas, discover) {
+        const initial = new Map()
+        function add(selected, schema) {
+          const name = schema.$type
+          if (
+            schema.type !== 'record' ||
+            typeof name !== 'string' ||
+            collections.includes(name) ||
+            name.startsWith('com.atproto.') ||
+            selected.has(name)
+          )
+            throw Error('Expected distinct additional record schemas')
+          selected.set(name, schema)
+        }
+        for (const schema of schemas) add(initial, schema)
+        return retrying(async (carry) => {
+          const { result, members } = await scan(carry)
+          const selected = new Map(initial)
+          if (discover) {
+            for (const schema of discover(selection(carry))) add(selected, schema)
+          }
+          const additional = []
+          let invalid = 0
+          // scan replaces carry with only the listed, verified repositories
+          // of this attempt and confirms membership again before returning.
+          for (const [repo, { rows }] of carry) {
+            for (const { collection, rkey, record, cid } of rows.values()) {
+              const schema = selected.get(collection)
+              if (!schema) continue
+              if (!schema.keySchema.matches(rkey) || !schema.matches(record)) {
+                invalid++
+                continue
+              }
+              additional.push({
+                ref: { space, repo, collection, rkey, cid: cid.toString() },
+                value: structuredClone(record),
+              })
+            }
+          }
+          return { result, members, additional, invalid }
+        })
       },
       async registration(signal) {
         if (owner === did) throw Error('Authority cannot repair itself')
@@ -644,13 +891,22 @@ export function fromAgent(agent, options) {
         if (!repos.includes(owner) || agent.did !== did) throw Error('Invalid authority')
         if (repos.includes(did)) return { state: 'listed' }
         if (removed.has(did)) return { state: 'removed' }
-        const { body: { commit } } = await reader.getLatestCommit({ repo: did, signal })
+        const {
+          body: { commit },
+        } = await reader.getLatestCommit({ repo: did, signal })
         if (agent.did !== did) throw denied('Account changed')
         return {
-          state: 'missing', space, repo: did, owner,
-          repoRev: commit.rev, data: { $bytes: Buffer.from(commit.data).toString('base64') },
+          state: 'missing',
+          space,
+          repo: did,
+          owner,
+          repoRev: commit.rev,
+          data: { $bytes: Buffer.from(commit.data).toString('base64') },
           authorityRev: authority.commit.rev,
-          readers: members.filter(m => m.read).map(m => m.did).sort(),
+          readers: members
+            .filter((m) => m.read)
+            .map((m) => m.did)
+            .sort(),
         }
       },
       publish,

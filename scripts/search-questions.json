@@ -1,0 +1,506 @@
+[
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "Why do announcements overlap at Mill Lane?",
+    "answers": ["buses-1/3"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "what pitch does the youth choir tune to",
+    "answers": ["orchestra-2/2"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "max lamp brightness in the ship gallery",
+    "answers": ["museum-1/2"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "Does the seeded loaf label need sesame?",
+    "answers": ["bakery-2/2"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "heater setting for comet survey lens fog",
+    "answers": ["telescope-1/2"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-short",
+    "question": "catalogue loses my search when going back",
+    "answers": ["OPS-26"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "I keep seeing people at Harbour Road wait for a bus that was called off. Where does that countdown come from, and how long do we leave a cancelled one showing now?",
+    "answers": ["buses-0/1", "buses-0/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "Sorting through the bad exposures by hand takes me all evening. Did anyone try having the software bin them for us, and why aren't we doing that?",
+    "answers": ["telescope-2/alternative"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "As an arbiter I'd love to correct someone's time from my mobile instead of walking to the desk. Was that ever allowed, and what put us off it?",
+    "answers": ["chess-2/alternative"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "New volunteer here, writing the maintenance checklist. At what point do we give up on a faulty bike parking spot and switch it off",
+    "answers": ["bicycles-0/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "I'm covering the desk on Friday. If the phone-in suddenly goes quiet, how long before something kicks in, and what will listeners hear?",
+    "answers": ["radio-2/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "A parent swears their books went back to the children's room on Friday, yet they still got a fine. How can that happen, and which date should we be counting from now?",
+    "answers": ["library-0/0", "library-0/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "When money lands in the bank, why can't we pair it with a bill just by how much was paid? It would save me an hour of typing every week.",
+    "answers": ["invoices-2/alternative"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "My sister wants to go up the clock tower on a Wednesday. Does she have to book a slot, or is that only needed on certain days?",
+    "answers": ["museum-0/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "Splitting the players between a couple of small rooms looks much cheaper to me than one big one. Has that been considered, and what was wrong with it?",
+    "answers": ["orchestra-0/alternative"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "A café owner phoned at nine on a Sunday evening to add bread to the next delivery. What is our cut-off, and does it apply at weekends too?",
+    "answers": ["bakery-2/decision"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "Whichever programme I listen to, the forecast we read out seems stale. Who puts it together, at what time, and how long does it stay accurate?",
+    "answers": ["radio-0/3", "radio-1/3", "radio-2/3"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "The morning rolls came out sunken again today. I blamed the flour, but a colleague mentioned something about the ovens, so what should I do differently tomorrow?",
+    "answers": ["bakery-1/1"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "Everything went silent for several seconds during the evening concert. Was it something about the recording, and what is the longest title the player can cope with?",
+    "answers": ["radio-1/0", "OPS-24"]
+  },
+  {
+    "set": "read",
+    "group": "answerable-long",
+    "question": "By lunchtime about half the e-bikes at the park gate have no charge left. Somebody blamed the cold, but did we ever find the real cause?",
+    "answers": ["bicycles-1/2"]
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "How much do we charge for a day's hire of an electric bike, and is there a student discount?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "Which number do listeners ring to take part in the phone-in, and who picks up the calls?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "Who won the chess final, and how many moves did the deciding game last?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "A customer wants to know where we buy the flour for the seeded loaf and whether it is organic.",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "I need the make of camera we use for the comet survey and the exposure time we settled on.",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "missing-near",
+    "question": "When was the clock tower built, and has its bell ever been replaced?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-short",
+    "question": "how to get rid of fruit flies",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-short",
+    "question": "Does my passport need six months left?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-short",
+    "question": "knee hurts after running downhill",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-short",
+    "question": "Can I freeze leftover chicken curry?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-short",
+    "question": "new office coffee machine is leaking",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "My mother is coming to stay for two weeks and our spare bed is terrible. Is an inflatable mattress good enough, or should I buy a proper sofa bed?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "The heat pump in our house keeps switching itself off during cold nights. Should I call the installer, or is there a setting I can check first?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "I have a six hour layover in Istanbul with a toddler. Is it worth leaving the airport, and would we need a visa for that?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "My doctor says my iron is low, but the tablets upset my stomach. Would taking them with food help, or does that stop them from working?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "I'm making a starter for eight people on Saturday and two of them are vegan. What can I prepare the day before that won't go soggy?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "Our five-a-side match was moved to Tuesday and now we are two players short. Does anyone know a goalkeeper who would turn out at short notice?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "Could we agree on a rule for the office thermostat? Half the team is wearing coats while the other half has the window open.",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "The tomatoes on my balcony have yellow leaves at the bottom and brown spots on top. Am I watering too much, or is it a disease?",
+    "answers": []
+  },
+  {
+    "set": "read",
+    "group": "unrelated-long",
+    "question": "Our cat has started to scratch the new sofa even though there is a post right next to it. I'd like to know how to train her out of it",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "Eastgate depot map for colour blind passengers",
+    "answers": ["buses-2/2"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "how many moves behind is the junior board",
+    "answers": ["chess-1/3"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "Which exchange rate for freelance team bills?",
+    "answers": ["invoices-1/2"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "Can we rescue soaked reading hall books?",
+    "answers": ["library-1/1"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "How are stars labelled in the north dome?",
+    "answers": ["telescope-0/3"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-short",
+    "question": "allergen labels wasting half the sheet",
+    "answers": ["OPS-25"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "Some of the pictures from the open night came out smeared, about one in ten. What was causing it, and what do we do these days to prevent it?",
+    "answers": ["telescope-2/0", "telescope-2/decision"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "A councillor asked whether the displays could simply leave out any bus we can't track live. Did we consider that, and is the reason we said no still true?",
+    "answers": ["buses-0/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "A parent asked me why players get a few extra seconds with each move in all our groups. What exactly is the rule, and what was it meant to avoid?",
+    "answers": ["chess-2/decision"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "Couldn't riders just text us when there is nowhere left to park a bike? I have a feeling this came up before, so tell me what the objection was",
+    "answers": ["bicycles-0/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "Could the system send whoever is at the microphone an email when playback dies? Someone must have suggested it already, so I'd like to know what came of it.",
+    "answers": ["radio-2/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "The print shop is annoyed that we chased them over a bill that had already been paid. What was wrong with the timing, and when do those messages go out now?",
+    "answers": ["invoices-2/3", "invoices-2/decision"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "Other towns have scrapped fines for overdue books completely. Did we look at doing the same, and is there any chance of the answer changing later?",
+    "answers": ["library-0/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "The hall manager says they never know when we have booked a rehearsal. How are we supposed to keep their calendar and ours in step these days?",
+    "answers": ["orchestra-0/decision"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "What happened to the idea of walking groups up the clock tower with a guide and doing without the lift? I need the reason for a grant application.",
+    "answers": ["museum-0/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "We could skip the evening admin by guessing from past sales how much bread each shop needs. Did we ever work that way, and how did it turn out?",
+    "answers": ["bakery-2/alternative"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "We are thinking of dropping helmet lending at all the bike stations next season. How often did anyone actually borrow one, and did they come back?",
+    "answers": ["bicycles-0/3", "bicycles-1/3", "bicycles-2/3"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "After that hot weekend my rye starter smells like nail varnish and I'm tempted to bin it. Can it be saved, and how long would that take?",
+    "answers": ["bakery-0/0"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "I'm doing the logistics for the spring tour. Will everyone fit in the van along with the harp, and why is the Lisbon date showing the wrong hour?",
+    "answers": ["orchestra-1/3", "OPS-23"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-long",
+    "question": "The app sent me to the ferry pier to return my bike, and every slot was taken when I arrived. What makes it think there is room?",
+    "answers": ["bicycles-2/1"]
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "What does a day ticket for the buses cost from Mill Lane, and do children travel free?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "Who conducts the brass section at the moment, and when does their contract run out?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "How many visitors came to the telescope open night, and did we have to turn anyone away?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "Someone at the desk wants to know which days the reading hall is shut over the holidays.",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "I need the name of whoever donated the largest model in the ship gallery, and the year it arrived.",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "missing-near",
+    "question": "Did we agree thirty or sixty days for paying the freelance team, and who signed that contract?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-short",
+    "question": "best way to descale a kettle",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-short",
+    "question": "What vaccines do I need for Kenya?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-short",
+    "question": "stretches for a stiff lower back",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-short",
+    "question": "How long do boiled eggs keep?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-short",
+    "question": "who keeps taking my desk chair",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "We are repainting the bedroom and my partner wants dark green. Will it make a small room feel smaller, and how many coats would we need?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "Our dishwasher finishes its cycle but leaves a puddle at the bottom. Is the drain blocked, or does the whole pump need replacing?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "We land in Tokyo at five in the morning and the hotel won't let us in until three. Where could we rest with two tired kids?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "I've been waking at four every night since I changed jobs. Is giving up coffee after lunch enough, or should I speak to a doctor about it?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "I have six hungry guests arriving for brunch at ten and no buttermilk for the pancakes. What can I use instead without a trip to the shop?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "I signed up for a half marathon in April and have never run more than five kilometres. Is twelve weeks of training long enough for a beginner?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "Friday is my manager's last day and nobody has organised a card. Who can collect money quickly, and what sort of leaving present is usual",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "Something is digging up my flower bulbs at night and leaving holes across the lawn. Could it be a badger, and how do I keep it out?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "unrelated-long",
+    "question": "The puppy barks as soon as we close the front door behind us. For how long should we leave him alone at first, and does a treat help?",
+    "answers": []
+  },
+  {
+    "set": "unread",
+    "group": "answerable-loose",
+    "question": "My dad mixes up red and green. Would he cope with our diagram of the network?",
+    "answers": ["buses-0/2"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-loose",
+    "question": "Is lending out protective headgear worth the trouble?",
+    "answers": ["bicycles-0/3"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-loose",
+    "question": "A pipe burst above a shelf and the novels are soaked. What now?",
+    "answers": ["library-0/1"]
+  },
+  {
+    "set": "unread",
+    "group": "answerable-loose",
+    "question": "Did asking everyone to keep silent scare people away?",
+    "answers": ["library-0/3"]
+  }
+]

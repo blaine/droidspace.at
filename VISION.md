@@ -59,9 +59,11 @@ at the test result should reveal the issue too.
 
 A reference should identify the source independently of its display name
 or current URL, distinguish an exact revision from a changing resource and
-preserve who made the connection. Each source keeps its own permissions.
-A link must not grant access or silently copy private material into a Space.
-A missing or inaccessible source should leave a visible gap.
+preserve who made the connection. Teams choose what belongs in their Space.
+A reference uses the reader's source permissions. A capture preserves the
+selected content under the Space's sharing policy, even if the original
+disappears. The reader should distinguish a captured observation from a
+current source lookup and make missing evidence visible.
 
 ## Interoperability
 

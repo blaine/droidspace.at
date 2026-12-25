@@ -88,9 +88,14 @@ test('the reader refuses to attribute an edited parent to an earlier answer', as
   }
   assert.equal((await read([title, q, pinned])).gaps.length, 0)
   assert.equal((await read([title, pinned])).gaps.length, 1)
-  await assert.rejects(read([title, q, answer]), /Revision mismatch/)
-  await assert.rejects(
-    read([title, row(question, { ...text, text: 'Changed' }), pinned]),
-    /Revision mismatch/,
-  )
+  const edited = row(question, { ...text, text: 'Changed' })
+  for (const [parent, reply] of [
+    [q, answer],
+    [edited, pinned],
+  ]) {
+    const { excluded, snapshot } = await read([title, parent, reply])
+    const { repo, collection, rkey } = reply
+    assert.deepEqual(excluded, [{ repo, collection, rkey, reason: 'revision' }])
+    assert.equal(snapshot.records.length, 2)
+  }
 })

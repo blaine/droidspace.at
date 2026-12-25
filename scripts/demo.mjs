@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { archive } from '../src/archive.mjs'
 import { why } from '../src/why.mjs'
-import { command } from '../src/commands.mjs'
+import { dispatch } from '../src/dispatch.mjs'
 import { network } from '../test/network.mjs'
 import { withFix } from '../test/git.mjs'
 
@@ -20,17 +20,19 @@ const repo = 'https://example.invalid/reconnect.git'
 try {
   await withFix(async (cwd, oid) => {
     const act = (person, args, text = '') =>
-      command(
+      dispatch(
         args,
         person,
         {
           space,
+          identifier: person.did,
           role: person === alice ? 'owner' : person === bob ? 'writer' : 'reader',
         },
         {
           cwd,
           stateDir: join(dir, person === alice ? 'a' : person === bob ? 'b' : 'c'),
           input: async () => text,
+          lenses: async () => [],
         },
       )
     async function publish(person, args, text) {
@@ -56,8 +58,8 @@ try {
     const prior = await act(bob, ['prior', 'dropped', 'notification'])
     assert.equal(prior.items[0].thread.id, first.threadId)
     const found = await act(bob, ['search', 'dropped', 'notification'])
-    assert.equal(found.items[0].id, first.answerId)
-    console.log('2. Bob finds Alice’s evidence:', found.items[0].text)
+    assert.equal(found.matches[0].id, first.answerId)
+    console.log('2. Bob finds Alice’s evidence:', found.matches[0].text)
     const fix = await publish(
       bob,
       ['share', 'fix', 'first'],

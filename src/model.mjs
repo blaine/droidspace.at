@@ -1,4 +1,5 @@
 import { collectionsFor, legacyNamespace, collectionsForType } from './namespace.mjs'
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
 import threadSchema from './thread.json' with { type: 'json' }
@@ -114,6 +115,31 @@ export function ref(space, { repo, collection, rkey }) {
 }
 export function identity({ space, repo, collection, rkey }) {
   return JSON.stringify([space, repo, collection, rkey])
+}
+export const recordId = (target) =>
+  createHash('sha256')
+    .update(JSON.stringify(identity(target)))
+    .digest('hex')
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+export const builtinLens = (name) => ({
+  version: 1,
+  digest: hash(['droidspace-memory', name, 1]),
+})
+// This is an exact locator, not a capability. Resolve only by recomputing
+// against an independently authorized view with the same reader semantics.
+export function cite(location, lens, { anchor, field, text }) {
+  return (
+    'dsc1_' +
+    hash([
+      'droidspace-passage/1',
+      identity(location),
+      location.cid,
+      lens.digest,
+      field,
+      anchor,
+      text,
+    ])
+  )
 }
 function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0

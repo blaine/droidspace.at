@@ -1,0 +1,78 @@
+query CaptureThread($owner: String!, $repo: String!, $number: Int!, $discussion: Boolean!) {
+  repository(owner: $owner, name: $repo) {
+    id
+    issue(number: $number) @skip(if: $discussion) {
+      __typename
+      id
+      number
+      title
+      body
+      author {
+        ...Identity
+      }
+      comments(first: 100) {
+        totalCount
+        pageInfo {
+          ...Page
+        }
+        nodes {
+          id
+          body
+          isMinimized
+          author {
+            ...Identity
+          }
+        }
+      }
+    }
+    discussion(number: $number) @include(if: $discussion) {
+      __typename
+      id
+      number
+      title
+      body
+      author {
+        ...Identity
+      }
+      comments(first: 100) {
+        totalCount
+        pageInfo {
+          ...Page
+        }
+        nodes {
+          ...Comment
+          replies(first: 100) {
+            totalCount
+            pageInfo {
+              ...Page
+            }
+            nodes {
+              ...Comment
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment Page on PageInfo {
+  hasNextPage
+  hasPreviousPage
+}
+
+fragment Identity on Actor {
+  login
+  ... on Node {
+    id
+  }
+}
+
+fragment Comment on DiscussionComment {
+  id
+  body
+  isMinimized
+  author {
+    ...Identity
+  }
+}

@@ -1,3 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { catalogCommand } from '../src/catalog-command.mjs'
+import { compileLenses } from '../src/lenses.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
@@ -6,7 +11,8 @@ import { network } from './network.mjs'
 import { createConsole } from '../web/server.mjs'
 
 import { bindProject } from '../src/client.mjs'
-import { collections, pin } from '../src/wire.mjs'
+import { SpaceClient } from '@atproto/lex-space'
+import { collections, pin, project } from '../src/wire.mjs'
 import { identity } from '../src/model.mjs'
 
 const origin = 'https://console.example.org'
@@ -106,10 +112,26 @@ test(
       value: pin({ ...value, thread, createdAt, citations: [response] }, revisions),
     }))
     await bob.open(space).publish(rows, () => true)
+    await SpaceClient.openSpace(project, space, { agent: bob.agent }).createRecord(
+      { $type: collections[1], createdAt, text: 'Never repeated' },
+      'broken',
+      { validate: false },
+    )
     await processAll()
-    const browser = await start(t, { demo })
+    const dir = await mkdtemp(join(tmpdir(), 'ds-browser-lens-'))
+    t.after(() => rm(dir, { recursive: true, force: true }))
+    const lensFile = join(dir, 'lenses.json')
+    const install = (lenses) => writeFile(lensFile, JSON.stringify({ version: 1, lenses }))
+    await install([])
+    const browser = await start(t, { demo, lensFile })
     const b = browser()
-    for (const asset of ['history.js', 'history.css'])
+    for (const asset of [
+      'history.js',
+      'history.css',
+      'explorer.js',
+      'explorer.css',
+      'src/recall.mjs',
+    ])
       assert.equal((await b.visit('/' + asset)).status, 200)
     assert.equal((await b.visit('/api/history', {})).status, 401)
     await b.state()
@@ -136,6 +158,74 @@ test(
     assert.equal(r.data.reader, carol.did)
     assert.equal(r.data.space, space)
     assert.equal(r.data.untrusted, true)
+    assert.equal(r.data.omitted, 1)
+    const [lost] = r.data.leftOut
+    assert.deepEqual([lost.repo, lost.rkey, lost.reason], [bob.did, 'broken', 'invalid'])
+    assert(!r.raw.includes('Never repeated'))
+    for (const body of [{ path: 'any' }, { space }, { lenses: [] }]) {
+      assert.equal((await b.visit('/api/memory', body)).status, 400)
+    }
+    assert.equal((await b.visit('/api/memory', {}, { 'x-csrf-token': 'bad' })).status, 403)
+    // A second independently shaped app. Start the browser first and install
+    // only a data file after publication. No connector code on the reader.
+    const collection = 'org.example.delivery.run'
+    const spec = {
+      collection,
+      version: 1,
+      when: { path: 'schema', equals: 3 },
+      kind: 'run',
+      title: 'pipeline',
+      losses: ['Logs omitted.'],
+      passages: [{ field: 'outcome', anchor: 'job.id', text: 'job.result' }],
+    }
+    const [lens] = compileLenses({ version: 1, lenses: [spec] })
+    const row = {
+      $type: collection,
+      schema: 3,
+      pipeline: 'Shipping',
+      job: { id: 'lint', result: 'Static checks passed' },
+      log: 'hidden diagnostic',
+    }
+    await bob.open(space).createAdditional(lens.schema, 'nightly', row, () => true)
+    await processAll()
+    const before = await b.ok('memory', {})
+    assert(!JSON.stringify(before).includes('Shipping'))
+    await install([spec])
+    const loaded = await b.visit('/api/memory', {})
+    assert.equal(loaded.status, 200, loaded.raw)
+    assert.equal(loaded.headers['cache-control'], 'no-store')
+    assert(!loaded.raw.includes('hidden diagnostic'))
+    const run = loaded.data.resources.find((r) => r.kind === 'run')
+    assert.equal(run.ref.repo, bob.did)
+    assert.equal(run.title, 'Shipping')
+    assert.equal(run.passages[1].text, row.job.result)
+    assert.match(run.passages[1].citation, /^dsc1_/)
+    await install([])
+    assert(!JSON.stringify(await b.ok('memory', {})).includes(run.passages[1].citation))
+    // No reader configuration change or browser restart. Exercise a third
+    // party collection over HTTP, including failure to resolve after disable.
+    async function change(account, role, args) {
+      const session = { identifier: account.did, role, space }
+      const send = (flags) =>
+        catalogCommand(account, session, [...args, ...flags], () =>
+          JSON.stringify({ version: 1, lenses: [spec] }),
+        )
+      const { approval } = await send([])
+      await send(['--approve', approval])
+      await processAll()
+    }
+    await change(bob, 'publisher', ['publish'])
+    assert(!(await b.ok('memory', {})).resources.some((item) => item.kind === 'run'))
+    await change(alice, 'curator', ['enable', bob.did, lens.digest])
+    const shared = await b.ok('memory', {})
+    assert.equal(shared.catalog.entries[0].status, 'enabled')
+    const resource = shared.resources.find((item) => item.kind === 'run')
+    assert.equal(resource.lens.publisher, bob.did)
+    assert.equal(resource.passages[1].citation, run.passages[1].citation)
+    assert(!JSON.stringify(shared).includes('hidden diagnostic'))
+    await change(alice, 'curator', ['disable', collection])
+    assert(!(await b.ok('memory', {})).resources.some((item) => item.kind === 'run'))
+    await install([spec])
     const { items } = r.data
     const answer = items.find((i) => i.speaker === 'assistant')
     assert.equal(answer.text, '<script>untrusted()</script>')
@@ -154,7 +244,7 @@ test(
     assert.ok(!(await b.ok('history', {})).items.some((i) => i.ref.repo === bob.did))
     await owner.remove(carol.did)
     await processAll()
-    for (const op of ['access', 'history']) {
+    for (const op of ['access', 'history', 'memory']) {
       const denied = await b.visit('/api/' + op, {})
       assert.equal(denied.status, 403)
       assert.ok(!denied.raw.includes('Private incident'))
@@ -188,6 +278,12 @@ test(
       open: () => ({
         members: async () => [{ did, read: true, write: true }],
         snapshot: () => load(),
+        snapshotWithCollections: async () => ({
+          members: [{ did, read: true, write: true }],
+          result: await load(),
+          additional: [],
+          invalid: 0,
+        }),
       }),
     })
     const recent = {
@@ -205,34 +301,35 @@ test(
       recent,
       clock: () => now,
     })
-    for (const loss of ['logout', 'expiry', 'switch']) {
-      const b = browser()
-      await b.state()
-      await b.ok('login', { service, role: 'owner', target: 'review' })
-      await b.visit('/oauth/callback?code=test')
-      await b.state()
-      load = async () => ({ snapshot: { space: space + 'other', records: [] } })
-      assert.equal((await b.visit('/api/history', {})).status, 502)
-      const started = Promise.withResolvers(),
-        done = Promise.withResolvers()
-      load = () => {
-        started.resolve()
-        return done.promise
+    for (const mode of ['history', 'memory'])
+      for (const loss of ['logout', 'expiry', 'switch']) {
+        const b = browser()
+        await b.state()
+        await b.ok('login', { service, role: 'owner', target: 'review' })
+        await b.visit('/oauth/callback?code=test')
+        await b.state()
+        load = async () => ({ snapshot: { space: space + 'other', records: [] } })
+        assert.equal((await b.visit('/api/history', {})).status, 502)
+        const started = Promise.withResolvers(),
+          done = Promise.withResolvers()
+        load = () => {
+          started.resolve()
+          return done.promise
+        }
+        const reading = b.visit('/api/' + mode, {})
+        await started.promise
+        if (loss !== 'expiry') await b.ok(loss, {})
+        else now += 31 * 60000
+        done.resolve({ snapshot: { space, records: [] }, revisions: new Map() })
+        const result = await reading
+        assert.equal(result.status, 401)
+        assert.ok(!result.data.items)
+        if (loss === 'switch') {
+          const directory = await b.state()
+          assert.equal(directory.identity, did)
+          assert.equal(directory.account, null)
+          assert.equal((await b.visit('/api/history', {})).status, 403)
+        }
       }
-      const reading = b.visit('/api/history', {})
-      await started.promise
-      if (loss !== 'expiry') await b.ok(loss, {})
-      else now += 31 * 60000
-      done.resolve({ snapshot: { space, records: [] }, revisions: new Map() })
-      const result = await reading
-      assert.equal(result.status, 401)
-      assert.ok(!result.data.items)
-      if (loss === 'switch') {
-        const directory = await b.state()
-        assert.equal(directory.identity, did)
-        assert.equal(directory.account, null)
-        assert.equal((await b.visit('/api/history', {})).status, 403)
-      }
-    }
   },
 )

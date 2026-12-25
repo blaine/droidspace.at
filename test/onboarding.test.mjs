@@ -1,3 +1,4 @@
+import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -110,7 +111,7 @@ test(
       submit(reviewed, { ...draft, reply: 'Different' }),
       /Preview again/,
     )
-    await assert.rejects(run('reader', share, draft), /Writer access/)
+    await assert.rejects(run('reader', share, draft), /Writer login/)
     assert.deepEqual((await run('reader', ['threads'])).items, [])
 
     const result = await submit(reviewed)

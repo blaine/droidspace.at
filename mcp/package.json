@@ -1,6 +1,6 @@
 {
   "name": "droidspace-mcp",
-  "version": "0.10.0-preview.16",
+  "version": "0.10.0-preview.17",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test protocol.test.mjs"
+    "test": "node --test *.test.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3"
