@@ -2,16 +2,29 @@
 // must not stop anyone else, so a write asks only about what it needs. Nothing
 // here repeats what a record says. Reasons are these fixed words.
 import { identity, recordId, ref } from './model.mjs'
+import { time } from './limit.mjs'
 import { retryable, UsageError } from './refusal.mjs'
 
 const records = {
   invalid: 'it is malformed',
-  revision: 'it names a revision that its target does not have',
   'cross-thread': 'it replies across conversations',
 }
 const writers = {
+  'too-many-requests': 'a server got too many requests and answers no more for now',
   unavailable: 'their server cannot be read now',
   'too-large': 'their records exceed the size limit',
+  // Only ever the reader's own account.
+  unlisted: "the Space's server doesn't list it as a writer",
+}
+// What helps. More records than fit won't fit later either.
+function again(reason, rows, can, most = () => Infinity) {
+  if (reason === 'too-large')
+    return ' Trying again does not help. Whoever shared them can run droidspace withdraw list to see what takes the room, and take back what nobody needs.'
+  if (reason === 'unavailable') return ' Try again later.'
+  if (reason === 'unlisted')
+    return ' Its records still exist. Try again later. If that does not help, a new message from this account gets it listed again, with all of them.'
+  const times = rows.map((row) => Math.min(row.retryAfter ?? 0, most(row)))
+  return ` In ${time(Math.max(...times))}, the same request can ${can}.`
 }
 const idOf = ({ snapshot }, row) => recordId(ref(snapshot.space, row))
 
@@ -32,6 +45,175 @@ export function leftOut(result, limit = 20) {
       return { ...location, ...(row.collection && { id: idOf(result, row) }), reason }
     })
 }
+// One writer's server can ask for a day. Nobody else has to wait that long, because the
+// answer still has the rest, so `about` says an hour at most. `retryAfter` is what it said.
+const longestWait = 3600
+// First what to do now. A model that read only when to ask again waited, and answered nothing.
+const goOn = ' Answer now with what is here, and say what may be missing.'
+const listed =
+  ' unmapped lists the kinds of records that get their rules for reading from there.'
+// For every answer that lacks whole writers, because what it doesn't find may be theirs.
+// A bad record is no reason to try again, so `omitted` only counts those.
+export function incomplete(result, limit = 5) {
+  const rows = (result?.excluded ?? []).filter((row) => !row.collection)
+  if (!rows.length) return {}
+  // The reader's own records are worth the whole wait.
+  const most = (row) => (row.repo === result.ownLimit ? Infinity : longestWait)
+  const about = Object.keys(writers)
+    .map((reason) => [reason, rows.filter((row) => row.reason === reason)])
+    .filter(([, found]) => found.length)
+    .map(([reason, found]) => {
+      const count =
+        reason === 'unlisted'
+          ? 'this account'
+          : found.length === 1
+            ? '1 writer'
+            : found.length + ' writers'
+      const now = reason === 'too-many-requests' ? goOn : ''
+      const why = writers[reason] + '.' + now + again(reason, found, 'show more', most)
+      return `Everything by ${count} is missing here, because ${why}`
+    })
+    .join(' ')
+  const { unmapped = [] } = result
+  const more = {
+    ...(rows.length > limit && { total: rows.length }),
+    ...(unmapped.length && { unmapped }),
+  }
+  const mapping = unmapped.length
+    ? listed + " Those can't be read now either, whoever shared them."
+    : ''
+  return {
+    incomplete: { about: about + mapping, writers: rows.slice(0, limit), ...more },
+  }
+}
+// The console shows it to somebody who asked nothing and has nothing to answer.
+export const forPeople = ({ incomplete: told, ...view }) => ({
+  ...view,
+  ...(told && { incomplete: { ...told, about: told.about.replace(goOn, '') } }),
+})
+// A local mapping reads its kind without the project's. It can't bring back words that
+// the choice for an app holds back.
+function kindsWith({ unmapped = [], limited = [], ...rest }, lenses) {
+  const local = new Set(lenses.map((lens) => lens.collection.toLowerCase()))
+  const reads = (kind) => local.has(kind.toLowerCase())
+  const kinds = [...unmapped.filter((kind) => !reads(kind)), ...limited.filter(reads)]
+  return {
+    ...rest,
+    ...(kinds.length && { unmapped: kinds.sort() }),
+    ...(limited.length && { limited }),
+  }
+}
+/** The same read for somebody with these local mappings. Doing it twice changes nothing. */
+export const withLocal = (result, lenses) => ({
+  ...kindsWith(result, lenses),
+  ...(result.former && { former: kindsWith(result.former, lenses) }),
+})
+/** An account whose reads know the local mappings, for the answers that don't use them. */
+export function knowingLocal(account, load) {
+  const told = async (result) => {
+    const lacks = [result, result?.former].some((r) => r?.unmapped || r?.limited)
+    // Whoever has a broken file can still read messages. What needs the file says so.
+    return lacks ? withLocal(result, await load().catch(() => [])) : result
+  }
+  const open = (...at) => {
+    const project = account.open(...at)
+    return {
+      ...project,
+      snapshot: async (...args) => await told(await project.snapshot(...args)),
+      async snapshotWithCollections(...args) {
+        const found = await project.snapshotWithCollections(...args)
+        return { ...found, result: await told(found.result) }
+      },
+    }
+  }
+  return { ...account, open }
+}
+const enumerated = (names) =>
+  names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names.at(-1) : names[0]
+// What people call the records of our own apps.
+const called = {
+  'at.droidspace.linear.issue': 'issues from Linear',
+  'at.droidspace.github.conversation': 'pull requests or issues from GitHub',
+}
+/** That there are no records of these kinds, up to the verb, which has two forms. */
+export function noneOf(kinds, are, arent) {
+  const names = kinds.map((kind) => called[kind] ?? kind)
+  if (kinds.every((kind) => called[kind])) return `No ${names.join(' and no ')} ${are}`
+  const some = enumerated(names.slice(0, 3))
+  return kinds.length === 1
+    ? `Records of the kind ${some} ${arent}`
+    : `Records of ${kinds.length} kinds, ${kinds.length > 3 ? 'such as ' : ''}${some}, ${arent}`
+}
+// Whether there were any such records isn't known.
+function unreadable(kinds, one) {
+  if (!kinds.length) return ''
+  const who = one
+    ? 'that account'
+    : `one ${kinds.length > 1 ? 'or more ' : ''}of these accounts`
+  return ` ${noneOf(kinds, 'can', "can't")} be read here either, whoever shared them, because the rules for reading them came from ${who}.`
+}
+// For every answer about what was shared. Whoever lost write access is hidden from
+// everyone, and another try changes nothing. Whether an account had taken its records back
+// before isn't known here. Only the owner's reads name the accounts.
+export function formerWriters(result, limit = 5) {
+  const { total, accounts, own, unmapped = [] } = result?.former ?? {}
+  if (!total) return {}
+  const one = total === 1
+  const who = one ? '1 account that' : total + ' accounts that'
+  const [mine, among] = [
+    " It is the account you're reading with.",
+    " The account you're reading with is one of them.",
+  ]
+  const you = own ? (one ? mine : among) : ''
+  const about = `${who} shared here lost write access.${you} Nothing ${one ? 'it' : 'they'} shared is shown, so a later correction may be missing.${unreadable(unmapped, one)}`
+  const more = {
+    ...(unmapped.length && { unmapped }),
+    ...(accounts && { accounts: accounts.slice(0, limit) }),
+  }
+  return { formerWriters: { total, about, ...more } }
+}
+// Beside an answer that found nothing.
+export const inconclusive = (view, note) =>
+  view.incomplete
+    ? `This read was incomplete, so what you look for may still be there. ${note}`
+    : note
+
+// For an error. It has only words, so it counts what an answer lists. Nothing is here to
+// answer with, and what somebody wants to share may need what is missing.
+function inWords({ about, unmapped = [] }) {
+  const { length } = unmapped
+  const kinds =
+    length === 1 ? '1 kind of records gets its' : length + ' kinds of records get their'
+  return about.replace(goOn, '').replace(listed, ` ${kinds} rules for reading from there.`)
+}
+
+// For something that is not in a view. If the view lacks anything, it may only be out
+// of reach for now. That comes first, or a reader takes it for missing.
+const explained = new WeakSet()
+export const saysWhy = (error) => explained.has(error)
+export function outOfReach(error, view) {
+  // It may be by someone whose records nobody gets any more. Another try won't help.
+  const { formerWriters: gone } = view.former ? formerWriters(view) : view
+  if (gone) error.message += ' ' + gone.about
+  if (!view.omitted) return error
+  const { incomplete: reason } = view.excluded ? incomplete(view) : view
+  if (reason) {
+    error.message = `${inWords(reason)} That can include what you asked for. Otherwise: ${error.message}`
+    explained.add(error)
+  }
+  return retryable(error)
+}
+// What was approved covers records that this read may lack. Then it can't tell whether
+// anything changed.
+export function incomparable(error, result) {
+  const { incomplete: reason } = incomplete(result)
+  if (!reason) return error
+  const now = new UsageError(
+    `This read was incomplete, so it can't be compared with what was approved. ${inWords(reason)} If that doesn't help, run it without --approve for a new preview.`,
+  )
+  explained.add(now)
+  return retryable(now)
+}
 // For a preview. Never part of an approval, or anyone could void a review by
 // adding a bad record.
 export const omission = (result) =>
@@ -40,6 +222,7 @@ export const omission = (result) =>
         omitted: result.omitted,
         omittedNotice:
           'Some records or writers are left out of this view. Run droidspace brief with a reader, writer or owner login to list them.',
+        ...incomplete(result),
       }
     : {}
 
@@ -53,12 +236,14 @@ export function absent(result, { id, repo }) {
       `Record ${id} by ${row.repo} is left out of this Space because ${records[row.reason]}.`,
     )
   const writer = excluded.find((e) => !e.collection && e.repo === repo)
-  if (writer)
-    return retryable(
-      new UsageError(
-        `This needs a record by ${repo}, but ${writers[writer.reason]}. Try again later.`,
-      ),
+  if (writer) {
+    const next = again(writer.reason, [writer], 'work')
+    const error = new UsageError(
+      `This needs a record by ${repo}, but ${writers[writer.reason]}.${next}`,
     )
+    explained.add(error)
+    return retryable(error)
+  }
 }
 // A key made from a record's content has something else under it. It may be a record
 // that this view leaves out. Never pass it for a repeat.
@@ -68,6 +253,14 @@ export const taken = (ref) =>
   )
 export function requireWriter(result, repo) {
   const error = absent(result, { repo })
+  if (error) throw error
+}
+// Before a write that needs its account's records only to know whether a key is free.
+// An unlisted account has to be able to write, because that gets it listed again. Its own
+// server refuses a second record under the same key.
+export function requireKey(result, at) {
+  const unlisted = (e) => !e.collection && e.repo === at.repo && e.reason === 'unlisted'
+  const error = !result?.excluded?.some(unlisted) && absent(result, at)
   if (error) throw error
 }
 

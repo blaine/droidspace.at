@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
 import { once } from 'node:events'
+import { whole } from './two-lines.mjs'
 import { network } from './network.mjs'
 import { createConsole } from '../web/server.mjs'
 
@@ -55,9 +56,12 @@ async function start(t, config) {
               .setEncoding('utf8')
               .on('data', (d) => (raw += d))
               .on('end', () => {
-                const data = res.headers['content-type']?.startsWith('application/json')
+                const type = res.headers['content-type'] ?? ''
+                const data = type.startsWith('application/json')
                   ? JSON.parse(raw)
-                  : raw
+                  : type.startsWith('application/x-ndjson')
+                    ? whole(raw)
+                    : raw
                 if (data.csrf) csrf = data.csrf
                 resolve({ data, status: res.statusCode, headers: res.headers, raw })
               })
@@ -154,7 +158,7 @@ test(
       assert.equal((await b.visit('/api/history', body)).status, 400)
     const r = await b.visit('/api/history', {})
     assert.equal(r.status, 200, r.raw)
-    assert.equal(r.headers['cache-control'], 'no-store')
+    assert.equal(r.headers['cache-control'], 'no-store, no-transform')
     assert.equal(r.data.reader, carol.did)
     assert.equal(r.data.space, space)
     assert.equal(r.data.untrusted, true)
@@ -163,9 +167,9 @@ test(
     assert.deepEqual([lost.repo, lost.rkey, lost.reason], [bob.did, 'broken', 'invalid'])
     assert(!r.raw.includes('Never repeated'))
     for (const body of [{ path: 'any' }, { space }, { lenses: [] }]) {
-      assert.equal((await b.visit('/api/memory', body)).status, 400)
+      assert.equal((await b.visit('/api/history', body)).status, 400)
     }
-    assert.equal((await b.visit('/api/memory', {}, { 'x-csrf-token': 'bad' })).status, 403)
+    assert.equal((await b.visit('/api/history', {}, { 'x-csrf-token': 'bad' })).status, 403)
     // A second independently shaped app. Start the browser first and install
     // only a data file after publication. No connector code on the reader.
     const collection = 'org.example.delivery.run'
@@ -188,20 +192,24 @@ test(
     }
     await bob.open(space).createAdditional(lens.schema, 'nightly', row, () => true)
     await processAll()
-    const before = await b.ok('memory', {})
+    const before = (await b.ok('history', {})).memory
     assert(!JSON.stringify(before).includes('Shipping'))
     await install([spec])
-    const loaded = await b.visit('/api/memory', {})
+    const loaded = await b.visit('/api/history', {})
     assert.equal(loaded.status, 200, loaded.raw)
-    assert.equal(loaded.headers['cache-control'], 'no-store')
+    assert.equal(loaded.headers['cache-control'], 'no-store, no-transform')
     assert(!loaded.raw.includes('hidden diagnostic'))
-    const run = loaded.data.resources.find((r) => r.kind === 'run')
+    const run = loaded.data.memory.resources.find((r) => r.kind === 'run')
     assert.equal(run.ref.repo, bob.did)
     assert.equal(run.title, 'Shipping')
     assert.equal(run.passages[1].text, row.job.result)
     assert.match(run.passages[1].citation, /^dsc1_/)
     await install([])
-    assert(!JSON.stringify(await b.ok('memory', {})).includes(run.passages[1].citation))
+    assert(
+      !JSON.stringify((await b.ok('history', {})).memory).includes(
+        run.passages[1].citation,
+      ),
+    )
     // No reader configuration change or browser restart. Exercise a third
     // party collection over HTTP, including failure to resolve after disable.
     async function change(account, role, args) {
@@ -215,17 +223,46 @@ test(
       await processAll()
     }
     await change(bob, 'publisher', ['publish'])
-    assert(!(await b.ok('memory', {})).resources.some((item) => item.kind === 'run'))
+    assert(
+      !(await b.ok('history', {})).memory.resources.some((item) => item.kind === 'run'),
+    )
     await change(alice, 'curator', ['enable', bob.did, lens.digest])
-    const shared = await b.ok('memory', {})
+    const shared = (await b.ok('history', {})).memory
     assert.equal(shared.catalog.entries[0].status, 'enabled')
     const resource = shared.resources.find((item) => item.kind === 'run')
     assert.equal(resource.lens.publisher, bob.did)
     assert.equal(resource.passages[1].citation, run.passages[1].citation)
     assert(!JSON.stringify(shared).includes('hidden diagnostic'))
     await change(alice, 'curator', ['disable', collection])
-    assert(!(await b.ok('memory', {})).resources.some((item) => item.kind === 'run'))
+    assert(
+      !(await b.ok('history', {})).memory.resources.some((item) => item.kind === 'run'),
+    )
     await install([spec])
+    // One of them cites another revision of the answer than the one that is there.
+    await SpaceClient.openSpace(project, space, { agent: bob.agent }).createRecord(
+      {
+        ...rows[0].value,
+        text: 'Retry twice',
+        citations: [{ ...response, cid: revisions.get(identity(thread)) }],
+      },
+      'changed',
+    )
+    await processAll()
+    // The page makes the same resources of the messages as the commands do.
+    const { messagesOf } = await import('../web/ui/history.js')
+    const { memory } = await import('../src/memory.mjs')
+    const again = await b.ok('history', {})
+    const { resources } = await memory(bob.open(space), space)
+    const native = JSON.parse(
+      JSON.stringify(resources.filter((made) => made.source === 'droidspace')),
+      // Nothing on the page shows it.
+      (key, value) => (key === 'gitLinkIds' ? undefined : value),
+    )
+    const byId = (list) => list.toSorted((x, y) => x.id.localeCompare(y.id))
+    const edges = native.flatMap((made) => made.relations)
+    assert.equal(edges.filter((edge) => edge.changed && edge.thereNow).length, 1)
+    assert(native.some((made) => made.followups) && native.some((made) => !made.speaker))
+    assert.deepEqual(JSON.parse(JSON.stringify(byId(messagesOf(again)))), byId(native))
     const { items } = r.data
     const answer = items.find((i) => i.speaker === 'assistant')
     assert.equal(answer.text, '<script>untrusted()</script>')
@@ -244,7 +281,7 @@ test(
     assert.ok(!(await b.ok('history', {})).items.some((i) => i.ref.repo === bob.did))
     await owner.remove(carol.did)
     await processAll()
-    for (const op of ['access', 'history', 'memory']) {
+    for (const op of ['access', 'history']) {
       const denied = await b.visit('/api/' + op, {})
       assert.equal(denied.status, 403)
       assert.ok(!denied.raw.includes('Private incident'))
@@ -301,35 +338,34 @@ test(
       recent,
       clock: () => now,
     })
-    for (const mode of ['history', 'memory'])
-      for (const loss of ['logout', 'expiry', 'switch']) {
-        const b = browser()
-        await b.state()
-        await b.ok('login', { service, role: 'owner', target: 'review' })
-        await b.visit('/oauth/callback?code=test')
-        await b.state()
-        load = async () => ({ snapshot: { space: space + 'other', records: [] } })
-        assert.equal((await b.visit('/api/history', {})).status, 502)
-        const started = Promise.withResolvers(),
-          done = Promise.withResolvers()
-        load = () => {
-          started.resolve()
-          return done.promise
-        }
-        const reading = b.visit('/api/' + mode, {})
-        await started.promise
-        if (loss !== 'expiry') await b.ok(loss, {})
-        else now += 31 * 60000
-        done.resolve({ snapshot: { space, records: [] }, revisions: new Map() })
-        const result = await reading
-        assert.equal(result.status, 401)
-        assert.ok(!result.data.items)
-        if (loss === 'switch') {
-          const directory = await b.state()
-          assert.equal(directory.identity, did)
-          assert.equal(directory.account, null)
-          assert.equal((await b.visit('/api/history', {})).status, 403)
-        }
+    for (const loss of ['logout', 'expiry', 'switch']) {
+      const b = browser()
+      await b.state()
+      await b.ok('login', { service, role: 'owner', target: 'review' })
+      await b.visit('/oauth/callback?code=test')
+      await b.state()
+      load = async () => ({ snapshot: { space: space + 'other', records: [] } })
+      assert.equal((await b.visit('/api/history', {})).status, 502)
+      const started = Promise.withResolvers(),
+        done = Promise.withResolvers()
+      load = () => {
+        started.resolve()
+        return done.promise
       }
+      const reading = b.visit('/api/history', {})
+      await started.promise
+      if (loss !== 'expiry') await b.ok(loss, {})
+      else now += 31 * 60000
+      done.resolve({ snapshot: { space, records: [] }, revisions: new Map() })
+      const result = await reading
+      assert.equal(result.status, 401)
+      assert.ok(!result.data.items)
+      if (loss === 'switch') {
+        const directory = await b.state()
+        assert.equal(directory.identity, did)
+        assert.equal(directory.account, null)
+        assert.equal((await b.visit('/api/history', {})).status, 403)
+      }
+    }
   },
 )

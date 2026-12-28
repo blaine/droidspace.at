@@ -22,7 +22,9 @@ checks, excerpt validation, generation guards and final roster callback.
    `await receipts.skip(b, turnKey, stage, reason)`. The reason is one of the
    fixed categories in `plugin/skip-reason.ts`. If the binding or request is unknown,
    keep the generic notice. Never search old turns to fill missing receipts.
-2. Immediately before append, require `await receipts.begin(b, turnKey, removed)`
+2. Before the receipt, call `client.requireRoom` with what will be sent. It throws if the account
+   owns the Space and has no room, so the exchange is **skipped** and nothing was sent.
+   Immediately before append, require `await receipts.begin(b, turnKey, removed)`
    to return true. `removed` lists the categories the section's filter removed. Stop on false or storage failure. Recheck the current
    binding after awaits. A crash, timeout or error leaves **unconfirmed**.
    This includes cases where the write never reached the server.
@@ -50,7 +52,11 @@ context or starting a model. Never replay on restart, reconnect, eviction,
 re-enabling sharing or restoring access.
 
 The single local KV entry retains the 100 most recently updated receipts
-across bindings, newest first. Each stores a scope digest, opaque group
+across bindings, newest first. If there is no room for new shares, or the Space has stopped, one
+receipt counts all exchanges of a conversation that were skipped for that reason in a row. It has
+the time and turn of the last one, and `more` says how many came before it. An exchange whose
+start could not be checked gets a receipt too. If the write refuses an exchange before anything is
+sent, `await receipts.refused(b, turnKey, stage, reason)` turns **unconfirmed** into **skipped**. Each stores a scope digest, opaque group
 turn key including sequence, state and timestamp. A skipped receipt can add its
 stage and a category such as `secret` or `local-path`, never the matched text. Other receipts
 can list the categories removed before sending. These are linkable local metadata. No message, title, roster, error or content digest is stored.

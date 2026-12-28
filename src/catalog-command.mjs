@@ -2,12 +2,13 @@ import { SpaceRef, isValidRecordKey } from '@atproto/syntax'
 import { cidForLex } from '@atproto/lex-cbor'
 import { UsageError } from './commands.mjs'
 import { named } from './names.mjs'
-import { coded, given, refusal, retryable, unproven } from './refusal.mjs'
-import { absent, omission, requireWriter, taken } from './left-out.mjs'
+import { afterWrite, coded, given, refusal, retryable } from './refusal.mjs'
+import { refuseKeys } from './secrets.mjs'
+import { absent, omission, requireKey, requireWriter, taken } from './left-out.mjs'
 import { recordId } from './model.mjs'
 import { namespace } from './namespace.mjs'
 import { activeApp, appNames, applications, hold, limits, publisherOnly } from './apps.mjs'
-import { previewLens } from './lenses.mjs'
+import { faultOf, previewLens } from './lenses.mjs'
 import {
   release,
   catalog,
@@ -53,7 +54,8 @@ async function catalogSnapshot(project, space) {
     return []
   })
   requireThat(state.result.snapshot.space === space, 'Unexpected Space.')
-  return { select, members: state.members, result: state.result }
+  const { members, result, position } = state
+  return { select, members, result, position }
 }
 // The owner's selection is always readable. The release it names may not be.
 function requireRelease(result, heads, collection) {
@@ -123,7 +125,7 @@ export async function capturePolicy(account, session, collection) {
     'Use the source:' + collection + ' profile.',
   )
   const { members, select, result } = await catalogSnapshot(account.open(space), space)
-  requireWriter(result, identifier)
+  requireKey(result, { repo: identifier })
   requireThat(
     members.some((m) => m.did === identifier && m.write),
     'Writer access required.',
@@ -212,7 +214,7 @@ export async function catalogCommand(account, session, args, input, resolve = un
         ...view,
         releases: [...releases.values()].map(summary),
       }
-    requireWriter(result, did)
+    requireKey(result, { repo: did })
     requireThat(
       members.some((m) => m.did === did && m.write),
       'Writer access required.',
@@ -239,7 +241,10 @@ export async function catalogCommand(account, session, args, input, resolve = un
       const lens = registry.active.find((l) => l.collection === name)
       requireThat(lens, 'Use a source:COLLECTION profile for an enabled lens.')
       const sample = previewLens([lens], json)
-      requireThat(sample, 'Record does not match the enabled lens.')
+      if (!sample)
+        throw new UsageError(
+          `Record does not match the enabled lens: ${faultOf(lens, json) ?? 'it is not a valid record'}.`,
+        )
       for (const { target } of sample.projection.relations) {
         const reason = absent(result, { id: recordId(target), repo: target.repo })
         if (reason) throw reason
@@ -305,7 +310,7 @@ export async function catalogCommand(account, session, args, input, resolve = un
     }
     return { schema, preview, approval: hash(preview) }
   }
-  let proposal, members, result
+  let proposal, members, result, position
   if (op === 'disable') {
     requireThat(
       role === 'curator' && did === ref.spaceDid,
@@ -319,6 +324,7 @@ export async function catalogCommand(account, session, args, input, resolve = un
     proposal = state.select
     members = state.members
     result = state.result
+    position = state.position
   }
   const prepared = plan(members, proposal, result)
   if (op === 'list' || op === 'export') return prepared
@@ -327,6 +333,11 @@ export async function catalogCommand(account, session, args, input, resolve = un
     (row) => row.ref.repo === did && row.ref.rkey === preview.rkey,
   )
   await checkLast(project, schema.$type, after, existing?.ref)
+  const { rkey, value } = preview
+  if (op === 'capture' && !existing) {
+    refuseKeys(value)
+    project.requireRoom([{ collection: schema.$type, rkey, value }])
+  }
   if (!approval)
     return {
       ...preview,
@@ -337,6 +348,8 @@ export async function catalogCommand(account, session, args, input, resolve = un
       )),
       ...omission(result),
       preview: true,
+      // Not part of the approval, because every write by the account changes it.
+      ...(op === 'capture' && position && { rev: position }),
       approval: prepared.approval,
       notice:
         'All Space readers can retain the full record, including fields the lens omits. Review the writer, mapping and audience.',
@@ -384,6 +397,6 @@ export async function catalogCommand(account, session, args, input, resolve = un
     preview.installation,
   )
   // A withdrawal can come between that look and the write. One of the two sees it.
-  await unproven(() => checkLast(project, schema.$type, after, location))
+  await afterWrite(() => checkLast(project, schema.$type, after, location))
   return { ...base, created: true, ref: location }
 }

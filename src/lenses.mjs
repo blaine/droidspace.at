@@ -20,6 +20,12 @@ const pinKeys = ['space', 'repo', 'collection', 'rkey', 'cid']
 function check(ok, reason = 'Invalid data') {
   if (!ok) throw new TypeError(reason)
 }
+// What is wrong with a writer's record. It names a place that the mapping reads and
+// never what stands there, since an operator's log can keep it.
+class Fault extends TypeError {}
+function expect(ok, reason) {
+  if (!ok) throw new Fault(reason)
+}
 function plain(value) {
   return (
     value !== null &&
@@ -119,28 +125,59 @@ function label(value) {
 function rows(path) {
   return path === undefined ? (value) => [value] : selector(path)
 }
+// A sortable form of a UTC timestamp, whatever its precision. Null if it is
+// not one, including impossible dates that Date would roll over.
+export function instant(revision) {
+  const [, seconds, fraction = ''] =
+    /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(?:Z|\+00:00)$/.exec(revision) ?? []
+  const time = seconds && Date.parse(seconds + 'Z')
+  if (!time || new Date(time).toISOString().slice(0, 19) !== seconds) return null
+  return seconds + '.' + fraction.replace(/0+$/, '')
+}
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+// When a passage was written, and when it last changed. The earliest one that a mapping
+// names orders its rows.
+const times = ['createdAt', 'updatedAt']
+// What each part of a mapping has to have, and what it may have.
+const parts = {
+  lens: [
+    ['collection', 'version', 'when', 'kind', 'title', 'losses', 'passages'],
+    ['actor', 'revision', 'relations'],
+  ],
+  passage: [
+    ['field', 'anchor', 'text'],
+    ['each', 'authorId', ...times],
+  ],
+  relation: [['kind', 'target'], ['each']],
+}
+export const mappingParts = Object.fromEntries(
+  Object.entries(parts).map(([name, keys]) => [name, keys.flat()]),
+)
 function passage(map) {
-  exact(map, ['field', 'anchor', 'text'], ['each', 'authorId'])
+  exact(map, ...parts.passage)
   check(map.field !== 'title', 'Reserved field')
   return {
     rows: rows(map.each),
     field: label(map.field),
+    names: map,
     anchor: selector(map.anchor),
     text: selector(map.text),
     authorId: map.authorId === undefined ? undefined : selector(map.authorId),
+    times: times.filter((name) => map[name]).map((name) => [name, selector(map[name])]),
   }
 }
 function relation(map) {
-  exact(map, ['kind', 'target'], ['each'])
-  return { rows: rows(map.each), kind: label(map.kind), target: selector(map.target) }
+  exact(map, ...parts.relation)
+  return {
+    rows: rows(map.each),
+    names: { each: map.each, target: map.target },
+    kind: label(map.kind),
+    target: selector(map.target),
+  }
 }
 
 function compile(spec) {
-  exact(
-    spec,
-    ['collection', 'version', 'when', 'kind', 'title', 'losses', 'passages'],
-    ['actor', 'revision', 'relations'],
-  )
+  exact(spec, ...parts.lens)
   const { collection, version, when } = spec
   check(applicationCollection(collection), 'Invalid or reserved collection')
   check(Number.isSafeInteger(version) && version > 0, 'Invalid lens version')
@@ -164,70 +201,109 @@ function compile(spec) {
   // subset and the source version are validated independently below.
   const schema = l.record('any', collection, l.object({}))
 
-  function project(value) {
+  function read(value) {
+    let at = '$type'
     try {
-      if (
-        !plain(value) ||
-        data(value, '$type') !== collection ||
-        guard(value) !== when.equals
-      )
-        return null
+      expect(data(value, '$type') === collection, 'must be ' + collection)
+      at = when.path
+      expect(guard(value) === when.equals, 'must be ' + JSON.stringify(when.equals))
       let budget = maxBytes
-      const take = (value, max = 512) => {
-        const string = text(value, max)
-        budget -= Buffer.byteLength(string)
-        check(budget >= 0)
+      const take = (place, select, value, max = 512) => {
+        at = place
+        const string = select(value)
+        expect(typeof string === 'string', 'is not text')
+        expect(string.trim().length, 'is empty')
+        const size = Buffer.byteLength(string)
+        expect(size <= max, `is longer than ${max} bytes`)
+        expect(string.isWellFormed(), 'is not valid Unicode')
+        budget -= size
+        expect(budget >= 0, 'takes the text over 64 KiB')
         return string
       }
+      const entries = ({ rows, names }, max) => {
+        at = names.each
+        const list = rows(value)
+        expect(Array.isArray(list), 'is not a list')
+        expect(list.length <= max, `has more than ${max} entries`)
+        return list
+      }
+      const inside = ({ each }, i, name) => (each ? `${each}[${i}].${name}` : name)
       const passages = []
       const relations = []
       const result = {
         kind,
-        title: take(title(value), 1024),
+        title: take(spec.title, title, value, 1024),
         losses: [...losses],
         passages,
         relations,
       }
-      if (actor) result.actor = take(actor(value))
-      if (revision) result.revision = take(revision(value))
+      if (actor) result.actor = take(spec.actor, actor, value)
+      if (revision) result.revision = take(spec.revision, revision, value)
       const seen = new Set()
       for (const section of sections) {
-        const selected = array(section.rows(value), 0, 256 - passages.length)
+        const { names } = section
+        const selected = entries(section, 256 - passages.length)
+        const items = []
         for (let i = 0; i < selected.length; i++) {
           const row = data(selected, i)
-          const anchor = take(section.anchor(row))
+          const place = (name) => inside(names, i, names[name])
+          const anchor = take(place('anchor'), section.anchor, row)
           const key = section.field + ':' + anchor
-          check(!seen.has(key))
+          expect(!seen.has(key), 'is the same as in an earlier entry')
           seen.add(key)
           const item = {
             anchor,
             field: section.field,
-            text: take(section.text(row), maxBytes),
+            text: take(place('text'), section.text, row, maxBytes),
           }
-          if (section.authorId) item.authorId = take(section.authorId(row))
-          passages.push(item)
+          if (section.authorId)
+            item.authorId = take(place('authorId'), section.authorId, row)
+          for (const [name, select] of section.times) {
+            item[name] = take(place(name), select, row)
+            expect(instant(item[name]), 'is not a UTC date and time')
+          }
+          items.push(item)
         }
+        const [first] = section.times
+        if (first) items.sort((a, b) => compare(instant(a[first[0]]), instant(b[first[0]])))
+        passages.push(...items)
       }
-      check(passages.length > 0)
+      at = 'none of the parts that readers see'
+      const parts = new Set(sections.map(({ names }) => names.each ?? names.text))
+      expect(passages.length, 'is there: ' + [...parts].join(', '))
       for (const link of links) {
-        const selected = array(link.rows(value), 0, 64 - relations.length)
+        const selected = entries(link, 64 - relations.length)
         for (let i = 0; i < selected.length; i++) {
-          const raw = link.target(data(selected, i))
-          exact(raw, pinKeys)
+          const row = data(selected, i)
+          at = inside(link.names, i, link.names.target)
+          const raw = link.target(row)
+          const whole = plain(raw) && Reflect.ownKeys(raw).length === pinKeys.length
+          expect(whole && pin.matches(raw), 'is not a whole reference')
           const target = Object.fromEntries(
-            pinKeys.map((k) => [k, take(data(raw, k), 4096)]),
+            pinKeys.map((k) => [k, take(at, (from) => data(from, k), raw, 4096)]),
           )
-          check(pin.matches(target))
           relations.push({ kind: link.kind, target })
         }
       }
-      return result
-    } catch {
-      // A malformed record cannot supply a partial view or fail its siblings.
-      return null
+      return { result }
+    } catch (error) {
+      return { fault: `${at} ${error instanceof Fault ? error.message : 'is missing'}` }
     }
   }
-  return Object.freeze({ collection, version, schema, digest, project })
+  // A malformed record cannot supply a partial view or fail its siblings.
+  const project = (value) => read(value).result ?? null
+  const fault = (value) => read(value).fault ?? null
+  const fields = spec.passages.map((map) => map.field)
+  return Object.freeze({
+    collection,
+    version,
+    kind,
+    fields,
+    schema,
+    digest,
+    project,
+    fault,
+  })
 }
 
 export function compileLenses(document) {
@@ -277,6 +353,14 @@ export function previewLens(lenses, json) {
   if (!projection) return null
   const { collection, version, digest } = lens
   return { preview: true, untrusted: true, collection, version, digest, projection }
+}
+
+/** Why a mapping can't read this record, for the one who wrote it. Null if it can. */
+export function faultOf(lens, json) {
+  const value = JSON.parse(json)
+  if (!plain(value)) return 'it is not a JSON object'
+  if (members(json) !== members(JSON.stringify(value))) return 'a property is there twice'
+  return lens.fault(value)
 }
 
 export function parseDocument(json) {

@@ -321,3 +321,27 @@ test('an install review says how many records it opens, without held-back words'
   const back = review('conversation')
   assert.deepEqual([back.opens.total, back.alreadyReadable], [0, true])
 })
+
+// Any mapping may call its relation replyTo. Its record is still no reply in a conversation.
+test('a search works when a record that calls itself a reply is held back whole', async () => {
+  const s = start()
+  const { at: thread } = await s.say(owner, 'valves', { title: 'Valves' })
+  const { at, id } = await s.say(owner, 'asked', { thread, text: 'Which gate sticks?' })
+  const relations = [{ kind: 'replyTo', each: 'links', target: 'target' }]
+  const only = { ...conversation, id: 'reviews', fields: ['review'] }
+  const offer = await s.offer(await s.lens(bob, mapping({ relations })), [everything, only])
+  const [{ ref }] = (await memory(s.project, space)).resources.filter((r) => r.id === id)
+  const target = { ...at, cid: ref.cid }
+  const text = 'The north one sticks'
+  const bodies = [{ id: 'b1', text, authorId: 'U_ada' }]
+  await s.record(bob, issue({ title: text, bodies, reviews: [], links: [{ target }] }))
+  for (const choice of ['reviews', 'everything']) {
+    await s.install(offer, choice)
+    const { resources } = await memory(s.project, space)
+    const item = resources.find((r) => r.kind === 'issue')
+    assert.equal(item.relations[0].status, 'linked')
+    assert.equal(item.passages.length === 0, choice === 'reviews')
+    const { matches } = await read(s, 'evidence', 'which gate sticks')
+    assert.equal(matches.find((hit) => hit.id === id).replies, undefined)
+  }
+})

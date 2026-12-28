@@ -124,7 +124,11 @@ test('a search with more results than fit can be followed to its end', async () 
     await run('search', '--after', next, 'tenor'),
     await run('evidence', 'tenor', '--after', next),
   )
-  await assert.rejects(run('search', 'take', '7', '--after', next), /without --after/)
+  // This one is found by “rehearsal” only, so no order makes it a result of “tenor”.
+  const { matches } = await run('search', 'rehearsal')
+  assert.equal(matches.length, 1)
+  const [{ citation }] = matches
+  await assert.rejects(run('search', 'tenor', '--after', citation), /without --after/)
   await assert.rejects(run('search', '--after', next), /512 characters/)
 })
 

@@ -1,10 +1,8 @@
 import { recall } from '../src/recall.mjs'
-import { useMemo } from 'react'
-import {
-  Conversation,
-  type ConversationRequest,
-  type ConversationResult,
-} from './conversation.tsx'
+import { useId, useMemo } from 'react'
+import { Conversation, type ConversationRequest } from './conversation.tsx'
+import { day, Decision, mostCited, withAnswered } from './decision.tsx'
+import { useKept } from './kept.ts'
 import { useBbNavigate } from '@get-bb/plugin-sdk/app'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
@@ -117,7 +115,82 @@ function label({ value: v }: Entry) {
   return v.kind + ' · ' + v.text.slice(0, 100)
 }
 
+// A question and its answer can't be spread or have changed.
+const enough = 3
+// For writers, below the last message. bb can't tell whether anything is settled, so this
+// never says that something is, that a decision is missing, or that one still holds.
+function WhenToDecide({
+  messages,
+  writing,
+  open,
+}: {
+  messages: Entry[]
+  writing: boolean
+  open: (e: Entry) => void
+}) {
+  const id = useId()
+  const spoken = messages.filter(({ value }) => 'speaker' in value)
+  if (spoken.length < enough) return null
+  const newest = spoken
+    .filter(({ value }) => 'kind' in value && value.kind === 'decision')
+    .at(-1)
+  return (
+    <section className="ds-end" aria-labelledby={id}>
+      <h3 id={id}>
+        {newest ? 'This conversation has a decision' : 'When to write down a decision'}
+      </h3>
+      {newest ? (
+        <>
+          <p>
+            The newest is from {day(newest.value.createdAt)}.{' '}
+            <button type="button" className="ds-link" onClick={() => open(newest)}>
+              Open it
+            </button>
+          </p>
+          <p>
+            If something was settled differently after that, go to the message that says so,
+            and write down there what replaces it and why.
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            Only when something is settled. Others will probably rely on it without reading
+            this conversation. If it’s still open, or you aren’t sure that it’s settled,
+            don’t write one.{' '}
+            {
+              'If it’s settled and only a sentence is unclear, you can still write one: quote that sentence and say what is unclear.'
+            }
+          </p>
+          <p>
+            It helps if the result is spread over several messages, or has changed: somebody
+            who searches may find only a part, or the old answer. If one message already
+            says it all, you don’t need one.
+          </p>
+          {/* While somebody writes one, that button has another name. */}
+          {!writing && (
+            <p>
+              To write one, go to the latest message that settled it, and choose{' '}
+              <b>Write down a decision</b> there.
+            </p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+// Words that nobody shared yet, by account and message, what they cite, and the form that
+// is open. The panel keeps them while it drops everything else. Never in the browser's
+// storage.
+export type Drafts = {
+  words: Record<string, string>
+  cites: Record<string, Ref[]>
+  open?: string
+}
 type ReaderProps = {
+  drafts: Drafts
+  keep: React.Dispatch<React.SetStateAction<Drafts>>
   incoming?: boolean
   onOpen?: () => void
   firstRead?: { path: string; showTools: () => void }
@@ -128,7 +201,7 @@ type ReaderProps = {
   me?: string
   readers?: string[]
   writer?: boolean
-  run?: (request: ConversationRequest) => Promise<ConversationResult>
+  run?: (request: ConversationRequest) => Promise<unknown>
 }
 
 export function Reader(props: ReaderProps) {
@@ -202,7 +275,8 @@ function useActivity(data: History, me: string | undefined, viewed: string | und
     return () => document.removeEventListener('visibilitychange', changed)
   }, [])
   const [items, setItems] = useState(new Map<string, Activity>())
-  const [loaded, setLoaded] = useState<{ data: History; viewed?: string }>()
+  const [loaded, setLoaded] = useState<{ viewed?: string }>()
+  const [clicks, count] = useState(0)
   const [failed, setFailed] = useState(false)
   const opened = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -244,7 +318,7 @@ function useActivity(data: History, me: string | undefined, viewed: string | und
       )
       if (!cancelled) {
         setItems(next)
-        setLoaded({ data, viewed })
+        setLoaded({ viewed })
       }
     }
     void load(me).catch(() => {
@@ -253,7 +327,8 @@ function useActivity(data: History, me: string | undefined, viewed: string | und
     return () => {
       cancelled = true
     }
-  }, [data, me, viewed, hidden])
+    // A click ends a check that began before it, or that would show the old status again.
+  }, [data, me, viewed, hidden, clicks])
 
   function update(id: string, action: 'follow' | 'read' | 'reset') {
     const item = items.get(id)
@@ -280,6 +355,7 @@ function useActivity(data: History, me: string | undefined, viewed: string | und
         )
       }
       setItems(next)
+      count(clicks + 1)
     } catch {
       setFailed(true)
     }
@@ -288,7 +364,9 @@ function useActivity(data: History, me: string | undefined, viewed: string | und
     items,
     update,
     failed,
-    ready: loaded?.data === data && loaded.viewed === viewed,
+    // For newer records too. The last status stays until theirs is known, or the buttons
+    // would go away and come back at each read, and move everything below them.
+    ready: !!loaded && loaded.viewed === viewed,
   }
 }
 
@@ -305,13 +383,16 @@ function HistoryView({
   writer,
   run,
   container,
+  drafts,
+  keep,
 }: ReaderProps & { container: React.RefObject<HTMLDivElement | null> }) {
   const navigate = useBbNavigate()
-  const [query, setQuery] = useState('')
-  const [submitted, submit] = useState('')
-  const [filter, filterBy] = useState(incoming ? 'Incoming' : 'Threads')
+  const kept = (what: string) => JSON.stringify([what, data.space, me, incoming])
+  const [query, setQuery] = useKept(kept('query'), '')
+  const [submitted, submit] = useKept(kept('submitted'), '')
+  const [filter, filterBy] = useKept(kept('filter'), incoming ? 'Incoming' : 'Threads')
   const current = resolve(data, subPath)
-  const [trail, setTrail] = useState<string[]>([])
+  const [trail, setTrail] = useKept<string[]>(kept('trail'), [])
   const place = useRef<{ id: string; top: number } | null>(null)
   const section = useRef<HTMLElement>(null)
   function reveal() {
@@ -320,14 +401,16 @@ function HistoryView({
     target?.focus({ preventScroll: true })
     target?.scrollIntoView?.({ block: target === section.current ? 'start' : 'center' })
   }
-  const open = (e: Entry) => {
-    if (e === current) return reveal()
+  const open = (e: Ref) => {
+    if (current && key(e) === key(current)) return reveal()
     if (current) setTrail([...trail.slice(-31), route(current)])
     else {
       const hub = container.current?.closest('.ds-hub')
       place.current = { id: key(e), top: hub?.scrollTop ?? 0 }
       setTrail([])
     }
+    // Before the next message is shown, or it would move up when the form goes.
+    if (shared) keep((all) => ({ ...all, open: undefined }))
     onOpen?.()
     navigate.toPluginPanel(panel, { subPath: route(e) })
   }
@@ -386,14 +469,103 @@ function HistoryView({
       gap
     )
   }
-  const [expanded, expand] = useState<string>()
+  const [expanded, expand] = useKept<string | undefined>(kept('expanded'), undefined)
+  const draftOf = (e: Ref) => JSON.stringify([me, key(e)])
+  // The message of this conversation on which somebody writes a decision.
+  const messages = (thread && data.children.get(key(thread))) ?? []
+  const [shared, setShared] = useState(false)
+  const writing =
+    writer && !shared ? messages.find((e) => draftOf(e) === drafts.open) : undefined
+  const cites = drafts.cites[drafts.open ?? ''] ?? []
+  const [said, say] = useState<{ on: string; words: string; refused?: boolean }>()
+  function cite(places: Ref[]) {
+    say(undefined)
+    keep((all) => ({ ...all, cites: { ...all.cites, [all.open ?? '']: places } }))
+  }
+  // The form grows or shrinks, mostly above the button that somebody just pressed.
+  const held = useRef<{ node: HTMLElement; top: number }>(undefined)
+  const returning = useRef(false)
+  useLayoutEffect(() => {
+    if (returning.current) {
+      returning.current = false
+      return back()
+    }
+    if (!held.current) return
+    const { node, top } = held.current
+    held.current = undefined
+    const hub = node.closest('.ds-hub')
+    if (hub) hub.scrollTop += node.getBoundingClientRect().top - top
+  })
+  function choose(e: Entry, node: HTMLElement) {
+    const on = key(e)
+    const has = (list: Ref[], place: Ref) => list.some((other) => key(other) === key(place))
+    held.current = { node, top: node.getBoundingClientRect().top }
+    const [there, gone] = [true, false].map((is) =>
+      cites.filter((place) => data.lookup.has(key(place)) === is),
+    )
+    if (has(cites, e)) {
+      if (there.length === 1)
+        return say({
+          ...{ on, refused: true },
+          words: 'A decision cites at least one message. Add another one first.',
+        })
+      cite(cites.filter((place) => key(place) !== on))
+      return say({ on, words: 'Taken out.' })
+    }
+    const more = withAnswered(e, data.entries).filter((place) => !has(cites, place))
+    const room = mostCited - there.length - more.length
+    if (room < 0)
+      return say({
+        ...{ on, refused: true },
+        words: `A decision can cite ten messages here${there.length < mostCited ? ', and this answer would bring the message that it answers' : ''}. Take one out first.`,
+      })
+    // One that can't be read now comes back by itself, if there is still room.
+    cite([...there, ...more.map(identity), ...gone.slice(0, room)])
+    // The button of the message with the form goes away.
+    if (writing === e) returning.current = true
+    else say({ on, words: 'Added.' })
+  }
+  function back() {
+    say(undefined)
+    const at = (what: string) => section.current?.querySelector<HTMLElement>(what)
+    // In the preview, there is no field.
+    const field =
+      at('[data-field=decision]') ??
+      at('[aria-label="Write down a decision"] legend[tabindex]')
+    field?.focus({ preventScroll: true })
+    field?.scrollIntoView?.({ block: 'center' })
+  }
   function actions(e: Entry) {
     if (!me || !run) return null
-    const open = expanded === key(e)
+    const decision = draftOf(e)
+    const deciding = drafts.open === decision
+    const asking = !deciding && expanded === key(e)
+    const cited = cites.filter((place) => data.lookup.has(key(place)))
+    const inside = cited.some((place) => key(place) === key(e))
+    const decide = (open?: string) => {
+      say(undefined)
+      keep((all) => ({
+        ...{ ...all, open },
+        // It cites the message, and the one that it answers.
+        ...(open && {
+          cites: {
+            ...all.cites,
+            [open]: all.cites[open] ?? withAnswered(e, data.entries).map(identity),
+          },
+        }),
+      }))
+    }
     return (
       <div className="ds-stack">
-        <button aria-expanded={open} onClick={() => expand(open ? undefined : key(e))}>
-          {open
+        <button
+          aria-expanded={asking}
+          onClick={() => {
+            // The form on another message stays, or one wrong press would end the choice.
+            if (deciding) decide()
+            expand(asking ? undefined : key(e))
+          }}
+        >
+          {asking
             ? 'Close'
             : writer
               ? 'to' in e.value && e.value.kind === 'question' && e.value.to?.includes(me)
@@ -401,7 +573,65 @@ function HistoryView({
                 : 'Ask or copy context'
               : 'Copy context'}
         </button>
-        {open && (
+        {writer && 'speaker' in e.value && (deciding || !writing) && (
+          <button
+            aria-expanded={deciding}
+            onClick={() => {
+              expand(undefined)
+              decide(deciding ? undefined : decision)
+            }}
+          >
+            {deciding ? 'Close' : 'Write down a decision'}
+          </button>
+        )}
+        {writing && 'speaker' in e.value && (!deciding || !inside) && (
+          <>
+            <button onClick={(event) => choose(e, event.currentTarget)}>
+              {inside ? 'Take out of the decision' : 'Add to the decision'}
+            </button>
+            <p role="status" className="ds-said">
+              {said?.on === key(e) && (
+                <>
+                  {said.words}{' '}
+                  {!said.refused &&
+                    `Your decision cites ${cited.length} ${cited.length === 1 ? 'message' : 'messages'}. `}
+                  <button type="button" className="ds-link" onClick={back}>
+                    Back to your text
+                  </button>
+                </>
+              )}
+            </p>
+          </>
+        )}
+        {deciding && (
+          <Decision
+            key={decision}
+            target={identity(e)}
+            me={me}
+            names={Object.fromEntries(
+              Object.entries(names).filter(([, name]) => !name.includes('did:')),
+            )}
+            draft={drafts.words[decision]}
+            onDraft={(text) =>
+              keep((all) => ({ ...all, words: { ...all.words, [decision]: text } }))
+            }
+            cites={cites}
+            onCite={cite}
+            onShared={(is) => {
+              setShared(is)
+              if (is) cite(withAnswered(e, data.entries).map(identity))
+              // Or an empty form would stand there, and offer to add messages to it.
+              else
+                keep((all) => (all.open === decision ? { ...all, open: undefined } : all))
+            }}
+            changing={'kind' in e.value && e.value.kind === 'decision'}
+            rows={data.entries}
+            canOpen={(at) => data.lookup.has(key(at))}
+            onOpen={open}
+            run={run}
+          />
+        )}
+        {asking && (
           <Conversation
             target={identity(e)}
             me={me}
@@ -437,8 +667,9 @@ function HistoryView({
             {'oid' in v ? 'Git commit' : v.speaker === 'assistant' ? 'Assistant' : 'Prompt'}
           </b>
           <span>
-            {'speaker' in v && v.speaker === 'assistant' ? 'Shared by ' : ''}
-            {who(e.repo)}
+            {'speaker' in v
+              ? 'Shared by ' + who(e.repo) + ' · author not recorded'
+              : who(e.repo)}
           </span>
           {'kind' in v && v.kind !== 'exchange' && (
             <span className="ds-badge">{v.kind}</span>
@@ -587,7 +818,10 @@ function HistoryView({
                 </small>
               </div>
             ) : null}
-            {(data.children.get(key(thread)) ?? []).map(record)}
+            {messages.map(record)}
+            {writer && me && run && (
+              <WhenToDecide messages={messages} writing={!!writing} open={open} />
+            )}
           </>
         ) : (
           gap
@@ -684,6 +918,7 @@ function HistoryView({
       >
         <input
           type="search"
+          data-field="search"
           aria-label={incoming ? 'Search incoming threads' : 'Search project history'}
           placeholder={
             incoming

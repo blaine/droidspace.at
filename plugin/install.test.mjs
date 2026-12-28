@@ -90,18 +90,22 @@ fi
     'app.tsx',
     'bb-menu.tsx',
     'conversation.tsx',
+    'decision.tsx',
     'dist',
     'filter-policy.ts',
     'history.tsx',
     'host.js',
+    'kept.ts',
     'landscape.mjs',
     'mark.svg',
     'mirror.tsx',
     'node_modules',
+    'notice.tsx',
     'onboarding.tsx',
     'package.json',
     'reader.ts',
     'recall.mjs',
+    'says.ts',
     'server.js',
     'settings.tsx',
     'skills',
@@ -125,7 +129,19 @@ fi
     'app.js',
     'app.meta.json',
   ])
-  assert.match(readFileSync(join(target, 'history.tsx'), 'utf8'), /from '\.\/recall\.mjs'/)
+  // bb rebuilds these, and nothing from outside the installation is there then. A build
+  // drops the imports of types.
+  for (const name of readdirSync(target).filter((name) => /\.(tsx?|mjs)$/.test(name))) {
+    const code = readFileSync(join(target, name), 'utf8').replace(
+      /import type [^'"]*['"][^'"]*['"]/g,
+      '',
+    )
+    for (const [, path] of code.matchAll(/\b(?:from|import)\s*\(?\s*['"](\.[^'"]*)['"]/g))
+      assert.ok(
+        ['', '.ts', '.tsx'].some((end) => existsSync(join(target, path + end))),
+        name + ' imports ' + path,
+      )
+  }
   assert.deepEqual(
     readFileSync(join(target, 'recall.mjs')),
     readFileSync(join(import.meta.dirname, '../src/recall.mjs')),

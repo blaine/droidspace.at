@@ -2,8 +2,9 @@
 // Only metadata fingerprints and progress are saved. The Space holds the text.
 import { randomUUID } from 'node:crypto'
 import { UsageError } from './commands.mjs'
-import { unproven } from './refusal.mjs'
+import { afterWrite, unproven } from './refusal.mjs'
 import { hash } from './catalog.mjs'
+import { KeyFound } from './secrets.mjs'
 import { capturePolicy, catalogCommand } from './catalog-command.mjs'
 import { capture, date, help, id, lens, request, target } from './github.mjs'
 
@@ -303,7 +304,11 @@ async function sync(args, account, session, store, read, watch) {
     }
     const review = (args) =>
       catalogCommand(account, session, args, () => JSON.stringify(record))
-    const preview = await review(['capture'])
+    const preview = await review(['capture']).catch((error) => {
+      if (!(error instanceof KeyFound)) throw error
+      failed.push({ url: item.url, reason: error.message })
+    })
+    if (!preview) return
     const { space, writer, audience, installation } = preview
     check(hash({ space, writer, audience, installation }) === hash(policy), changed)
     await commit(async () => {
@@ -312,7 +317,7 @@ async function sync(args, account, session, store, read, watch) {
       receipts.push({ url: item.url, created: result.created, ref: result.ref })
     })
   }
-  for (const item of batch) await unproven(() => share(item))
+  for (const item of batch) await afterWrite(() => share(item))
   const finish = () => {
     state.cursor =
       pending.length > batch.length
@@ -325,7 +330,7 @@ async function sync(args, account, session, store, read, watch) {
       remaining: report.remaining,
     }
   }
-  await unproven(() => commit(finish))
+  await afterWrite(() => commit(finish))
   return { ...report, receipts, failed }
 }
 

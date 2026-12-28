@@ -63,6 +63,7 @@ test('native header separates future sharing, current readers and authorized cop
             syncs.push(input)
             return 'ready'
           }
+          if (method === 'sharing') return { groups: state.groups, lookups: [] }
           assert.equal(method, 'state')
           return state
         },
@@ -110,31 +111,31 @@ test('native header separates future sharing, current readers and authorized cop
   assert.equal(document.querySelector('details').open, false)
   assert.match(
     summary().textContent,
-    /Sharing to orchard 2 readers @writer.example.org, Handle unavailable/,
+    /^Your next message and the answer go to did:web:guest\.invalid\./,
   )
   assert.equal(row().textContent, 'Sharing · orchard')
-  assert.match(row().title, /Sharing to orchard · 2 readers · @writer/)
+  assert.match(row().title, /^Sharing on · orchard · 2 readers · @writer/)
   assert.equal(row().getAttribute('aria-label'), row().title)
   assert.equal(row().querySelector('button,a,[tabindex]'), null)
   await render()
-  assert.match(summary().textContent, /Sharing to orchard Inherited 2 readers/)
-  assert.equal(row().textContent, 'Sharing · Inherited · orchard')
-  assert.equal(row().querySelector('i').dataset.icon, 'Users')
+  assert.match(
+    summary().textContent,
+    /go to did:web:guest\.invalid\. .*This thread shares through a parent thread\./,
+  )
+  assert.equal(row().textContent, 'Sharing · orchard')
+  assert.match(row().title, /^Sharing on · orchard · Inherited/)
+  assert.equal(row().querySelector('i').dataset.icon, 'Sent')
   summary().focus()
   assert.equal(document.activeElement, summary())
   await act(async () => summary().click())
   assert.ok(document.querySelector('details').open)
-  assert.match(
-    details(),
-    /share automatically in orchard through a parent section · Garden team/,
-  )
-  assert.match(details(), /@writer.example.org, Handle unavailable/)
-  assert.doesNotMatch(document.body.innerHTML, /did:/)
+  assert.match(details(), /Droidspace · Sharing · orchard.*Shared section · Garden team/)
+  assert.match(details(), /@writer.example.org, did:web:guest\.invalid/)
   assert.match(details(), /Stop sharing…/)
   assert.match(details(), /No linked copy/)
   thread.sectionId = 'other'
   await render()
-  assert.equal(summary().textContent, 'Sharing off')
+  assert.equal(summary().textContent, 'Your next message stays here.')
   assert.equal(row().textContent, 'Off · Droidspace')
   assert.doesNotMatch(row().title, /orchard|writer/)
   thread.sectionId = null
@@ -143,7 +144,7 @@ test('native header separates future sharing, current readers and authorized cop
   assert.doesNotMatch(summary().textContent, /Published/)
   state.bindings.push({ id: thread.id, projectId, target })
   await refresh()
-  assert.match(summary().textContent, /Sharing to orchard Inherited Published/)
+  assert.match(summary().textContent, /through a parent thread\. Published/)
   const [copy, inspect] = document.querySelectorAll('button')
   await act(async () => copy.click())
   await act(async () => inspect.click())
@@ -161,35 +162,40 @@ test('native header separates future sharing, current readers and authorized cop
   await render()
   group.projectId = 'elsewhere'
   await refresh()
-  assert.match(summary().textContent, /Wrong project/)
+  assert.match(
+    summary().textContent,
+    /^Your next message stays here\. This section only shares threads from another project\./,
+  )
   assert.match(row().textContent, /Wrong project · Published/)
   assert.match(details(), /Open section settings/)
   group.anyProject = true
   await refresh()
-  assert.match(summary().textContent, /Inherited/)
+  assert.match(summary().textContent, /through a parent thread/)
   group.projectId = projectId
   group.anyProject = false
   await refresh()
   thread.sectionId = 'other'
   await render()
-  assert.match(summary().textContent, /Sharing off Published in orchard/)
+  assert.match(
+    summary().textContent,
+    /^Your next message stays here\. Published in orchard/,
+  )
   assert.equal(row().textContent, 'Off · Published · orchard')
-  assert.match(details(), /Automatic sharing is off/)
   thread.sectionId = null
   parent.projectId = 'other'
   await render()
-  assert.doesNotMatch(summary().textContent, /Inherited/)
+  assert.doesNotMatch(summary().textContent, /through a parent thread/)
   parent.projectId = projectId
   for (thread.parentThreadId of ['missing', thread.id]) {
     await render()
-    assert.match(summary().textContent, /Sharing unknown Published/)
-    assert.doesNotMatch(details(), /stay local/)
+    assert.match(summary().textContent, /next message may be shared.*Published/)
+    assert.doesNotMatch(document.body.textContent, /stays here/)
   }
   thread.parentThreadId = parent.id
   group.enabled = false
   await refresh()
-  assert.match(summary().textContent, /Sharing unverified Published in orchard/)
-  assert.match(row().textContent, /Unverified · Published/)
+  assert.match(summary().textContent, /next message may be shared.*Published in orchard/)
+  assert.match(row().textContent, /Can’t tell · Published/)
   assert.equal(row().querySelector('i').dataset.icon, 'AlertTriangle')
   thread.providerId = 'droidspace-mirror'
   const remote = { ...target, repo: guest }
@@ -255,8 +261,8 @@ test('native header separates future sharing, current readers and authorized cop
   assert.equal(syncs.length, 5)
   delete thread.providerId
   await render()
-  assert.match(summary().textContent, /Sharing unknown/)
-  assert.equal(row().textContent, 'Unknown · Droidspace')
+  assert.match(summary().textContent, /next message may be shared.*lost its connection/)
+  assert.equal(row().textContent, 'Can’t tell · Droidspace')
   assert.doesNotMatch(document.body.innerHTML, /orchard|@writer|Published|Garden team/)
   connected = true
   state.status = 'unavailable'

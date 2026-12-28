@@ -5,6 +5,7 @@ import { cacheKey } from '../src/cache.mjs'
 import { identity } from '../src/model.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { SpaceStopped } from '../src/room.mjs'
 import { pairing } from './pair.ts'
 import { connections, contract, register } from './server.ts'
 
@@ -210,6 +211,7 @@ function fixture(
         options.registration.confirmed()
       }
       hooks.opened = (hooks.opened ?? 0) + 1
+      if (hooks.stopped === c.space) throw new SpaceStopped('did:web:owner.example', false)
       const roster = [{ did: c.identifier, read: true, write: true }]
       if (hooks.extra) roster.push({ did: b.identifier, read: true, write: false })
       return {
@@ -219,8 +221,9 @@ function fixture(
         members: async () => roster,
         registration: async () => hooks.registration(c),
         state: async () => hooks.projectState(c),
-        publish: async () => {
-          throw Error('unexpected write')
+        publish: async (rows, allowed) => {
+          if (!hooks.publish) throw Error('unexpected write')
+          assert.equal(await allowed(roster, hooks.projectState(c)), true)
         },
         history: async () => {
           await hooks.history?.()
@@ -231,6 +234,7 @@ function fixture(
             ...(hooks.unavailable && { unavailable: hooks.unavailable }),
           }
         },
+        requireRoom: (rows) => hooks.room?.(rows),
         append: async (draft, allowed) => {
           await hooks.dispatch?.()
           if (!(await allowed(roster))) throw Error()
@@ -280,6 +284,8 @@ function fixture(
     thread,
     start,
     idle,
+    start,
+    idle,
     turn: async (t) => {
       start(t)
       await idle(t)
@@ -294,7 +300,7 @@ test('legacy object and existing section survive adding a second Space', async (
   assert.deepEqual(connections(JSON.stringify(a)), [a])
   assert.throws(() => connections(JSON.stringify([a, a])))
   assert.throws(() => connections(JSON.stringify([a, { ...b, profile: a.profile }])))
-  assert.equal(await f.enable('one', (await f.state()).account), true)
+  assert.ok(await f.enable('one', (await f.state()).account))
   const old = f.kv.get('share:one')
   delete old.connectionId
   await f.settings.experimental_set({ connection: JSON.stringify([b, a]) })
@@ -309,13 +315,13 @@ test('legacy object and existing section survive adding a second Space', async (
 test('two simultaneous projects route by saved consent, including nearest same-project ancestor', async () => {
   const f = fixture()
   const [left, right] = (await f.state()).spaces
-  assert.equal(await f.enable('one', left.account), true)
+  assert.ok(await f.enable('one', left.account))
   assert.equal(await f.enable('one', right.account), false)
   assert.equal(
     await f.enable('two', { ...right.account, connectionId: left.target.connectionId }),
     false,
   )
-  assert.equal(await f.enable('two', right.account), true)
+  assert.ok(await f.enable('two', right.account))
   const parent = f.thread('root', 'one')
   const child = f.thread('child', 'one', parent.id)
   const other = f.thread('other', 'two')
@@ -356,6 +362,60 @@ test('disconnect vetoes final authorization and never rebinds to the surviving S
   await f.rpc.disconnect(right.target, ctx)
   assert.equal((await f.state()).status, 'setup')
 })
+test('only a changed connection makes panels drop what they show', async () => {
+  const f = fixture()
+  const [left] = (await f.state()).spaces
+  const { account, target } = left
+  // A panel drops everything on `changed`, also the field that somebody types in.
+  const told = async (what, step) => {
+    f.published.length = 0
+    assert.ok(await step(), what)
+    return [...new Set(f.published)]
+  }
+  const project = { ...account, projectId: 'one', consent: true }
+  const section = () => f.kv.get('share:one').sectionId
+  const lookups = { projectId: 'one', target, writers: account.writers, consent: true }
+  const steps = {
+    'sharing on': () => f.rpc.enable(project, ctx),
+    exchange: async () => (await f.turn(f.thread('first', 'one')), f.sent.length === 1),
+    'skipped exchange': async () => {
+      f.hooks.dispatch = () => {
+        throw Error()
+      }
+      await f.turn(f.thread('second', 'one'))
+      delete f.hooks.dispatch
+      return f.sent.length === 1
+    },
+    scope: () => f.rpc.scope({ ...project, sectionId: section(), anyProject: true }, ctx),
+    'sharing off': () => f.rpc.stop({ projectId: 'one', sectionId: section() }, ctx),
+    'lookups on': () => f.rpc.lookups({ on: true, ...lookups }, ctx),
+    'lookups off': () => f.rpc.lookups({ on: false, projectId: 'one' }, ctx),
+  }
+  for (const [what, step] of Object.entries(steps))
+    assert.deepEqual(await told(what, step), ['updated'], what)
+  // An exchange can be the first to find out that access is different, at its start or end.
+  for (const [hook, value] of [
+    ['extra', true],
+    ['stopped', a.space],
+  ])
+    for (const late of [false, true]) {
+      await f.rpc.enable(project, ctx)
+      const thread = f.thread(hook + late, 'one')
+      const heard = await told(hook, async () => {
+        if (!late) f.hooks[hook] = value
+        f.start(thread)
+        for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+        f.hooks[hook] = value
+        await f.idle(thread)
+        delete f.hooks[hook]
+        return f.sent.length === 1
+      })
+      assert.ok(heard.includes('changed'), hook + (late ? ' at the end' : ' at the start'))
+      await f.rpc.stop({ projectId: 'one', sectionId: section() }, ctx)
+    }
+  const cut = await told('disconnect', () => f.rpc.disconnect(target, ctx))
+  assert.ok(cut.includes('changed'))
+})
 test('refreshes share one memory cache, and any connection change empties it', async () => {
   const f = fixture()
   await f.state()
@@ -387,13 +447,23 @@ test('disconnecting one Space deletes its encrypted history and keeps the other'
   const { cache } = f.hooks
   const names = () => readdirSync(join(directory, 'history'))
   const until = async (count) => {
-    for (let i = 0; i < 200 && (!existsSync(join(directory, 'history')) || names().length !== count); i++)
+    for (
+      let i = 0;
+      i < 200 && (!existsSync(join(directory, 'history')) || names().length !== count);
+      i++
+    )
       await new Promise((resolve) => setTimeout(resolve, 10))
     assert.equal(names().length, count)
   }
   for (const c of [a, b]) {
     const key = cacheKey(c.identifier, c.space)
-    const commit = { ver: 1, repo: c.identifier, space: c.space, rev: 'one', data: new Uint8Array(32) }
+    const commit = {
+      ver: 1,
+      repo: c.identifier,
+      space: c.space,
+      rev: 'one',
+      data: new Uint8Array(32),
+    }
     const repos = new Map([[c.identifier, { commit, rows: new Map(), bytes: 0 }]])
     cache.set(key, { repos }, new Set([c.identifier]), cache.generation())
   }
@@ -548,7 +618,7 @@ test('switching the compiled panel leaves the thread header and sharing destinat
   await act(async () => items[1].click())
   assert.equal(document.querySelector('[role="menu"]'), null)
   assert.match(document.querySelector('h2').textContent, /^beta/)
-  assert.match(document.querySelector('.ds-visibility').textContent, /Auto · alpha/)
+  assert.match(document.querySelector('.ds-visibility').textContent, /Sharing · alpha/)
   await act(async () =>
     [...document.querySelectorAll('button')]
       .find((b) => b.textContent === 'Settings')
@@ -571,7 +641,7 @@ test('switching the compiled panel leaves the thread header and sharing destinat
       .click(),
   )
   assert.equal(picker().textContent, 'beta')
-  assert.match(document.querySelector('.ds-visibility').textContent, /Auto · alpha/)
+  assert.match(document.querySelector('.ds-visibility').textContent, /Sharing · alpha/)
   await f.turn(thread)
   assert.deepEqual(f.sent, [[a.space, 'local']])
 })
@@ -633,9 +703,25 @@ test('reader RPC uses the exact active connection and client caller', async () =
   )
   assert.equal(reads, 0)
   assert.equal((await call(left.target)).item.text, 'Demo')
+  // `changed` drops everything that a panel shows, with the answer that somebody waits for.
+  const ask = async (approval) =>
+    f.rpc.conversation(
+      {
+        binding: left.target,
+        request: { ...request, action: 'ask', to: b.identifier, text: 'Why?', ...approval },
+      },
+      ctx,
+    )
+  f.hooks.extra = true
+  f.hooks.publish = true
+  const { approval } = await ask()
+  f.published.length = 0
+  assert.equal((await ask({ approval })).published, true)
+  assert.deepEqual(f.published, ['updated'])
+  const before = reads
   await f.rpc.disconnect(left.target, ctx)
   assert.equal(await call(left.target), null)
-  assert.equal(reads, 1)
+  assert.equal(reads, before)
 })
 
 test('a receipt belongs to the publishing project and is not a retry grant', async () => {
@@ -701,7 +787,10 @@ test('cross-project section requires audience consent and never falls back to an
   assert.equal(await f.rpc.scope({ ...scope, consent: false }, ctx), false)
   assert.equal(await f.rpc.scope({ ...scope, readers: [] }, ctx), false)
   assert.deepEqual(f.sent, [])
-  assert.equal(await f.rpc.scope(scope, ctx), true)
+  // Opening it is a change that a panel tells. Its answer names it.
+  const opened = await f.rpc.scope(scope, ctx)
+  assert.equal(typeof opened, 'string')
+  assert.equal((await f.state()).spaces[0].groups[0].opened.id, opened)
   await f.turn(root)
   await f.turn(child)
   await f.turn(f.thread('unrelated', 'third', null, null))
@@ -730,9 +819,366 @@ test('cross-project section requires audience consent and never falls back to an
   assert.equal(f.sent.length, 2)
 })
 
+test('sharing says when it was turned on, and no other change moves that time', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = fixture(a)
+  const { account } = await f.state()
+  const id = await f.enable('one', account)
+  const group = async () => (await f.state()).groups[0]
+  // The answer names the change, so that the panel knows its own.
+  assert.equal(id, (await group()).sectionId)
+  assert.equal((await group()).since, 1_700_000_000_000)
+  const change = { projectId: 'one', ...account, sectionId: id, consent: true }
+  const policy = { secret: 'skip', 'private-address': 'skip', 'local-path': 'share' }
+  t.mock.timers.tick(60_000)
+  assert.equal(await f.rpc.filter({ ...change, policy }, ctx), true)
+  assert.ok(await f.rpc.scope({ ...change, anyProject: true }, ctx))
+  assert.ok(f.kv.get('share:one').started >= 1_700_000_060_000)
+  assert.equal((await group()).since, 1_700_000_000_000)
+  // It is told, and can be stopped, while nobody can reach the Space.
+  f.hooks.stopped = a.space
+  assert.equal((await f.state()).account, null)
+  assert.equal((await group()).since, 1_700_000_000_000)
+  assert.equal(await f.rpc.stop({ projectId: 'one', sectionId: id }, ctx), true)
+  assert.deepEqual((await f.state()).groups, [])
+  delete f.hooks.stopped
+  t.mock.timers.tick(60_000)
+  assert.notEqual(await f.enable('one', account), id)
+  assert.equal((await group()).since, 1_700_000_120_000)
+  // From before this was recorded. An edit doesn't make up a time.
+  const { since, ...old } = f.kv.get('share:one')
+  f.kv.set('share:one', old)
+  assert.equal(since, 1_700_000_120_000)
+  const edit = { ...change, sectionId: old.sectionId, policy }
+  assert.equal(await f.rpc.filter(edit, ctx), true)
+  assert.equal('since' in (await group()), false)
+})
+
+async function widening(t) {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = fixture(a)
+  const { account } = await f.state()
+  const sectionId = await f.enable('one', account)
+  const change = { projectId: 'one', ...account, sectionId, consent: true }
+  return {
+    ...f,
+    change,
+    tick: () => t.mock.timers.tick(60_000),
+    // As the panel gets it, with the check that drops what the contract lacks.
+    group: async () =>
+      contract.sharing.output.parse(await f.rpc.sharing(null, ctx)).groups[0],
+    scope: async (anyProject) =>
+      contract.scope.output.parse(await f.rpc.scope({ ...change, anyProject }, ctx)),
+    filter: async (more) => {
+      const all = { secret: 'redact', 'private-address': 'share', 'local-path': 'share' }
+      const policy = { ...all, ...more }
+      return contract.filter.output.parse(await f.rpc.filter({ ...change, policy }, ctx))
+    },
+  }
+}
+
+test('a section opened to other projects says since when, until it is limited', async (t) => {
+  const f = await widening(t)
+  assert.equal('opened' in (await f.group()), false)
+  f.tick()
+  const id = await f.scope(true)
+  assert.equal(typeof id, 'string')
+  assert.deepEqual((await f.group()).opened, { id, at: 1_700_000_060_000 })
+  // Neither the same setting again nor a filter is a new opening.
+  f.tick()
+  assert.equal(await f.scope(true), true)
+  assert.equal(await f.filter({ secret: 'skip' }), true)
+  assert.deepEqual((await f.group()).opened, { id, at: 1_700_000_060_000 })
+  assert.equal(await f.scope(false), true)
+  assert.equal('opened' in (await f.group()), false)
+  assert.equal('opened' in f.kv.get('share:one'), false)
+  const again = await f.scope(true)
+  assert.notEqual(again, id)
+  assert.equal((await f.group()).opened.id, again)
+  // It is told while nobody can reach the Space.
+  f.hooks.stopped = a.space
+  assert.equal((await f.state()).groups[0].opened.id, again)
+})
+
+test('a filter that lets more through says what, and what it was before', async (t) => {
+  const f = await widening(t)
+  assert.equal(await f.filter({ secret: 'skip', 'local-path': 'redact' }), true)
+  assert.equal('loosened' in (await f.group()), false, 'stricter is no news')
+  f.tick()
+  const first = await f.filter({ secret: 'skip' })
+  assert.equal(typeof first, 'string')
+  const path = { id: first, at: 1_700_000_060_000, from: { 'local-path': 'redact' } }
+  assert.deepEqual((await f.group()).loosened, [path])
+  // A second change doesn't hide the first.
+  f.tick()
+  const second = await f.filter({})
+  const secret = { id: second, at: 1_700_000_120_000, from: { secret: 'skip' } }
+  assert.deepEqual((await f.group()).loosened, [path, secret])
+  // One stricter and one looser at the same time is still a looser one.
+  f.tick()
+  assert.equal(await f.filter({ 'private-address': 'skip' }), true)
+  const third = await f.filter({ 'private-address': 'redact', 'local-path': 'skip' })
+  assert.equal(typeof third, 'string')
+  const loosened = [
+    secret,
+    { id: third, at: 1_700_000_180_000, from: { 'private-address': 'skip' } },
+  ]
+  assert.deepEqual((await f.group()).loosened, loosened)
+  // Nothing is looser than it was, so nothing is left to tell.
+  const strict = { secret: 'skip', 'private-address': 'skip', 'local-path': 'skip' }
+  assert.equal(await f.filter(strict), true)
+  assert.equal('loosened' in (await f.group()), false)
+  assert.equal('loosened' in f.kv.get('share:one'), false)
+})
+
+test('a filter that goes two steps looser goes back to the strictest', async (t) => {
+  const f = await widening(t)
+  await f.filter({ 'local-path': 'skip' })
+  const one = await f.filter({ 'local-path': 'redact' })
+  const two = await f.filter({})
+  const loosened = async () =>
+    (await f.group()).loosened?.map(({ id, from }) => [id, from['local-path']])
+  assert.deepEqual(await loosened(), [
+    [one, 'skip'],
+    [two, 'redact'],
+  ])
+  // Half the way back ends the second change only.
+  assert.equal(await f.filter({ 'local-path': 'redact' }), true)
+  assert.deepEqual(await loosened(), [[one, 'skip']])
+})
+
+test('taking a change of the filter back never loosens what is stored', async (t) => {
+  const f = await widening(t)
+  const send = async (more) => {
+    const input = contract.filter.input.parse({ ...f.change, ...more })
+    return contract.filter.output.parse(await f.rpc.filter(input, ctx))
+  }
+  const stored = () => f.kv.get('share:one').policy
+  await f.filter({ 'local-path': 'redact' })
+  await f.filter({})
+  // The panel still shows this when another browser makes the other kinds stricter.
+  assert.equal(await f.filter({ secret: 'skip', 'private-address': 'skip' }), true)
+  const back = { policy: { 'local-path': 'redact' }, tighten: true }
+  assert.equal(await send(back), true)
+  const all = { secret: 'skip', 'private-address': 'skip', 'local-path': 'redact' }
+  assert.deepEqual(stored(), all)
+  assert.equal('loosened' in (await f.group()), false)
+  // Also not for the same kind, and not by a panel that sends every kind.
+  await send({ policy: { 'local-path': 'skip' } })
+  assert.equal(await send(back), true)
+  const old = { secret: 'redact', 'private-address': 'share', 'local-path': 'redact' }
+  assert.equal(await send({ policy: old, tighten: true }), true)
+  assert.deepEqual(stored(), { ...all, 'local-path': 'skip' })
+  // Without that word, only the kinds that are named change, in both directions.
+  assert.equal(typeof (await send({ policy: { secret: 'redact' } })), 'string')
+  assert.deepEqual(stored(), { ...all, secret: 'redact', 'local-path': 'skip' })
+  // Nothing to change is not a change that was saved.
+  const { started } = f.kv.get('share:one')
+  assert.equal(await send({ policy: {} }), false)
+  assert.equal(await send({ policy: {}, tighten: true }), false)
+  assert.equal(f.kv.get('share:one').started, started)
+  // Limiting a section leaves its filter alone.
+  await f.scope(true)
+  await f.scope(false)
+  assert.deepEqual(stored(), { ...all, secret: 'redact', 'local-path': 'skip' })
+})
+
+test('sections from before widening was recorded still load, share and change', async (t) => {
+  const f = await widening(t)
+  await f.scope(true)
+  await f.filter({ 'local-path': 'skip' })
+  await f.filter({})
+  // An older version keeps what it doesn't know, and changes the rest.
+  const newer = f.kv.get('share:one')
+  const policy = { ...newer.policy, 'local-path': 'skip' }
+  f.kv.set('share:one', { ...newer, anyProject: false, policy })
+  let group = await f.group()
+  assert.equal('opened' in group || 'loosened' in group, false)
+  const { opened, loosened, ...older } = newer
+  assert.ok(opened && loosened)
+  f.kv.set('share:one', older)
+  group = (await f.state()).groups[0]
+  assert.equal(group.enabled, true)
+  assert.equal(group.anyProject, true)
+  assert.equal('opened' in group || 'loosened' in group, false)
+  await f.turn(f.thread('old', 'one'))
+  assert.deepEqual(f.sent, [[a.space, 'old']])
+  // It was open already. Nobody opened it now.
+  assert.equal(await f.scope(true), true)
+  assert.equal('opened' in (await f.group()), false)
+  assert.equal(await f.scope(false), true)
+})
+
+async function onAndOff(t) {
+  const f = await widening(t)
+  const { sectionId } = f.kv.get('share:one')
+  const { account } = await f.state()
+  return {
+    ...f,
+    sectionId,
+    enable: (projectId) => f.enable(projectId, account),
+    stop: async () => {
+      f.tick()
+      return f.rpc.stop({ projectId: 'one', sectionId }, ctx)
+    },
+    ended: async () => contract.sharing.output.parse(await f.rpc.sharing(null, ctx)).ended,
+  }
+}
+
+test('sharing that was on and is off again says when, and how much was sent', async (t) => {
+  const f = await onAndOff(t)
+  assert.deepEqual(await f.ended(), [])
+  await f.turn(f.thread('first', 'one'))
+  await f.turn(f.thread('second', 'one'))
+  assert.deepEqual(await f.ended(), [], 'it is still on')
+  assert.equal(await f.stop(), true)
+  const [{ last, ...row }] = await f.ended()
+  assert.deepEqual(row, {
+    projectId: 'one',
+    sectionId: f.sectionId,
+    space: a.space,
+    did: a.identifier,
+    since: 1_700_000_000_000,
+    until: 1_700_000_060_000,
+    confirmed: true,
+    count: 2,
+  })
+  assert.match(last, /^group_[a-f0-9]{32}:\d{16}$/)
+  // Another section is another matter.
+  await f.enable('one')
+  assert.equal((await f.ended()).length, 1)
+  // Nobody else is told, and after 14 days nobody at all.
+  const other = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
+  assert.equal((await f.rpc.sharing(null, other)).ended, undefined)
+  const day = 24 * 60 * 60_000
+  t.mock.timers.tick(14 * day - 1000)
+  assert.equal((await f.ended()).length, 1)
+  t.mock.timers.tick(2000)
+  assert.deepEqual(await f.ended(), [])
+  const next = f.kv.get('share:one').sectionId
+  assert.equal(await f.rpc.stop({ projectId: 'one', sectionId: next }, ctx), true)
+  assert.deepEqual(
+    [...f.kv.keys()].filter((id) => id.startsWith('ended:')),
+    ['ended:' + next],
+    'old ones are removed',
+  )
+})
+
+test('on and off again without a message says nothing', async (t) => {
+  const f = await onAndOff(t)
+  // Skipped by the filter, so it stayed here.
+  await f.filter({ secret: 'skip' })
+  f.tick()
+  await f.turn(f.thread('password=hunter2', 'one'))
+  assert.equal(f.sent.length, 0)
+  assert.equal(await f.stop(), true)
+  assert.deepEqual(await f.ended(), [])
+})
+
+test('a write that was under way when sharing stopped still counts', async (t) => {
+  for (const fails of [false, true]) {
+    t.mock.timers.reset()
+    const f = await onAndOff(t)
+    const reached = Promise.withResolvers()
+    const go = Promise.withResolvers()
+    f.hooks.write = () => (reached.resolve(), go.promise)
+    const turn = f.turn(f.thread('late', 'one'))
+    await reached.promise
+    assert.equal(await f.stop(), true)
+    let [row] = await f.ended()
+    assert.equal(row.confirmed, false)
+    assert.equal('count' in row, false)
+    assert.ok(row.last)
+    if (fails) go.reject(Error('lost'))
+    else go.resolve()
+    await turn
+    ;[row] = await f.ended()
+    assert.deepEqual([row.confirmed, row.count], fails ? [false, undefined] : [true, 1])
+  }
+})
+
+test('what was sent is not forgotten when other sections send much more', async (t) => {
+  const f = await onAndOff(t)
+  await f.turn(f.thread('first', 'one'))
+  assert.equal(await f.stop(), true)
+  const receipts = 'publication:receipts:v1'
+  const [mine] = f.kv.get(receipts)
+  const others = (updatedAt) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      scope: 'f'.repeat(64),
+      turnKey: `group_${'e'.repeat(32)}:${String(i).padStart(16, '0')}`,
+      state: 'published',
+      updatedAt,
+    }))
+  const now = Date.now()
+  f.kv.set(receipts, others(now))
+  const [row] = await f.ended()
+  assert.deepEqual([row.confirmed, row.count, row.last], [true, 1, mine.turnKey])
+  // Receipts were lost while it was on, so nobody knows the number.
+  const id = await f.enable('one')
+  f.tick()
+  await f.turn(f.thread('next', 'one'))
+  f.kv.set(receipts, [...f.kv.get(receipts).slice(0, 1), ...others(now + 1).slice(1)])
+  assert.equal(await f.rpc.stop({ projectId: 'one', sectionId: id }, ctx), true)
+  const second = (await f.ended()).find((ended) => ended.sectionId === id)
+  assert.deepEqual([second.confirmed, second.count], [true, undefined])
+  // A full list lost nothing of this section if it still has older ones.
+  f.tick()
+  const full = await f.enable('one')
+  await f.turn(f.thread('last', 'one'))
+  f.kv.set(receipts, [...f.kv.get(receipts).slice(0, 1), ...others(now).slice(1)])
+  assert.equal(await f.rpc.stop({ projectId: 'one', sectionId: full }, ctx), true)
+  const third = (await f.ended()).find((ended) => ended.sectionId === full)
+  assert.deepEqual([third.confirmed, third.count], [true, 1])
+})
+
+test('sharing stops although nothing can be noted about it', async (t) => {
+  const f = await onAndOff(t)
+  await f.turn(f.thread('first', 'one'))
+  f.kv.set('publication:receipts:v1', 'broken')
+  assert.equal(await f.stop(), true)
+  assert.equal(f.kv.has('share:one'), false)
+  assert.deepEqual((await f.rpc.sharing(null, ctx)).groups, [])
+  // Turned on before the time was recorded: there is nothing to say either.
+  f.kv.delete('publication:receipts:v1')
+  const id = await f.enable('one')
+  const { since, ...older } = f.kv.get('share:one')
+  assert.ok(since)
+  f.kv.set('share:one', older)
+  await f.turn(f.thread('second', 'one'))
+  assert.equal(await f.rpc.stop({ projectId: 'one', sectionId: id }, ctx), true)
+  assert.deepEqual(
+    (await f.ended()).filter((row) => row.sectionId === id),
+    [],
+  )
+})
+
+test('what is turned on is told without asking a Space, even while one never answers', async () => {
+  const f = fixture()
+  const [left] = (await f.state()).spaces
+  const id = await f.enable('one', left.account)
+  const opened = f.hooks.opened
+  const never = Promise.withResolvers()
+  f.hooks.history = () => never.promise
+  const waiting = f.state()
+  const [group] = (await f.rpc.sharing(null, ctx)).groups
+  assert.deepEqual([group.projectId, group.sectionId, group.name], ['one', id, group.name])
+  assert.ok(group.since)
+  assert.deepEqual((await f.rpc.sharing(null, ctx)).lookups, [])
+  assert.ok(f.hooks.opened <= opened + 1, 'only the read that waits')
+  const other = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
+  assert.deepEqual(await f.rpc.sharing(null, other), { groups: [], lookups: [] })
+  never.resolve()
+  delete f.hooks.history
+  await waiting
+  // The reason for a pause comes with the state.
+  f.hooks.extra = true
+  assert.equal((await f.state()).spaces[0].groups[0].paused, 'readers')
+})
+
 test('mirror turns never publish, even inside an enabled section', async () => {
   const f = fixture(a)
-  assert.equal(await f.enable('one', (await f.state()).account), true)
+  assert.ok(await f.enable('one', (await f.state()).account))
   const mirror = f.thread('viewer', 'one')
   mirror.providerId = 'droidspace-mirror'
   await f.turn(mirror)
@@ -1512,7 +1958,8 @@ test('turning the setting off, disconnecting or replacing a Space stops requests
     await until(() => !f.kv.has('watch:' + f.mirror.id))
     await idle()
     assert.deepEqual(f.imports, [])
-    assert.equal(f.updates(), before)
+    // Only what was turned on for the old connection got reset. The check announces nothing.
+    assert.equal(f.updates(), before + 1)
     assert.equal(f.console.open().length, 0)
   })
 })
@@ -1565,4 +2012,42 @@ test('member names ignore oversized identity documents', async (t) => {
   assert.equal(await name('small.droidspace.test'), '@small.droidspace.test')
   aliases = 1100
   assert.equal(await name('large.droidspace.test'), '')
+})
+
+test('people whose name can’t be looked up don’t stop the panel', async (t) => {
+  // bb drops an answer that the contract refuses, and the panel then has nothing.
+  t.mock.method(globalThis, 'fetch', async () => {
+    throw Error('offline')
+  })
+  const f = fixture(a, undefined, true)
+  f.hooks.extra = true
+  const state = contract.state.output.parse(await f.state())
+  assert.equal(state.status, 'connected')
+  // The writer, a reader and the owner.
+  const owner = a.space.split('/')[1]
+  assert.deepEqual(state.account.readers, [a.identifier, b.identifier])
+  assert.deepEqual(state.account.writers, [a.identifier])
+  assert.deepEqual(state.handles, { [a.identifier]: '', [b.identifier]: '', [owner]: '' })
+  // The review before reconnecting names them as well.
+  assert.equal(await f.rpc.disconnect({ ...state.target, remember: true }, ctx), true)
+  const { id } = (await f.state()).saved[0]
+  const review = contract.reconnect.output.parse(
+    await f.rpc.reconnect({ action: 'review', id }, ctx),
+  )
+  assert.deepEqual(review.readers, [a.identifier, b.identifier])
+  assert.equal(review.handles[b.identifier], '')
+})
+
+test('a Space that has stopped says why, and the others stay readable', async () => {
+  const f = fixture([a, b])
+  f.hooks.stopped = a.space
+  const { spaces } = await f.state()
+  const [stopped, other] = spaces
+  assert.equal(stopped.status, 'unavailable')
+  assert.match(stopped.problem, /nobody can read this Space now.*Only its owner/)
+  assert.deepEqual([other.status, other.problem], ['connected', undefined])
+  const target = { space: a.space, repo: a.identifier, collection: 'x', rkey: 'y' }
+  const request = { action: 'read', me: a.identifier, target }
+  const answer = await f.rpc.conversation({ binding: stopped.target, request }, ctx)
+  assert.deepEqual(answer, { refused: stopped.problem })
 })

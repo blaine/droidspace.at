@@ -2,9 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { renderExplorer } from '../web/ui/explorer.js'
-import { renderHistory } from '../web/ui/history.js'
+import { messagesOf, renderHistory } from '../web/ui/history.js'
 import { sourcePanel } from '../web/ui/sources.js'
 import { memory, quoteMemory } from '../src/memory.mjs'
+import { cut, identity } from '../src/model.mjs'
+import { collections } from '../src/wire.mjs'
 import {
   conversation,
   everything,
@@ -205,7 +207,9 @@ test('mapping metadata stays inert and distinct from record provenance', (t) => 
 })
 test('native keyboard disclosure survives filtering and mobile list–reader navigation', (t) => {
   const root = mountCatalog(t, { entries: [pin], invalid: 0 }, specimen('42'))
-  const catalog = find(find(root, 'bar'), 'catalog')
+  const catalog = all(root, 'bar')
+    .map((bar) => find(bar, 'catalog'))
+    .find(Boolean)
   assert.equal(catalog.tag, 'details')
   assert(!catalog.open)
   // The browser supplies Enter/Space activation for the first summary.
@@ -255,7 +259,7 @@ test('unknown kinds, fields and actors are searchable and record data stays iner
   assert.equal(all(root, 'selected').length, 2)
   change(field, 'Outcome')
   assert.equal(all(root, 'result').length, 0)
-  assert.match(root.textContent, /No matching/)
+  assert.match(root.textContent, /Nothing here matches “sample”/)
   click(root, 'Clear filters')
   change(search, 'unseen')
   assert.match(find(root, 'snippet').textContent, /unseen/)
@@ -263,6 +267,53 @@ test('unknown kinds, fields and actors are searchable and record data stays iner
   change(search, 'revision-42')
   assert.equal(all(root, 'result').length, 1)
 })
+test('a passage names its writer, and a search does not find the name', (t) => {
+  const item = specimen('42')
+  item.passages = [
+    {
+      anchor: 'c1',
+      field: 'comment',
+      text: 'The breaker trips.',
+      citation: 'one',
+      authorId: 'app:Relay',
+      authorLabel: 'Site warden',
+    },
+    {
+      anchor: 'c2',
+      field: 'comment',
+      text: 'The fuse is old.',
+      citation: 'two',
+      authorId: 'U_bo',
+      authorName: 'Bo Tern',
+      createdAt: '2026-01-02T08:00:00.000Z',
+      updatedAt: '2026-01-05T08:00:00.000Z',
+    },
+    { anchor: 'c1', field: 'authorLabel', text: 'Site warden', citation: 'three' },
+    { anchor: 'U_bo', field: 'authorName', text: 'Bo Tern', citation: 'four' },
+  ]
+  const root = mount(t, item)
+  const text = root.textContent
+  assert.match(
+    text,
+    /Source author · app:Relay · “Site warden”, a label that nobody checked/,
+  )
+  assert.match(text, /Source author · U_bo · Bo Tern, the name that the app gives/)
+  const at = (day) => new Date(`2026-01-0${day}T08:00:00.000Z`).toLocaleString()
+  assert(text.includes(`Written ${at(2)} · Changed ${at(5)}`))
+  assert.equal(text.match(/Written/g).length, 1)
+  const [search, , field] = find(root, 'controls').children
+  for (const words of ['warden', 'tern', 'warden breaker']) {
+    change(search, words)
+    for (const found of all(root, 'selected'))
+      assert.match(found.textContent, /breaker trips/)
+    if (words !== 'warden breaker') assert.equal(all(root, 'result').length, 0, words)
+  }
+  // Someone who picks the field wants to see it.
+  change(field, 'authorLabel')
+  change(search, 'warden')
+  assert.equal(all(root, 'result').length, 1)
+})
+
 test('paste resolves the exact passage across filters and fails closed on stale, foreign or ambiguous citations', (t) => {
   const other = specimen('foreign')
   other.ref.space = 'elsewhere'
@@ -285,6 +336,93 @@ test('paste resolves the exact passage across filters and fails closed on stale,
     assert.match(find(root, 'lookup').textContent, /unavailable|Ambiguous/)
   }
 })
+test('a citation that was cut short is called incomplete, and nobody is asked about it', async (t) => {
+  mount(t)
+  const asked = []
+  const ask = async (token) => void asked.push(token)
+  const root = renderExplorer({ space, resources: [specimen('42')], ask })
+  const look = async (token) => {
+    find(root, 'paste').children[0].value = token
+    await click(root, 'Find passage')
+    return find(root, 'lookup').textContent
+  }
+  const short = 'dsc1_' + 'a'.repeat(15)
+  for (const token of [short, short + '…']) {
+    const said = await look(token)
+    assert.match(
+      said,
+      /isn’t a whole citation.*15 of 64 characters after dsc1_.*Copy it again/,
+    )
+    assert.doesNotMatch(said, /[Tt]ry again/)
+  }
+  assert.match(await look('dsc1_' + 'a'.repeat(65)), /isn’t a whole citation\. Copy/)
+  assert.deepEqual(asked, [])
+  const whole = 'dsc1_' + 'a'.repeat(64)
+  assert.match(await look(whole), /exact citation is unavailable/)
+  assert.deepEqual(asked, [whole])
+})
+test('the field for a citation offers what a cut one fits, and opens it on a click only', async (t) => {
+  mount(t)
+  const [one, two] = [specimen('42'), specimen('43')]
+  const start = 'dsc1_' + 'a'.repeat(10)
+  for (const [n, item] of [one, two].entries())
+    item.passages[0].citation = start + String(n).repeat(54)
+  const root = renderExplorer({ space, resources: [one, two] })
+  const look = async (token) => {
+    find(root, 'paste').children[0].value = token
+    await click(root, 'Find passage')
+    return find(root, 'lookup')
+  }
+  const both = (await look(start)).textContent
+  assert.match(both, /It has 10 of 64.* what fits here has the words that you mean: /)
+  assert.match(both, /Find 42.*Find 43/)
+  const first = await look(start + '…00')
+  assert.match(first.textContent, /Find 42/)
+  assert.doesNotMatch(first.textContent, /Find 43|Exact citation/)
+  click(first, 'Find 42')
+  assert.equal(find(root, 'paste').children[0].value, '')
+  assert.doesNotMatch(find(root, 'lookup').textContent, /whole citation/)
+  assert.match(find(root, 'reader').textContent, /Find 42/)
+  assert.doesNotMatch(find(root, 'reader').textContent, /Exact citation/)
+})
+test('a cut citation that fits an older version shows none of its old words before a click', async (t) => {
+  mount(t)
+  const body = (text, end) => ({
+    ...specimen('42').passages[0],
+    ...{ field: 'body', text, citation: 'dsc1_' + 'a'.repeat(10) + end.repeat(54) },
+  })
+  const [old, now] = [specimen('old'), specimen('now')]
+  old.title = 'Bill from Ostrander'
+  old.observation = {
+    ...{ status: 'superseded', total: 2 },
+    newer: [{ id: now.id, cid: now.ref.cid }],
+  }
+  old.passages = [body('Ostrander sent it.', '0')]
+  now.title = 'Bill'
+  now.passages = [body('It is paid.', '1')]
+  const root = renderExplorer({ space, resources: [old, now] })
+  find(root, 'paste').children[0].value = 'dsc1_' + 'a'.repeat(10)
+  await click(root, 'Find passage')
+  const offered = find(root, 'lookup')
+  assert.doesNotMatch(offered.textContent, /Ostrander/)
+  const names = offered.querySelectorAll('button').map((el) => el.textContent)
+  assert.deepEqual(names.slice(-2).sort(), ['Bill', 'Bill (superseded)'])
+  // The search box lists them the same way, with the current one first.
+  const box = openSpace(t, { ...empty, resources: [old, now] })
+  box.type('dsc1_' + 'a'.repeat(10))
+  assert.doesNotMatch(box.seen(), /Ostrander/)
+  assert.equal(all(box.root, 'result').length, 2)
+  // Also if nothing else fits.
+  box.type('dsc1_' + 'a'.repeat(10) + '00')
+  assert.doesNotMatch(box.seen(), /Ostrander/)
+  const [row] = all(box.root, 'result')
+  assert.match(row.textContent, /Bill \(superseded\)/)
+  row.onclick()
+  assert.match(box.seen(), /Ostrander sent it/)
+  // Whoever chooses it reads it.
+  click(offered, 'Bill (superseded)')
+  assert.match(find(root, 'reader').textContent, /Ostrander sent it/)
+})
 test('clipboard failure provides the exact selected token for manual copy', async (t) => {
   const root = mount(t, specimen('42'))
   await all(root, 'copy')[1].onclick()
@@ -304,13 +442,13 @@ test('relations require available targets, retain filters and page, and support 
   click(root, 'Next')
   assert.equal(all(root, 'result').length, 2)
   assert.equal(document.activeElement, find(root, 'result'))
-  assert.match(find(root, 'links').textContent, /contradicts · unavailable or changed/)
-  assert.match(find(root, 'links').textContent, /missing · unavailable or changed/)
-  assert.match(find(root, 'links').textContent, /unpinned · unavailable or changed/)
-  assert.match(find(root, 'links').textContent, /edited · unavailable or changed/)
+  assert.match(find(root, 'links').textContent, /contradicts · can’t be read here/)
+  assert.match(find(root, 'links').textContent, /missing · can’t be read here/)
+  assert.match(find(root, 'links').textContent, /unpinned · can’t be read here/)
+  assert.match(find(root, 'links').textContent, /edited · can’t be read here/)
   click(root, 'tests → Find 2')
   const reverse = [...find(root, 'reader').descendants()].find((el) => el.ontoggle)
-  assert.match(reverse.textContent, /Linked from \(1\)/)
+  assert.match(reverse.textContent, /^Other records that link to this one \(1\)/)
   reverse.open = true
   reverse.ontoggle()
   click(root, 'Find 7 · tests')
@@ -320,6 +458,80 @@ test('relations require available targets, retain filters and page, and support 
   assert.equal(document.activeElement, find(root, 'result'))
   click(root, 'Previous')
   assert.equal(all(root, 'result').length, 7)
+})
+test('an issue shows the decisions that cite it in their text, and they show the issue', (t) => {
+  const make = (id, kind, more) => ({ ...specimen(id), kind, ...more })
+  const newer = [{ id: 'now', cid: 'revision-now' }]
+  const old = make('old', 'issue', {
+    observation: { status: 'superseded', total: 2, newer },
+  })
+  const now = make('now', 'issue', { observation: { status: 'latest', total: 2 } })
+  const items = [old, now, make('choice', 'decision'), make('note', 'exchange')]
+  const cited = [
+    { message: 'choice', resource: 'old' },
+    { message: 'note', resource: 'now' },
+    { message: 'choice', resource: 'gone' },
+    { message: 'gone', resource: 'now' },
+  ]
+  mount(t)
+  const root = renderExplorer({ space, resources: items, cited })
+  const open = (title) =>
+    all(root, 'result')
+      .find((r) => r.textContent.includes(title))
+      .onclick()
+  open('Find now')
+  const lists = [...find(root, 'reader').descendants()].filter((el) => el.ontoggle)
+  assert.equal(lists.length, 1)
+  assert.match(lists[0].textContent, /Cited by \(1\)/)
+  lists[0].open = true
+  lists[0].ontoggle()
+  click(root, 'decision · Find choice')
+  // It leads to the version that it cites, under the title that the issue has now.
+  click(root, 'cites in its text → Find now')
+  assert.match(find(root, 'reader').textContent, /Superseded.*Cited by \(1\)/)
+})
+test('a decision shows words of an older version only if the newest still has them', (t) => {
+  const passage = (field, text, citation) => ({ field, anchor: field, text, citation })
+  const [paid, bill, trips] = ['a', 'b', 'c'].map((c) => 'dsc1_' + c.repeat(64))
+  const old = {
+    ...specimen('old'),
+    kind: 'issue',
+    title: 'Bill from Ostrander',
+    observation: {
+      ...{ status: 'superseded', total: 2 },
+      newer: [{ id: 'now', cid: 'revision-now' }],
+    },
+    passages: [
+      passage('title', 'Bill from Ostrander', bill),
+      passage('body', 'Ostrander was paid.', paid),
+      passage('comment', 'The breaker trips.', trips),
+    ],
+  }
+  const now = {
+    ...specimen('now'),
+    kind: 'issue',
+    title: 'The bill',
+    observation: { status: 'latest', total: 2 },
+    passages: [passage('comment', 'The breaker trips.', 'd')],
+  }
+  const text = `Done, see ${paid} and ${trips}.`
+  const choice = {
+    ...specimen('choice'),
+    ...{ source: 'droidspace', kind: 'decision', messageId: 'choice', title: 'Done' },
+    ...{ createdAt: '2026-02-01T00:00:00.000Z', relations: [] },
+    passages: [{ field: 'decision', anchor: 'choice', text, citation: 'e' }],
+  }
+  mount(t)
+  const cited = [{ message: 'choice', resource: 'old' }]
+  const root = renderExplorer({ space, resources: [old, now, choice], cited })
+  all(root, 'result')
+    .find((r) => r.textContent.includes('Done'))
+    .onclick()
+  const said = () => find(root, 'reader').textContent
+  assert.match(said(), /What this decision cited.*The bill.*The breaker trips.*Superseded/)
+  assert.doesNotMatch(root.textContent, /Ostrander/)
+  click(root, 'Open this record')
+  assert.match(said(), /Bill from Ostrander.*Superseded.*Ostrander was paid/)
 })
 test('empty projections and resources with no passages can be browsed', (t) => {
   const empty = mount(t)
@@ -354,12 +566,15 @@ test('questions report full, partial and missing matches with the shared search 
   assert.equal(summary(), '0 results')
   assert.match(
     find(root, 'empty').textContent,
-    /No matching.*coffee, machine, missing, filter/,
+    /^Nothing here matches your question\.That doesn’t mean that nobody decided it\./,
   )
-  assert.match(find(root, 'empty').textContent, /Try the words the source would use/)
+  assert.match(
+    find(root, 'empty').textContent,
+    /Try the words that the source would use\.$/,
+  )
   assert(!find(root, 'coverage'))
 })
-test('the reader keeps leads beside matches, puts superseded ones last and flags a title', (t) => {
+test('the reader keeps leads beside matches, leaves older copies out and flags a title', (t) => {
   const make = (id, title, comment, observation) => ({
     ...specimen(id),
     title,
@@ -369,22 +584,174 @@ test('the reader keeps leads beside matches, puts superseded ones last and flags
       { anchor: 'c1', field: 'comment', text: comment, citation: id + 'b' },
     ],
   })
-  const old = make('1', 'Ferry stop missing', 'Older.', { status: 'superseded', total: 2 })
+  const old = make('old', 'Ferry stop missing', 'Older.', {
+    status: 'superseded',
+    total: 2,
+  })
   const now = make('2', 'Ferry stop missing', 'It dropped the cache.', {
     status: 'latest',
     total: 2,
   })
   const leads = [3, 4, 5, 6, 7, 8].map((n) => make(String(n), 'Ferry stop ' + n, 'Fine.'))
-  const root = mount(t, ...leads, old, now)
+  // The words say more about a record if not every record has them.
+  const others = Array.from({ length: 20 }, (_, n) => make('c' + n, 'Chair ' + n, 'Fine.'))
+  const root = mount(t, ...leads, old, now, ...others)
   const [search] = find(root, 'controls').children
   change(search, 'why is the ferry stop missing')
-  assert.equal(find(root, 'summary').textContent, '2 results · 5 partial matches')
+  const summary = () => find(root, 'summary').textContent
+  assert.equal(summary(), '1 result · 5 partial matches')
   const rows = all(root, 'result').map((row) => row.textContent)
-  assert.equal(rows.length, 7)
+  assert.equal(rows.length, 6)
   assert.match(rows[0], /Only the title matches/)
   assert.doesNotMatch(rows[0], /Superseded/)
-  assert.match(rows[1], /Superseded/)
-  for (const row of rows.slice(2)) assert.match(row, /Partial match/)
+  for (const row of rows.slice(1)) assert.match(row, /Partial match/)
+  // Words that only the older one has find nothing. Its ID does.
+  change(search, 'older')
+  assert.equal(summary(), '0 results')
+  change(search, 'old')
+  assert.match(find(root, 'result').textContent, /Superseded/)
+})
+test('a reply is found by the words of its question, also with a filter', (t) => {
+  const message = (id, kind, text, relations = {}) => ({
+    ...specimen(id),
+    ...{ source: 'droidspace', kind, title: text, messageId: id },
+    passages: [{ anchor: id, field: kind, text, citation: 'c' + id }],
+    relations: Object.entries(relations).map(([kind, id]) => ({
+      kind,
+      status: 'linked',
+      id,
+    })),
+  })
+  const root = mount(
+    t,
+    { ...message('t', 'thread', 'Night shift'), messageId: undefined },
+    message('q', 'question', 'Why does the pump stall at dawn?', { thread: 't' }),
+    message('a', 'answer', 'The float is stuck.', { thread: 't', replyTo: 'q' }),
+    ...Array.from({ length: 20 }, (_, n) => message('c' + n, 'observation', 'Chair ' + n)),
+  )
+  const [search, kind, field] = find(root, 'controls').children
+  const shown = () => all(root, 'result').map((row) => row.textContent)
+  change(search, 'What makes a pump stall during the night?')
+  assert.equal(shown().length, 1)
+  assert.match(shown()[0], /The float is stuck/)
+  assert.match(shown()[0], /Replies to: Why does the pump stall at dawn\?/)
+  assert.match(
+    shown()[0],
+    /In its question or the title of its conversation pump, stall, night · Missing makes, during/,
+  )
+  kind.value = 'question'
+  kind.onchange()
+  assert.match(shown()[0], /^question/)
+  assert.doesNotMatch(shown()[0], /Replies to/)
+  // The answer stands for a later remark, unless only remarks are asked for.
+  const talk = mount(
+    t,
+    message('q', 'question', 'Why does the pump stall at dawn?'),
+    message('a', 'answer', 'The float is stuck.', { replyTo: 'q' }),
+    { ...message('r', 'observation', 'Interesting!', { replyTo: 'q' }), createdAt: '2099' },
+    ...Array.from({ length: 20 }, (_, n) => message('c' + n, 'observation', 'Chair ' + n)),
+  )
+  const [box, only] = find(talk, 'controls').children
+  const rows = () => all(talk, 'result').map((row) => row.textContent)
+  change(box, 'What makes a pump stall?')
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0], /The float is stuck.*One of 2 replies to: Why does the pump/)
+  only.value = 'observation'
+  only.onchange()
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0], /Interesting!/)
+  kind.value = ''
+  field.value = 'question'
+  field.onchange()
+  assert.deepEqual([shown().length, /^question/.test(shown()[0])], [1, true])
+})
+// A long question with a few of the words of these, and seven that nobody wrote.
+const long = 'Which lantern fuse did amber birch cedar daisy elder fern grass?'
+const fuses = (total) =>
+  Array.from({ length: total }, (_, n) => ({
+    ...specimen('fuse' + n),
+    title: `Boat shed ${n}`,
+    passages: [
+      {
+        anchor: 'c',
+        field: 'comment',
+        text: `Lantern fuse of day ${n}.`,
+        citation: 'r' + n,
+      },
+    ],
+  }))
+const strangers = Array.from({ length: 30 }, (_, n) => specimen('other' + n))
+test('without a result, records that share a few words stand apart, and none is opened', (t) => {
+  const root = mount(t, ...fuses(6), ...strangers)
+  const [search, kind] = find(root, 'controls').children
+  const summary = () => find(root, 'summary').textContent
+  const reader = find(root, 'reader')
+  search.focus()
+  change(search, long)
+  assert.equal(summary(), '0 results · 5 records share some of the words')
+  // A result is something else, also for whoever counts them.
+  assert.deepEqual([all(root, 'result').length, all(root, 'lead').length], [0, 5])
+  assert.match(find(root, 'empty').textContent, /^Nothing here matches your question\./)
+  const part = find(root, 'leads')
+  assert.equal(
+    part.querySelector('h3').textContent,
+    'These 5 records only share some of its words',
+  )
+  assert.match(part.textContent, /If none of them answers your question, treat it as not/)
+  assert.equal(part.querySelector('ul').attrs.get('role'), 'list')
+  const [row] = all(root, 'lead')
+  assert.match(row.textContent, /^Shares only “lantern”, “fuse”Boat shed \dLantern fuse of/)
+  assert.doesNotMatch(root.textContent, /Partial match|Next/)
+  assert.deepEqual([reader.children.length, document.activeElement], [0, search])
+
+  // Opened, it says so before anything else.
+  row.onclick()
+  assert.match(
+    reader.textContent,
+    /^← Results.*This record only shares “lantern”, “fuse” with your question\. If it doesn’t answer it, treat the question as not answered here\.Boat shed/,
+  )
+  assert.doesNotMatch(reader.textContent, /Partial match/)
+  assert.equal(row.attrs.get('aria-current'), 'true')
+  click(root, '← Results')
+  assert.equal(document.activeElement, row)
+
+  // A better question has results, and then nothing else.
+  change(search, 'Which lantern fuse?')
+  assert.deepEqual([all(root, 'result').length, all(root, 'lead').length], [6, 0])
+  assert.equal(summary(), '6 results')
+  change(search, long)
+  change(kind, 'Specimen')
+  assert.match(find(root, 'empty').textContent, /You can also clear the filters\.$/)
+  assert.equal(all(root, 'lead').length, 5)
+})
+test('one record that shares a few words, and an older copy that does not count', (t) => {
+  const [now, old] = fuses(2)
+  old.observation = {
+    status: 'superseded',
+    newer: [{ id: now.id, cid: now.ref.cid }],
+    total: 2,
+  }
+  now.observation = { status: 'latest', total: 2 }
+  const root = mount(t, old, now, ...strangers)
+  const [search, kind] = find(root, 'controls').children
+  change(search, long)
+  assert.equal(
+    find(root, 'summary').textContent,
+    '0 results · 1 record shares some of the words',
+  )
+  const { textContent } = find(root, 'leads')
+  assert.match(textContent, /^This record only shares some of its wordsIt is often about/)
+  assert.match(textContent, /If it doesn’t answer your question, treat it as not answered/)
+  assert.match(textContent, /Boat shed 0/)
+  // The filter counts here, too.
+  now.kind = 'Fuse'
+  const filtered = mount(t, now, ...strangers)
+  const [box, only] = find(filtered, 'controls').children
+  change(box, long)
+  assert.equal(all(filtered, 'lead').length, 1)
+  change(only, 'Specimen')
+  assert.equal(all(filtered, 'lead').length, 0)
+  assert.equal(find(filtered, 'summary').textContent, '0 results')
 })
 test('a superseded observation says so and leads to the newer one from the same writer', (t) => {
   const old = specimen('old')
@@ -392,7 +759,12 @@ test('a superseded observation says so and leads to the newer one from the same 
   const newer = [{ id: 'next', cid: 'revision-next', revision: 'later' }]
   old.observation = { status: 'superseded', total: 2, newer }
   next.observation = { status: 'latest', total: 2 }
-  const root = mount(t, old, next)
+  const named = (...items) => {
+    const root = mount(t, ...items)
+    change(find(root, 'controls').children[0], 'old')
+    return root
+  }
+  const root = named(old, next)
   assert.match(find(root, 'result').textContent, /Superseded/)
   assert.match(find(root, 'observation').textContent, /Superseded.*newer observation/)
   find(root, 'paste').children[0].value = 'old-north'
@@ -409,7 +781,7 @@ test('a superseded observation says so and leads to the newer one from the same 
   ]) {
     const target = specimen('next')
     change(target)
-    const { textContent } = find(mount(t, old, target), 'observation')
+    const { textContent } = find(named(old, target), 'observation')
     assert.match(textContent, /Superseded/)
     assert.doesNotMatch(textContent, /Open newer/)
   }
@@ -473,6 +845,16 @@ test('any reader sees the status and last report of installed apps as inert text
   const stopped = renderExplorer({ space, resources: [specimen('42')], apps: [quiet] })
   assert.match(find(stopped, 'result').textContent, /App disconnected/)
   assert.match(find(stopped, 'run').textContent, /before or after/)
+  // A status that only says what happened leaves a reader to guess what it means.
+  const changed = { ...app, status: 'audience changed' }
+  const paused = renderExplorer({ space, resources: [specimen('42')], apps: [changed] })
+  for (const place of ['app', 'run'])
+    assert.match(
+      find(paused, place).textContent,
+      /audience changed.*Access to this Space changed after the owner approved.*nothing new until the owner reviews it again/,
+      place,
+    )
+  assert.doesNotMatch(find(items, 'run').textContent, /reviews it again/)
 })
 test('the offline walkthrough page holds a script that parses', async () => {
   const { walkthroughHTML } = await import('../scripts/walkthrough-html.mjs')
@@ -525,7 +907,7 @@ async function sources(t, answers) {
       return structuredClone(answers[action])
     },
     run: (fn) => fn(),
-    session: { account: { space: team } },
+    session: { account: { space: team, identifier: 'did:web:owner.example' } },
     spaceName: () => 'Alice / harbour',
   })
   const press = (text) => click(panel, text)
@@ -691,39 +1073,1217 @@ test('an app without a report says what it has shared all the same', async (t) =
   assert.match(await card(0, {}, { partial: true, unreadable }), /Bob.*cannot be read now/)
   assert.doesNotMatch(await card(undefined), /shared (nothing|undefined)/, 'not counted')
 })
-test('history leads to what apps shared and is never called empty beside it', async (t) => {
-  const opened = []
-  const show = (items, shared) =>
-    renderHistory(
-      { items, reader: 'did:web:owner.example', omitted: 0, gaps: 0, shared },
-      { ...helpers(t), explore: (...args) => opened.push(args) },
-    )
-  const shared = [
-    {
-      ...{ name: 'Issue notebook', repo: release.publisher, kind: 'issue', total: 3 },
-      collection: release.collection,
-    },
+// Messages as a read of the Space gives them, so that who cites whom is the real thing.
+const handles = Object.fromEntries(
+  ['mira', 'jonas'].map((n) => [`did:web:${n}.example.org`, `@${n}.example.org`]),
+)
+async function messages(rows, incomplete) {
+  const [thread, message] = collections
+  const [mira] = Object.keys(handles)
+  const at = (rkey, repo = rows[rkey]?.by ?? mira) => ({
+    space,
+    repo,
+    collection: message,
+    rkey,
+  })
+  const home = { repo: mira, collection: thread, rkey: 'home' }
+  const records = [
+    { ...home, value: { title: 'Greenhouse', createdAt: '2026-01-01T00:00:00Z' } },
+    ...Object.entries(rows).map(([rkey, { by, cites, changed, answers, ...value }]) => ({
+      ...at(rkey, by),
+      ...(value.oid && { collection: collections[2] }),
+      value: {
+        ...{ kind: 'observation', speaker: 'user', thread: { space, ...home }, ...value },
+        // As the reader gives them if the message there isn't the one that was named.
+        ...((cites || changed) && {
+          citations: [
+            ...(changed ?? []).map((key) => cut(at(key))),
+            ...(cites ?? []).map((key) => at(key)),
+          ],
+        }),
+        ...(answers && { replyTo: cut(at(answers)) }),
+      },
+    })),
   ]
-  const root = show([], shared)
-  for (const tab of ['Conversations', 'Activity', 'Decisions', 'Git']) {
-    click(root, tab)
-    assert.doesNotMatch(root.textContent, /No entries here yet/)
-    assert.match(root.textContent, /3 records from apps and linked sources/)
+  const revisions = new Map(
+    records.map((row) => [identity({ space, ...row }), 'cid-' + row.rkey]),
+  )
+  const view = await memory(
+    {
+      snapshotWithCollections: async () => ({
+        ...{ additional: [], invalid: 0, members: [] },
+        result: { snapshot: { space, records }, revisions },
+      }),
+    },
+    space,
+  )
+  return { ...view, ...(incomplete && { incomplete }) }
+}
+const day = (n) => new Date(Date.UTC(2026, 0, n, 12)).toISOString()
+const dated = (iso) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'long' })
+const timed = (iso) =>
+  dated(iso) + ', ' + new Date(iso).toLocaleTimeString(undefined, { timeStyle: 'short' })
+async function openMessage(t, rows, { incomplete, rkey = 'rule' } = {}) {
+  const view = await messages(rows, incomplete)
+  mount(t)
+  const { id } = view.resources.find((r) => r.ref.rkey === rkey)
+  const accountName = (did) => handles[did] ?? 'Handle unavailable'
+  const root = renderExplorer({ ...view, record: id, accountName })
+  const reader = find(root, 'reader')
+  const entries = all(reader, 'later-message')
+  return {
+    ...{ view, root, reader, entries, notice: find(reader, 'notice') },
+    list: find(reader, 'later'),
+    words: (el) => find(el, 'text').textContent,
   }
-  click(root, 'See them under Sources')
-  assert.match(root.textContent, /Issue notebook.*3 records.*Bob/)
-  assert.match(root.textContent, /No cited messages here yet/)
-  click(root, 'Open in project memory')
-  assert.deepEqual(opened, [['', 'issue']])
+}
+const rule = {
+  ...{ kind: 'decision', text: 'Water by the clock.', createdAt: day(1) },
+  by: 'did:web:jonas.example.org',
+}
+const linking = 'Other records that link to this one'
+const judging = [
+  'These messages cite this one. Droidspace doesn’t judge whether they change it.',
+  'Times are what each account reported.',
+].join(' ')
+// The whole page: the box, and below it what a person browses while it is empty.
+function openSpace(t, view, more = {}) {
+  const tools = helpers(t)
+  const accountName = (did) => handles[did] ?? people[did] ?? 'Handle unavailable'
+  const items = view.resources
+    .filter((r) => r.source === 'droidspace')
+    .map((r) => {
+      const to = (kind) =>
+        r.relations.filter((e) => e.kind === kind).map((e) => e.id ?? null)
+      const [{ text }] = r.passages
+      const [repository, oid] = r.kind === 'gitLink' ? text.split(' ') : []
+      return {
+        ...{
+          id: r.id,
+          ref: r.ref,
+          createdAt: r.createdAt,
+          kind: r.kind,
+          speaker: r.speaker,
+        },
+        ...{ text: r.kind === 'gitLink' ? undefined : text, repository, oid },
+        ...{
+          threadId: to('thread')[0],
+          citationIds: to('cites'),
+          ...more.items?.[r.ref.rkey],
+        },
+      }
+    })
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const { shared = [], leftOut, ...rest } = more
+  const { omitted, incomplete } = { ...view, ...rest }
+  const data = { items, reader: Object.keys(handles)[0], omitted, incomplete, leftOut }
+  const root = renderExplorer({
+    ...{ ...view, ...rest, accountName, unread: shared === null },
+    browse: (page) =>
+      renderHistory({ ...data, gaps: 0, shared }, { ...tools, ...page, accountName }),
+  })
+  const query = root.querySelector('input')
+  const type = (text) => change(query, text)
+  const press = (text) => {
+    const action = [...root.descendants()].find(
+      (el) => el.tag === 'button' && el.textContent === text && showing(root, el),
+    )
+    assert(action, text)
+    action.onclick()
+    return action
+  }
+  return { root, query, type, press, seen: () => shown(root), tools }
+}
+// What a person sees, and what is there but hidden.
+const shown = (node) =>
+  node.hidden
+    ? ''
+    : (node.children ?? [])
+        .map((c) => (c instanceof Element ? shown(c) : String(c)))
+        .join('')
+const showing = (root, el) =>
+  root === el ||
+  (!root.hidden && root.children.some((c) => c instanceof Element && showing(c, el)))
+const appRows = (total) => [
+  {
+    name: 'Issue notebook',
+    repo: release.publisher,
+    kind: 'issue',
+    total,
+    collection: 'c',
+  },
+]
+const empty = { space, resources: [], omitted: 0 }
+test('the page of a Space has one box, with the list below while it is empty', async (t) => {
+  const note = { text: 'The valve was open.', createdAt: day(2) }
+  const { root, query, type, press, seen } = openSpace(t, await messages({ rule, note }))
+  assert.equal(root.querySelectorAll('input').length, 1)
+  const hint = [...root.descendants()].find(
+    (el) => el.id === query.attrs.get('aria-describedby'),
+  )
+  assert.equal(hint.textContent, 'Words, a name, a repository or a commit ID')
+  const label = root.querySelector('label')
+  assert.equal(label.textContent, 'Search what was shared here')
+  assert.equal(label.htmlFor, query.id)
+  assert(!query.placeholder)
+  // Filters are for results.
+  assert.match(seen(), /Conversations.*Decisions.*Greenhouse/)
+  assert.doesNotMatch(seen(), /All kinds|All fields|Open citation|result/)
+  press('Decisions')
+  query.focus()
+  type('valve')
+  assert.match(seen(), /All kinds.*1 result.*The valve was open/)
+  assert.doesNotMatch(seen(), /Conversations/)
+  assert.equal(document.activeElement, query)
+  press('Clear filters')
+  assert.equal(document.activeElement, query)
+  // On the same tab as before.
+  assert.match(seen(), /Decisions.*Water by the clock/)
+  assert.doesNotMatch(seen(), /The valve was open|result/)
+  type('nothing like it')
+  assert.match(seen(), /Nothing here matches “nothing”, “like”\.That doesn’t mean/)
+  type('  ')
+  assert.match(seen(), /Water by the clock/)
+})
+test('every message opens from the list on its own page, and Back returns to the entry', async (t) => {
+  const later = { text: 'It drowned them.', createdAt: day(3), cites: ['rule'] }
+  const { root, press, seen } = openSpace(t, await messages({ rule, later }))
+  press('Decisions')
+  assert.match(seen(), /Water by the clock\..*1 later message mentions this/)
+  assert.doesNotMatch(seen(), /before you rely/)
+  const entry = press('Water by the clock.')
+  assert.match(seen(), /1 later message mentions this\. Read it before you rely on this/)
+  assert.match(seen(), /The record doesn’t say who wrote it.*It drowned them/)
+  assert.doesNotMatch(seen(), /Conversations|All kinds/)
+  assert.equal(document.activeElement.textContent, 'Water by the clock.')
+  // Further on, and back by the same way.
+  press('Open this message')
+  assert.equal(document.activeElement.textContent, 'It drowned them.')
+  press('← Back')
+  assert.match(seen(), /Read it before you rely/)
+  press('← Back')
+  assert.equal(document.activeElement, entry)
+  assert.match(seen(), /Decisions/)
+  assert.equal(find(root, 'reader').children.length, 0)
+})
+test('a conversation opens in reading order, and keeps its place', async (t) => {
+  const rows = {}
+  for (let n = 1; n <= 17; n++)
+    rows['m' + n] = {
+      text: 'Remark ' + n + '.',
+      createdAt: day(n),
+      ...(n === 17 && { cites: ['m16'] }),
+    }
+  const { press, seen } = openSpace(t, await messages(rows))
+  const opened = press('Greenhouse')
+  assert.match(seen(), /17 entries.*Remark 1\..*Remark 2\..*Remark 15\./)
+  assert.doesNotMatch(seen(), /Remark 16|Other records that link/)
+  press('Next')
+  assert.match(seen(), /Remark 16\..*1 later message mentions this.*Remark 17\./)
+  const line = press('1 later message mentions this')
+  assert.match(seen(), /Read it before you rely/)
+  press('← Back')
+  // The second page is still there, with the focus on what led away.
+  assert.match(seen(), /Remark 16/)
+  assert.equal(document.activeElement, line)
+  press('← Back')
+  assert.equal(document.activeElement, opened)
+})
+test('what a conversation names says when it was shared', async (t) => {
+  const reason = { text: 'The probe reads wet.', createdAt: day(1) }
+  const { press, seen } = openSpace(
+    t,
+    await messages({ reason, rule: { ...rule, createdAt: day(2), cites: ['reason'] } }),
+  )
+  press('Greenhouse')
+  const at = 'Shared from @mira.example.org’s account on ' + timed(day(1))
+  assert(seen().includes('Source · The probe reads wet.' + at))
+})
+test('a conversation that a search finds opens in reading order, too', async (t) => {
+  const { type, press, seen } = openSpace(t, await messages({ rule }))
+  type('Greenhouse')
+  assert.match(seen(), /1 result.*1 entry.*Water by the clock/)
+  press('Open this message')
+  assert.match(seen(), /The record doesn’t say who wrote it/)
+  press('thread → Greenhouse')
+  assert.match(seen(), /1 entry.*Water by the clock/)
+})
+test('lists name the account and the time, and say that nobody recorded the writer', async (t) => {
+  const git = {
+    ...{ repository: 'https://example.org/glasshouse/mistline', oid: 'a'.repeat(40) },
+    speaker: undefined,
+    ...{ by: 'did:web:jonas.example.org', createdAt: day(3), cites: [] },
+  }
+  const [mira] = Object.keys(handles)
+  const items = { rule: { to: [mira] } }
+  const { press, seen } = openSpace(t, await messages({ rule, git }), { items })
+  const from = 'Shared from @jonas.example.org’s account on '
+  press('Decisions')
+  assert(seen().includes(from + timed(day(1)) + '. Writer not recorded.'))
+  assert.doesNotMatch(seen(), /T12:00|Author not recorded|only a role/)
+  press('Water by the clock.')
+  assert(seen().includes('Addressed to @mira.example.org · ' + mira))
+  press('← Back')
+  press('Git')
+  assert(seen().includes(from + timed(day(3)) + '.'))
+  assert.doesNotMatch(seen(), /Writer not recorded/)
+  press(git.repository + ' · ' + git.oid)
+  assert(seen().includes(from + timed(day(3)) + '.'))
+  assert.match(seen(), /Writer-supplied Git reference/)
+  assert.doesNotMatch(seen(), /Writer not recorded|doesn’t say who wrote/)
+})
+test('of messages that match equally well, the newest comes first', async (t) => {
+  const { resources, ...view } = await messages({
+    old: { text: 'The valve was open.', createdAt: day(2) },
+    new: { text: 'The valve was shut.', createdAt: day(3) },
+  })
+  // As the server sends them, oldest first.
+  const items = resources
+    .map((r) => ({ ...r, revision: r.ref.cid, text: r.passages[0].text, citationIds: [] }))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const { root, type } = openSpace(t, { ...view, resources: messagesOf({ items }) })
+  type('valve')
+  assert.deepEqual(
+    all(root, 'result').map((row) => row.children[1].textContent),
+    ['The valve was shut.', 'The valve was open.'],
+  )
+})
+test('a result says that later messages mention it', async (t) => {
+  const later = { text: 'It drowned them.', createdAt: day(3), cites: ['rule'] }
+  const { root, type } = openSpace(t, await messages({ rule, later }))
+  type('clock')
+  assert.match(find(root, 'result').textContent, /1 later message mentions this$/)
+  type('drowned')
+  assert.doesNotMatch(find(root, 'result').textContent, /later message/)
+})
+test('a citation in the box opens its passage, or says why it does not', async (t) => {
+  const view = await messages({ rule })
+  const [{ citation }] = view.resources.find((r) => r.kind === 'decision').passages
+  const asked = []
+  let answer = null
+  const ask = async (token) => (asked.push(token), answer)
+  const { query, root, type, seen } = openSpace(t, view, { ask })
+  query.focus()
+  type(' ' + citation + ' ')
+  assert.match(seen(), /1 result.*Exact citation/)
+  assert.equal(document.activeElement, query)
+  // A start lists what fits, and never says that this is the one that was meant.
+  type(citation.slice(0, 20))
+  assert.match(
+    seen(),
+    /This isn’t a whole citation\. It has 15 of 64 characters after dsc1_\. Check that what fits here has the words that you mean · 1 result/,
+  )
+  assert.equal(all(root, 'result').length, 1)
+  assert.doesNotMatch(seen(), /Exact citation/)
+  type('dsc1_00000000')
+  assert.match(seen(), /This isn’t a whole citation\. It has 8 of 64.*Copy it again/)
+  assert.doesNotMatch(seen(), /Nothing found/)
+  const { id } = view.resources.find((r) => r.kind === 'decision')
+  type('dsc1_' + id)
+  assert.match(seen(), /This has the ID of a record after dsc1_, so it is no citation\./)
+  assert.equal(all(root, 'result').length, 1)
+  assert.deepEqual(asked, [])
+  const gone = 'dsc1_' + '0'.repeat(64)
+  type(gone)
+  assert.match(seen(), /Checking this citation/)
+  await new Promise(setImmediate)
+  assert.match(seen(), /That exact citation is unavailable here/)
+  assert.deepEqual(asked, [gone])
+  // An answer that comes too late says nothing about what stands there now.
+  type(gone.replace('_0', '_1'))
+  type('clock')
+  await new Promise(setImmediate)
+  assert.match(seen(), /1 result/)
+  assert.doesNotMatch(seen(), /unavailable here/)
+  answer = { id: view.resources[0].id, heldBack: { choice: 'brief', fields: ['x'] } }
+  type(gone)
+  await new Promise(setImmediate)
+  assert.match(
+    find(root, 'list').textContent,
+    /owner’s choice “brief” holds back this passage/,
+  )
+})
+test('the list leads to what apps shared and is never called empty beside it', async (t) => {
+  const { type, press, seen, root } = openSpace(
+    t,
+    { ...empty, resources: [{ ...specimen('a'), kind: 'issue' }] },
+    { shared: appRows(3) },
+  )
+  for (const tab of ['Conversations', 'Activity', 'Decisions', 'Git']) {
+    press(tab)
+    assert.doesNotMatch(seen(), /No \w+ here yet\. Share.*here yet/)
+    assert.match(seen(), /3 records from apps and linked sources/)
+  }
+  press('See them under Sources')
+  assert.match(seen(), /Issue notebook.*3 records · Shared from Bob’s account/)
+  assert.match(seen(), /No cited messages here yet/)
+  press('Show them')
+  const [, kind] = find(root, 'controls').children
+  assert.equal(kind.value, 'issue')
+  assert.match(seen(), /1 result.*Find a/)
+  assert.equal(document.activeElement, find(root, 'result'))
+  press('Clear filters')
+  assert.match(seen(), /Issue notebook/)
+  type('')
 
-  const empty = show([], [])
-  assert.match(empty.textContent, /No conversations here yet\. Share project history/)
-  click(empty, 'Sources')
-  assert.match(empty.textContent, /Nothing from apps or linked sources yet/)
-  // The server could not count. Say nothing about it rather than claim none.
-  const unknown = show([], null)
-  click(unknown, 'Sources')
-  assert.doesNotMatch(unknown.textContent, /Nothing from apps/)
+  const none = openSpace(t, empty)
+  assert.match(none.seen(), /No conversations here yet\. Share project history/)
+  none.press('Sources')
+  assert.match(none.seen(), /Nothing from apps or linked sources yet/)
+  // The server could not read them. Say so rather than claim that there are none.
+  const unknown = openSpace(t, empty, { shared: null })
+  assert.match(
+    unknown.seen(),
+    /Records from apps can’t be read now, so a search doesn’t find them/,
+  )
+  unknown.press('Sources')
+  assert.doesNotMatch(unknown.seen(), /Nothing from apps/)
+})
+test('the console says whose records a read lacks, and why', (t) => {
+  const repo = 'did:web:carol.example'
+  const row = { repo, reason: 'too-many-requests', retryAfter: 200 }
+  const about = 'A limit hides 1 writer. Wait about 4 minutes.'
+  const incomplete = { about, writers: [row] }
+  const { type, press, seen } = openSpace(
+    t,
+    { ...empty, resources: [specimen('a')] },
+    {
+      ...{ omitted: 1, incomplete, leftOut: [row] },
+    },
+  )
+  assert.equal(seen().split(about).length, 2, 'once')
+  assert.match(seen(), /too many requests.*Nothing by this writer/)
+  // An empty list is no sign that there is nothing.
+  assert.match(seen(), /No conversations in this read/)
+  assert.doesNotMatch(seen(), /here yet|Share project history/)
+  press('Sources')
+  assert.match(seen(), /Nothing from apps or linked sources in this read/)
+  type('zeppelin')
+  // Above the results, so that nobody takes an empty list for an answer.
+  assert(seen().indexOf(about) >= 0 && seen().indexOf(about) < seen().indexOf('0 results'))
+  const whole = openSpace(t, { ...empty, omitted: 1, resources: [specimen('a')] })
+  assert(!whole.seen().includes('limit'))
+})
+test('the page says apart that somebody who shared here lost write access', (t) => {
+  const about = '1 account that shared here lost write access. Nothing it shared is shown.'
+  const open = (formerWriters) =>
+    openSpace(t, { ...empty, resources: [specimen('a')] }, { formerWriters })
+  const { type, seen } = open({ total: 1, about })
+  assert.equal(seen().split(about).length, 2, 'once')
+  assert.doesNotMatch(seen(), /incomplete|again/i)
+  type('zeppelin')
+  assert(seen().indexOf(about) >= 0 && seen().indexOf(about) < seen().indexOf('0 results'))
+  // Only the owner's answer has them, by name if there is one.
+  const accounts = ['did:web:bob.example', 'did:web:eve.example']
+  const owner = open({ total: 7, about, accounts }).seen()
+  assert.match(owner, /Bob · did:web:bob\.example · did:web:eve\.example · and 5 more/)
+  assert.doesNotMatch(open({ total: 2, about, accounts }).seen(), /and \d+ more/)
+  assert.doesNotMatch(open(undefined).seen(), /write access/)
+})
+const loadingText = 'Still loading. More can be found in a moment.'
+// The messages come first. What apps shared follows, from the same read.
+async function inTwo(t, more = {}) {
+  const ready = Promise.withResolvers()
+  const issue = { ...specimen('leak'), kind: 'issue', title: 'The valve leaks' }
+  const words = 'Close the valve. As in ' + issue.passages[0].citation
+  const view = await messages({ choice: { ...rule, text: words } })
+  const { id } = view.resources.find((r) => r.kind === 'decision')
+  const page = openSpace(t, view, { shared: appRows(1), rest: ready.promise, ...more })
+  const arrive = async (rest = {}) => {
+    ready.resolve({
+      ...{ resources: [issue], cited: [{ message: id, resource: issue.id }] },
+      ...{ catalog: { entries: [pin] }, apps: [], ...rest },
+    })
+    await new Promise(setImmediate)
+  }
+  const fail = async () => {
+    ready.reject(Error('Connection lost'))
+    await new Promise(setImmediate)
+  }
+  return { ...page, arrive, fail, issue, id }
+}
+test('a search before everything has loaded says so, and finds the rest by itself', async (t) => {
+  const { type, seen, arrive, query, press, root } = await inTwo(t)
+  assert.match(seen(), /Conversations.*Greenhouse/)
+  query.focus()
+  type('leaks')
+  assert(seen().includes(loadingText))
+  type('zebra')
+  assert.equal(seen().split(loadingText).length, 2)
+  assert.doesNotMatch(seen(), /0 results|Nothing here matches/)
+  assert.match(seen(), /Nothing found yet for “zebra”\./)
+  type('valve')
+  assert(seen().includes('1 result · ' + loadingText))
+  await arrive()
+  assert.match(seen(), /2 results.*The valve leaks/)
+  assert(!seen().includes(loadingText))
+  assert.equal(document.activeElement, query)
+  // What came later can be chosen, too.
+  const [, kind] = find(root, 'controls').children
+  assert(kind.children.some((option) => option.value === 'issue'))
+  press('Clear filters')
+  assert.match(seen(), /Conversations.*Greenhouse/)
+  type('zeppelin')
+  assert.match(seen(), /0 results.*Nothing here matches “zeppelin”/)
+})
+test('a whole question typed before everything has loaded also finds what apps shared', async (t) => {
+  const { type, seen, arrive, root, issue } = await inTwo(t)
+  const found = () =>
+    all(root, 'result').map((row) => row.querySelector('strong').textContent)
+  const wet = { ...issue, title: 'Water on the floor' }
+  wet.passages = [{ ...issue.passages[0], text: 'The gasket of the pump was worn.' }]
+  const others = Array.from({ length: 20 }, (_, n) => specimen('c' + n))
+  type('Which gasket did the pump lose when it dripped?')
+  assert.deepEqual(found(), [])
+  assert(seen().includes(loadingText))
+  assert.match(seen(), /Nothing found yet for “/)
+  assert.doesNotMatch(seen(), /0 results/)
+  await arrive({ resources: [wet, ...others] })
+  assert.deepEqual(found(), ['Water on the floor'])
+  assert.match(seen(), /1 partial match(?!es)/)
+  assert.match(seen(), /Partial match · Found gasket, pump · Missing/)
+  assert(!seen().includes(loadingText))
+})
+test('while the rest loads, no record that shares a few words is offered', async (t) => {
+  const words = { ...rule, text: 'The lantern fuse of the day.' }
+  const notes = Object.fromEntries(
+    Array.from({ length: 30 }, (_, n) => [
+      'n' + n,
+      { text: 'Chair ' + n, createdAt: day(1) },
+    ]),
+  )
+  const view = await messages({ choice: words, ...notes })
+  const ready = Promise.withResolvers()
+  const { type, seen, root } = openSpace(t, view, { rest: ready.promise })
+  type(long)
+  assert.match(seen(), /Nothing found yet/)
+  assert.equal(all(root, 'lead').length, 0)
+  ready.resolve({ resources: [], cited: [], catalog: { entries: [] }, apps: [] })
+  await new Promise(setImmediate)
+  assert.match(seen(), /0 results · 1 record shares some of the words/)
+  assert.match(seen(), /Shares only “lantern”, “fuse”The lantern fuse of the day\.Decision/)
+})
+test('a list says that later messages mention a reply before it repeats the question', async (t) => {
+  const [repo] = Object.keys(handles)
+  const asked = { space, repo, collection: collections[1], rkey: 'asked' }
+  const text = 'Who counted the boats? ' + 'Please look in both sheds. '.repeat(9)
+  const rows = {
+    asked: { kind: 'question', text, createdAt: day(1) },
+    said: {
+      ...{ kind: 'answer', text: 'The lantern fuse of the day.', createdAt: day(2) },
+      replyTo: asked,
+    },
+    later: { text: 'Nobody did.', createdAt: day(3), cites: ['said'] },
+    ...Object.fromEntries(
+      Array.from({ length: 30 }, (_, n) => [
+        'n' + n,
+        { text: 'Chair ' + n, createdAt: day(1) },
+      ]),
+    ),
+  }
+  const { type, root } = openSpace(t, await messages(rows))
+  type(long)
+  assert.equal(all(root, 'lead').length, 1)
+  // The row cuts its last line, and a question can be long.
+  const last = find(root, 'lead').children.at(-1).textContent
+  assert.match(last, /^Answer · 1 later message mentions this · Replies to: Who counted/)
+})
+test('what somebody opened stays open while the rest loads, and gains what it cited', async (t) => {
+  const { press, seen, arrive, issue, type } = await inTwo(t)
+  press('Decisions')
+  const [entry] = [press('Close the valve. As in ' + issue.passages[0].citation)]
+  assert(seen().includes(loadingText))
+  assert.doesNotMatch(seen(), /The valve leaks/)
+  const heading = document.activeElement.textContent
+  await arrive()
+  assert.match(seen(), /What this decision cited.*The valve leaks/)
+  assert.equal(document.activeElement.textContent, heading)
+  assert(!seen().includes(loadingText))
+  press('← Back')
+  assert.equal(document.activeElement, entry)
+  type('leaks')
+  assert.match(seen(), /The valve leaks/)
+})
+test('if the rest never comes, the messages stay and the page says what it lacks', async (t) => {
+  const lost = /Records from apps can’t be read now, so a search doesn’t find them\./g
+  const reading = await inTwo(t)
+  reading.press('Decisions')
+  reading.press('Close the valve. As in ' + reading.issue.passages[0].citation)
+  const heading = document.activeElement.textContent
+  assert.doesNotMatch(reading.seen(), lost)
+  await reading.fail()
+  assert.equal(document.activeElement.textContent, heading)
+  assert.match(reading.seen(), /Close the valve/)
+  assert(!reading.seen().includes(loadingText))
+  assert.equal(reading.seen().match(lost).length, 1)
+  reading.type('zeppelin')
+  assert.match(reading.seen(), /0 results.*Nothing here matches “zeppelin”/)
+  // The page may have said so from the start.
+  const known = await inTwo(t, { shared: null })
+  await known.fail()
+  assert.equal(known.seen().match(lost).length, 1)
+})
+test('a result that somebody opened is still there after the rest has loaded', async (t) => {
+  const { press, type, seen, arrive } = await inTwo(t)
+  type('Greenhouse')
+  press('Open this message')
+  await arrive()
+  assert.match(seen(), /What this decision cited.*The valve leaks/)
+  press('← Back')
+  assert.match(seen(), /1 entry/)
+})
+test('a citation, a kind and an address can wait for what still loads', async (t) => {
+  const one = await inTwo(t)
+  // It is no Droidspace citation, so only the lookup takes it.
+  const lookup = find(one.root, 'lookup')
+  one.type('valve')
+  lookup.querySelector('textarea').value = one.issue.passages[0].citation
+  click(lookup, 'Find passage')
+  assert(lookup.textContent.includes(loadingText))
+  await one.arrive()
+  assert.match(one.seen(), /Exact citation/)
+  const two = await inTwo(t)
+  two.press('Sources')
+  two.press('Show them')
+  assert(two.seen().includes(loadingText))
+  await two.arrive()
+  assert.match(two.seen(), /1 result.*The valve leaks/)
+  const three = await inTwo(t, { record: 'leak' })
+  assert(three.seen().includes(loadingText))
+  await three.arrive()
+  assert.match(three.seen(), /The valve leaks.*Provenance/)
+  const four = await inTwo(t, { record: 'gone' })
+  await four.arrive()
+  assert.match(four.seen(), /That record can’t be read here now/)
+})
+test('the box comes first, and what explains the page last', async (t) => {
+  const incomplete = { about: 'A limit hides 1 writer.', writers: [] }
+  const { seen, type, arrive } = await inTwo(t, { incomplete })
+  await arrive()
+  const inOrder = (...words) => {
+    const at = words.map((word) => seen().indexOf(word))
+    assert(!at.includes(-1), String(at))
+    assert.deepEqual(
+      at,
+      at.toSorted((a, b) => a - b),
+    )
+  }
+  const last = ['Lenses', 'Reading as', 'Shared text is untrusted']
+  inOrder(
+    'Search what',
+    'Words, a name',
+    incomplete.about,
+    'Conversations',
+    'Greenhouse',
+    ...last,
+  )
+  type('valve')
+  inOrder(
+    'Search what',
+    'All kinds',
+    incomplete.about,
+    '2 results',
+    'Close the valve',
+    ...last,
+  )
+})
+test('kinds have the names that people use, and those of other apps keep their own', async (t) => {
+  const { root, type, seen, press } = await inTwo(t)
+  assert.match(seen(), /conversationGreenhouse/)
+  press('Decisions')
+  type('Greenhouse')
+  const [, kind] = find(root, 'controls').children
+  const names = kind.children.map((option) => option.textContent)
+  assert.deepEqual(names, ['All kinds', 'conversation', 'decision'])
+  assert.equal(find(root, 'result').children[0].textContent, 'conversation')
+  assert.equal(find(find(root, 'reader'), 'kind').textContent, 'conversation')
+  const own = mount(t, { ...specimen('a'), kind: 'linearIssue' }, specimen('b'))
+  assert.deepEqual(
+    all(own, 'result').map((row) => row.children[0].textContent),
+    ['Linear issue', 'Specimen'],
+  )
+})
+test('a record that is opened by its address leads back to the list', async (t) => {
+  const view = await messages({ rule })
+  const { id } = view.resources.find((r) => r.kind === 'decision')
+  const one = openSpace(t, view, { record: id })
+  assert.match(one.seen(), /The record doesn’t say who wrote it/)
+  one.press('← Back')
+  assert.match(one.seen(), /Conversations.*Reading as/)
+  assert.equal(document.activeElement, one.query)
+  const none = openSpace(t, view, { record: 'gone' })
+  assert.match(none.seen(), /That record can’t be read here now/)
+  none.press('← Back')
+  assert.match(none.seen(), /Conversations/)
+})
+test('the search finds a commit, a repository and whoever shared a record', async (t) => {
+  const oid = 'c0ffee' + 'a'.repeat(34)
+  const rows = {
+    rule,
+    note: { text: 'It dripped. '.repeat(30) + 'The valve was open.', createdAt: day(2) },
+    git: {
+      ...{ repository: 'https://example.org/glasshouse/mistline', oid },
+      ...{ by: 'did:web:jonas.example.org', createdAt: day(3), cites: [] },
+    },
+  }
+  const { root, view } = await openMessage(t, rows)
+  const idOf = (rkey) => view.resources.find((r) => r.ref.rkey === rkey).title
+  const titles = { rule: idOf('rule'), note: idOf('note'), git: idOf('git') }
+  const query = find(root, 'controls').children[0]
+  const ask = (text) => {
+    query.value = text
+    query.oninput()
+    const found = all(root, 'result').map((row) => row.children[1].textContent)
+    return Object.keys(titles).filter((key) => found.includes(titles[key]))
+  }
+  for (const text of [oid, 'C0FFEE', 'glasshouse/mistline', rows.git.repository])
+    assert.deepEqual(ask(text), ['git'], text)
+  assert.deepEqual(ask('@jonas'), ['rule', 'git'])
+  assert.deepEqual(ask('jonas.example.org'), ['rule', 'git'])
+  // Name and words together, also if the words stand far behind the start.
+  assert.deepEqual(ask('@mira valve'), ['note'])
+  assert.deepEqual(ask('@jonas commit'), ['git'])
+  // Whoever is found only by name says so.
+  ask('@jonas')
+  for (const row of all(root, 'result'))
+    assert.match(row.textContent, /Shared from @jonas\.example\.org’s account/)
+  ask('clock')
+  assert.doesNotMatch(find(root, 'result').textContent, /Shared from/)
+  assert.deepEqual(ask('unavailable'), [])
+})
+test('an opened message says who shared it and when, and no more than it knows', async (t) => {
+  const { reader, notice, list } = await openMessage(t, { rule })
+  const said = `Shared from @jonas.example.org’s account on ${timed(day(1))}. The record doesn’t say who wrote it.`
+  assert(reader.textContent.includes(said))
+  assert.doesNotMatch(reader.textContent, /Author not recorded|only a role/)
+  // A later message can have been taken back, so its absence says nothing.
+  assert.deepEqual([notice, list], [undefined, undefined])
+  assert.doesNotMatch(reader.textContent, /[Ll]ater|current|up to date/)
+  // A record of an app has its own words for this.
+  assert.doesNotMatch(find(mount(t, specimen('a')), 'reader').textContent, /Shared from/)
+})
+test('whatever a page links to says when it was shared, and from which account', async (t) => {
+  const rows = {
+    reason: { text: 'The probe reads wet.', createdAt: day(1) },
+    rule: { ...rule, createdAt: day(2), cites: ['reason'] },
+    later: { text: 'The probe is fixed.', createdAt: 'soon', cites: ['rule'] },
+  }
+  // What stands beside the button that opens each one.
+  const beside = (root) =>
+    all(root, 'link').map((link) => {
+      // Heard with the button, too.
+      assert.equal(link.children[0].attrs.get('aria-describedby'), link.children[1].id)
+      return link.children.map((c) => c.textContent)
+    })
+  const { reader } = await openMessage(t, rows)
+  const from = (name, iso) => `Shared from @${name}.example.org’s account on ${timed(iso)}`
+  assert.deepEqual(beside(reader), [
+    ['thread → Greenhouse', from('mira', '2026-01-01T00:00:00Z')],
+  ])
+  // The other direction, and a time that is none.
+  const { root } = await openMessage(t, rows, { rkey: 'home' })
+  const list = root.querySelectorAll('details').at(-1)
+  list.open = true
+  list.ontoggle()
+  const named = 'Shared from @mira.example.org’s account. No date given.'
+  assert(
+    beside(list).some(
+      ([label, text]) => /^The probe is fixed/.test(label) && text === named,
+    ),
+  )
+})
+test('what a decision cited stands below the later messages, whole and with its age', async (t) => {
+  const long = 'The probe reads wet and stays there for an hour. '.repeat(4).trim()
+  const rows = {
+    reason: { text: long, createdAt: day(1) },
+    weights: { text: 'The trays were dry.', createdAt: day(3), by: rule.by },
+    rule: { ...rule, createdAt: day(3), cites: ['reason', 'weights'] },
+    later: { text: 'The probe is fixed.', createdAt: day(5), cites: ['rule', 'reason'] },
+    question: { text: 'Is it?', kind: 'question', createdAt: day(6), cites: ['reason'] },
+  }
+  const { root, reader } = await openMessage(t, rows)
+  const text = reader.textContent
+  const heading = 'What this decision cited'
+  assert(text.indexOf('Later messages that mention this') < text.indexOf(heading))
+  const [first, second] = all(find(reader, 'cited'), 'passage')
+  assert.deepEqual(
+    first.children.map((c) => c.textContent),
+    [
+      dated(day(1)) + ', 2 days before this decision',
+      long,
+      'Shared from @mira.example.org’s account, in “Greenhouse”. Writer not recorded.',
+      '1 message after this decision mentions it, too. Open it to read that.',
+      'Open this message',
+    ],
+  )
+  assert.equal(
+    second.children[0].textContent,
+    dated(day(3)) + ', at the same time as this decision',
+  )
+  assert.doesNotMatch(second.textContent, /mentions it/)
+  const open = [...first.descendants()].find((el) => el.tag === 'button')
+  assert.equal(
+    open.attrs.get('aria-label'),
+    `Open this message, shared from @mira.example.org’s account on ${timed(day(1))}`,
+  )
+  open.onclick()
+  assert.equal(
+    find(root, 'reader').querySelector('h3').textContent,
+    long.slice(0, 140) + '…',
+  )
+  // Other messages say "message", and what cites nothing has no such part.
+  assert.match(
+    (await openMessage(t, rows, { rkey: 'later' })).reader.textContent,
+    /What this message cited/,
+  )
+  assert.equal(
+    find((await openMessage(t, rows, { rkey: 'weights' })).reader, 'cited'),
+    undefined,
+  )
+})
+test('a cited version that is gone leaves its place, and never the words there now', async (t) => {
+  const rows = {
+    reason: { text: 'The probe was replaced.', createdAt: day(4), by: rule.by },
+    weights: { text: 'The trays were dry.', createdAt: day(2) },
+    rule: { ...rule, createdAt: day(3), changed: ['reason'], cites: ['weights'] },
+    reply: { kind: 'answer', text: 'It is.', createdAt: day(5), answers: 'reason' },
+    lost: { text: 'It leaks.', createdAt: day(5), changed: ['nowhere'] },
+  }
+  const { root, reader } = await openMessage(t, rows)
+  assert.doesNotMatch(reader.textContent, /The probe was replaced|can’t be read here/)
+  const [kept, gone, ...rest] = all(find(reader, 'cited'), 'passage')
+  assert.equal(rest.length, 0)
+  assert.match(kept.textContent, /The trays were dry/)
+  // Nothing that belongs to the message there now stands where the cited one is described.
+  const button = 'Open the version that is here now'
+  assert.deepEqual(
+    gone.children.map((c) => c.textContent),
+    [
+      'The version of the message that this decision cites isn’t here, so its words can’t be shown. The message that is here now may say something else.',
+      button,
+    ],
+  )
+  assert.equal(gone.attrs.get('aria-label'), 'A cited version that isn’t here')
+  const open = [...gone.descendants()].find((el) => el.tag === 'button')
+  const label = `${button}, shared from @jonas.example.org’s account on ${timed(day(4))}`
+  assert.equal(open.attrs.get('aria-label'), label)
+  open.onclick()
+  const opened = find(root, 'reader').textContent
+  assert.match(opened, /The probe was replaced/)
+  assert.doesNotMatch(opened, /Later messages that mention this/)
+  // A reply, and a message whose source can't be opened here at all.
+  const reply = find((await openMessage(t, rows, { rkey: 'reply' })).reader, 'links')
+  assert.match(reply.textContent, /replyTo · the version it names isn’t here/)
+  const there = [...reply.descendants()].find((el) => el.textContent === button)
+  assert.equal(there.attrs.get('aria-label'), label)
+  const lost = (await openMessage(t, rows, { rkey: 'lost' })).reader
+  assert.match(find(lost, 'links').textContent, /cites · can’t be read here/)
+  assert.equal(find(lost, 'cited'), undefined)
+})
+test('the page makes the same links to a changed source as the commands', async () => {
+  const { resources } = await messages({
+    reason: { text: 'Wet.', createdAt: day(4) },
+    rule: { ...rule, changed: ['reason', 'nowhere'], answers: 'reason' },
+  })
+  const { id, ref, relations } = resources.find((r) => r.ref.rkey === 'rule')
+  const [{ id: threadId }] = relations
+  const home = resources.find((r) => r.id === threadId)
+  const item = (r, more) => ({
+    ...{ id: r.id, ref: r.ref, revision: r.ref.cid, citationIds: [], text: 'x' },
+    ...more,
+  })
+  const changedSources = relations
+    .filter((e) => e.changed)
+    .map(({ status, ...edge }) => edge)
+  const made = messagesOf({
+    items: [
+      item(home, { kind: 'thread' }),
+      item(
+        { id, ref },
+        { threadId, replyToId: null, citationIds: [null, null], changedSources },
+      ),
+    ],
+  })
+  assert.deepEqual(made.find((r) => r.id === id).relations, relations)
+})
+test('an age is never guessed, and says if the cited record is the newer one', async (t) => {
+  const at = async (reason, decision) => {
+    const rows = {
+      reason: { text: 'The probe reads wet.', createdAt: reason },
+      rule: { ...rule, createdAt: decision, cites: ['reason'] },
+    }
+    const { reader } = await openMessage(t, rows)
+    return find(find(reader, 'cited'), 'passage').children[0].textContent
+  }
+  const iso = (days, hours = 0, minutes = 0) =>
+    new Date(2026, 0, 10 + days, 12 + hours, 0, minutes * 60).toISOString()
+  const age = async (...ago) => (await at(iso(...ago), iso(0))).split(/\d{4}, /).at(-1)
+  assert.equal(await age(0, 0, -1), '1 minute before this decision')
+  assert.equal(await age(0, 0, -0.5), 'less than a minute before this decision')
+  assert.equal(await age(0, -3), '3 hours before this decision')
+  // By the dates that stand there, not by full days.
+  assert.equal(await age(-2, 9), '2 days before this decision')
+  assert.equal(await age(-1), '1 day before this decision')
+  assert.equal(await age(-400), '13 months before this decision')
+  assert.equal(await age(-1200), '3 years before this decision')
+  assert.equal(await age(2), '2 days after this decision')
+  assert.equal(await at('soon', iso(0)), 'No date given.')
+  assert.equal(await at(iso(-2), 'soon'), dated(iso(-2)))
+})
+test('a decision shows the words of an app that it cited, and if they changed since', (t) => {
+  const make = (id, revision, more) => ({ ...specimen(id), revision, ...more })
+  const newer = [{ id: 'now', cid: 'revision-now' }]
+  const old = make('old', day(1), {
+    observation: { status: 'superseded', total: 2, newer },
+  })
+  const words = 'As decided: old-south'
+  const choice = {
+    ...{
+      ...specimen('choice'),
+      kind: 'decision',
+      messageId: 'choice',
+      source: 'droidspace',
+    },
+    ...{
+      title: words,
+      createdAt: day(3),
+      passages: [{ field: 'decision', anchor: 'x', text: words }],
+    },
+  }
+  mount(t)
+  const items = [old, make('now', day(9)), choice]
+  const open = (cited, resources = items) =>
+    find(renderExplorer({ space, resources, cited, record: 'choice' }), 'cited')
+  const [entry] = all(open([{ message: 'choice', resource: 'old' }]), 'passage')
+  const lines = entry.children.map((c) => c.textContent)
+  assert.deepEqual(lines, [
+    'Updated at the source on ' + dated(day(1)) + ', 2 days before this decision',
+    'Find now',
+    quote,
+    'Shared from did:web:tester.example.org’s account.',
+    'Superseded. The same writer shared a newer observation of this item.',
+    'Open this record',
+  ])
+  // The text cites a passage that isn't shown now, so its words are not made up.
+  const [other] = all(open([{ message: 'choice', resource: 'now' }]), 'passage')
+  assert.match(other.textContent, /6 days after this decisionFind nowShared/)
+})
+test('a title that is cut says so in results and on its page', async (t) => {
+  const long = 'The probe reads wet and stays there for an hour. '.repeat(4).trim()
+  const cut = long.slice(0, 140) + '…'
+  const rows = {
+    reason: { text: long, createdAt: day(1) },
+    rule: { ...rule, cites: ['reason'] },
+  }
+  const { root, reader } = await openMessage(t, rows)
+  assert(
+    root.querySelectorAll('strong').some((el) => el.textContent === cut),
+    'result',
+  )
+  assert(reader.textContent.includes(long))
+  const { reader: other } = await openMessage(t, rows, { rkey: 'reason' })
+  assert.equal(other.querySelector('h3').textContent, cut)
+  assert(!root.textContent.includes(rule.text + '…'))
+})
+test('a quoted record of an app says its own time, or that it has none', (t) => {
+  const at = day(5)
+  const from = 'Shared from did:web:tester.example.org’s account'
+  const issue = (id, revision, ...links) => ({
+    ...{ ...specimen(id), revision },
+    relations: links.map((to) => ({
+      ...{ kind: 'tests', status: 'linked', id: to, cid: 'revision-' + to },
+    })),
+  })
+  const root = mount(t, issue('a', at, 'b', 'c'), issue('b', at), issue('c', 'Monday'))
+  assert.deepEqual(
+    all(find(root, 'reader'), 'link').map((link) =>
+      link.children.map((c) => c.textContent),
+    ),
+    [
+      ['tests → Find b', `${from}. Updated at the source on ${timed(at)}`],
+      ['tests → Find c', from + '. No date given.'],
+    ],
+  )
+})
+test('a record of an app that is linked to a message is no message', (t) => {
+  // memory() gives such a record the ID of the message that it is linked to.
+  const issue = { ...specimen('a'), messageId: 'choice', createdAt: day(1) }
+  const text = visible(find(mount(t, issue), 'reader'))
+  assert.doesNotMatch(text, /Shared from|wrote it|…/)
+  assert(text.indexOf('Whole item attributed to') < text.indexOf('north'))
+})
+test('a name that nobody could verify leaves the account ID, and a bad time is left out', async (t) => {
+  const by = 'did:web:gone.example.org'
+  const { reader } = await openMessage(t, { rule: { ...rule, by, createdAt: 'soon' } })
+  assert(reader.textContent.includes(`Shared from ${by}’s account. The record`))
+  assert.doesNotMatch(reader.textContent, /Handle unavailable|Invalid Date/)
+})
+test('an opened decision shows the later message that mentions it, before and after its words', async (t) => {
+  // It starts like praise. Whoever sees only the start takes the decision for good.
+  const text =
+    'Good call, and thank you!\n\n' +
+    'It kept bench four alive. '.repeat(60) +
+    '\nIt ended.'
+  assert(text.length > 1300)
+  const change = { text, createdAt: day(2), cites: ['rule'] }
+  const { reader, notice, list, entries, words } = await openMessage(t, { rule, change })
+  assert.equal(
+    notice.textContent,
+    '1 later message mentions this. Read it before you rely on this.',
+  )
+  const order = [...reader.descendants()]
+  const [heading] = order.filter((el) => el.tag === 'h3')
+  const [later] = order.filter((el) => el.tag === 'h4')
+  assert(order.indexOf(notice) < order.indexOf(heading))
+  assert(order.indexOf(heading) < order.indexOf(list))
+  // Focus starts below the line, so the heading has to lead back to it.
+  const described = order.find((el) => el.id === heading.attrs.get('aria-describedby'))
+  assert.equal(described.textContent, notice.textContent)
+  assert.equal(later.textContent, 'Later messages that mention this')
+  // The record scrolls in its own box, so the page alone must not do it.
+  const seen = []
+  t.mock.method(Element.prototype, 'scrollIntoView', function (how) {
+    seen.push([this, how.block])
+  })
+  const link = notice.querySelector('button')
+  link.onclick()
+  assert.equal(document.activeElement, later)
+  assert.deepEqual(seen, [[later, 'start']])
+  assert.equal(entries.length, 1)
+  const [entry] = entries
+  assert.equal(entry.children[0].textContent, 'About this decision')
+  assert.equal(words(entry), text)
+  const shared = `Shared from @mira.example.org’s account on ${timed(day(2))}`
+  assert(entry.textContent.includes(shared + ', in “Greenhouse”. Writer not recorded.'))
+  assert(list.textContent.endsWith(judging))
+  assert(!reader.textContent.includes(linking))
+  const open = entry.querySelector('button')
+  assert.equal(open.textContent, 'Open this message')
+  assert.match(
+    open.attrs.get('aria-label'),
+    /^Open this message, shared from @mira.example.org’s account on /,
+  )
+  open.onclick()
+  // The heading has only the start, so it says so, and the whole words follow once.
+  assert.equal(document.activeElement.tag, 'h3')
+  assert(document.activeElement.textContent.endsWith('…'))
+  const [before, ...more] = reader.textContent.split(text)
+  assert.equal(more.length, 1)
+  assert(!before.includes('Shared from'))
+  assert.match(more[0], /^.*Shared from @mira/)
+  // Back at the decision, the line stands above the heading, so the last scroll is for it.
+  click(reader, '← Back')
+  assert.equal(document.activeElement.textContent, rule.text)
+  assert.equal(seen.at(-1)[0].className, 'mx-actions')
+  assert.equal(reader.scrollTop, 0)
+})
+test('a later message leaves out a conversation that this read lacks', async (t) => {
+  const lost = {
+    thread: { space, repo: rule.by, collection: collections[0], rkey: 'lost' },
+  }
+  const change = { text: 'No.', createdAt: day(2), cites: ['rule'], ...lost }
+  const [entry] = (await openMessage(t, { rule, change })).entries
+  assert(entry.textContent.includes(`on ${timed(day(2))}. Writer not recorded.`))
+})
+test('a later message that was itself reversed stands below the one that did it', async (t) => {
+  const rows = {
+    rule,
+    change: { text: 'The clock is not enough.', createdAt: day(2), cites: ['rule'] },
+    undo: { ...rule, text: 'Back to the clock.', createdAt: day(3), cites: ['change'] },
+  }
+  const { notice, entries, words, list } = await openMessage(t, rows)
+  assert(
+    list.textContent.endsWith(
+      judging.replace('this one.', 'this one, directly or through another message.'),
+    ),
+  )
+  assert.equal(
+    notice.textContent,
+    '2 later messages mention this, directly or through another message. Read them before you rely on this.',
+  )
+  assert.deepEqual(entries.map(words), [rows.undo.text, rows.change.text])
+  const [about] = entries[0].children
+  assert.equal(
+    about.textContent,
+    `About the message shared from @mira.example.org’s account on ${dated(day(2))}`,
+  )
+  about.querySelector('button').onclick()
+  assert.equal(document.activeElement, entries[1])
+  assert.equal(entries[1].children[0].textContent, 'About this decision')
+
+  const longer = {
+    ...rows,
+    why: { text: 'Why?', createdAt: day(4), cites: ['undo'] },
+    then: { text: 'Agreed.', createdAt: day(5), cites: ['why'] },
+  }
+  const chain = await openMessage(t, longer)
+  assert.match(chain.notice.textContent, /^4 later messages mention this, directly or/)
+  assert.deepEqual(chain.entries.map(chain.words), ['Agreed.', rows.change.text])
+  const [, between] = chain.entries[0].children
+  assert.equal(
+    between.textContent,
+    '2 more messages lie between. Open that message to read them.',
+  )
+  delete longer.why
+  longer.then.cites = ['undo']
+  const one = (await openMessage(t, longer)).entries[0].children[1]
+  assert.equal(
+    one.textContent,
+    '1 more message lies between. Open that message to read it.',
+  )
+})
+test('a reversal is shown beside another answer that is in the list already', async (t) => {
+  const rows = {
+    rule,
+    change: { text: 'No.', createdAt: day(2), cites: ['rule'] },
+    undo: { text: 'Yes, after all.', createdAt: day(3), cites: ['change'] },
+    // Later than the reversal, and about both. It must not push the reversal off the page.
+    both: { text: 'Noted.', createdAt: day(4), cites: ['rule', 'change'] },
+  }
+  const { entries, words } = await openMessage(t, rows)
+  assert.deepEqual(entries.map(words), ['Noted.', 'Yes, after all.', 'No.'])
+  const about = /^About the message shared from @mira.example.org’s account on/
+  assert.match(entries[1].children[0].textContent, about)
+  assert.match(entries[0].children[1].textContent, about)
+  assert.doesNotMatch(entries.map((e) => e.textContent).join(), /between/)
+})
+test('a list that is cut says so, also if all that it names is on the page', async (t) => {
+  const rows = {
+    rule,
+    change: { text: 'No.', createdAt: day(2), cites: ['rule'] },
+    undo: { text: 'UNDO', createdAt: day(3), cites: ['change'] },
+    last: { text: 'Last', createdAt: day(8), cites: ['change'] },
+  }
+  // A list names five, so these and the last one push the reversal out of it.
+  for (const n of [4, 5, 6, 7])
+    rows['n' + n] = { text: 'Note ' + n, createdAt: day(n), cites: ['rule', 'change'] }
+  const { entries, words, reader, view } = await openMessage(t, rows)
+  assert(!entries.map(words).includes('UNDO'))
+  const missing =
+    'More messages about it can be missing here. Open that message to find them.'
+  assert(entries[0].textContent.includes(missing))
+  assert.equal(reader.textContent.split(missing).length, 2)
+  // A list from elsewhere can name a message that isn't here.
+  const resources = view.resources.filter((r) => !['n7', 'last'].includes(r.ref.rkey))
+  const lacking = renderExplorer({
+    ...view,
+    resources,
+    record: view.resources.find((r) => r.ref.rkey === 'rule').id,
+  })
+  assert(all(lacking, 'later-message').length)
+  assert(lacking.textContent.includes('More messages about it can be missing here.'))
+})
+test('a message that is opened from a search leads to the line above it', async (t) => {
+  const change = { text: 'No.', createdAt: day(2), cites: ['rule'] }
+  const { root, reader } = await openMessage(t, { rule, change })
+  const query = find(root, 'controls').children[0]
+  query.value = 'clock'
+  query.oninput()
+  find(root, 'result').onclick()
+  // Focus goes to the words that were found, not to the heading.
+  const part = document.activeElement
+  assert(part.className.includes('mx-selected'))
+  const described = [...reader.descendants()].find(
+    (el) => el.id && el.id === part.attrs.get('aria-describedby'),
+  )
+  assert.match(described.textContent, /^1 later message mentions this/)
+})
+test('a message that is about two others is listed once and names both', async (t) => {
+  const rows = {
+    rule: { ...rule, kind: 'observation' },
+    change: { text: 'No.', createdAt: day(2), cites: ['rule'] },
+    both: { text: 'Yes.', createdAt: day(3), cites: ['rule', 'change'] },
+  }
+  const { notice, entries, words } = await openMessage(t, rows)
+  assert.match(notice.textContent, /^2 later messages mention this\. Read them/)
+  assert.deepEqual(entries.map(words), ['Yes.', 'No.'])
+  const [first, second] = entries[0].children
+  assert.equal(first.textContent, 'About this message')
+  assert.match(
+    second.textContent,
+    /^About the message shared from @mira.example.org’s account on/,
+  )
+})
+test('six later messages show five and say where the rest is', async (t) => {
+  const rows = { rule }
+  for (let n = 2; n < 8; n++)
+    rows['n' + n] = { text: 'Note ' + n, createdAt: day(n), cites: ['rule'] }
+  const { notice, list, entries, reader, words } = await openMessage(t, rows)
+  assert.match(notice.textContent, /^6 later messages mention this\. Read them/)
+  assert.deepEqual(
+    entries.map(words),
+    [7, 6, 5, 4, 3].map((n) => 'Note ' + n),
+  )
+  const older = (what, it) =>
+    `${what} under “${linking}”. Open ${it} to see what was said about ${it} later.`
+  assert(list.textContent.includes(older('1 older one is', 'it')))
+  // Only the one that isn't above. Naming the others again would look like more of them.
+  assert(reader.textContent.includes(linking + ' (1)'))
+  const [rest] = [...reader.descendants()].filter((el) => el.ontoggle)
+  rest.open = true
+  rest.ontoggle()
+  assert.match(rest.textContent, /\(1\)Note 2 · citesShared from @mira[^(]*$/)
+  rows.n8 = { text: 'Note 8', createdAt: day(8), cites: ['rule'] }
+  const more = (await openMessage(t, rows)).list
+  assert(more.textContent.includes(older('2 older ones are', 'them')))
+})
+test('messages that cite each other in a loop, and a crowd of them, cost little', async (t) => {
+  const loop = {
+    rule: { ...rule, cites: ['b'] },
+    a: { text: 'A', createdAt: day(2), cites: ['rule', 'b'] },
+    b: { text: 'B', createdAt: day(3), cites: ['a'] },
+  }
+  // The opened message is itself later than one of them. It is never in its own list.
+  const { entries, words, notice } = await openMessage(t, loop)
+  assert.deepEqual(entries.map(words), ['B', 'A'])
+  assert.match(notice.textContent, /^2 later messages/)
+  assert.doesNotMatch(entries[0].textContent, /between/)
+  const crowd = { rule }
+  for (let n = 0; n < 80; n++)
+    crowd['n' + n] = {
+      text: 'N' + n,
+      createdAt: day(2),
+      cites: [n ? 'n' + (n - 1) : 'rule'],
+    }
+  const { notice: many, entries: few } = await openMessage(t, crowd)
+  assert.match(many.textContent, /^At least 50 later messages mention this, directly or/)
+  assert.equal(few.length, 2)
+  assert.match(
+    few.map((e) => e.textContent).join(),
+    /At least \d+ more messages lie between/,
+  )
+})
+test('an incomplete read says so where later messages would stand', async (t) => {
+  const incomplete = { about: 'Everything by 1 writer is missing here.', writers: [] }
+  const said =
+    'Somebody’s records are missing from this read, so later messages can be missing too.'
+  const alone = await openMessage(t, { rule }, { incomplete })
+  assert(alone.reader.textContent.includes(said))
+  assert.equal(alone.notice, undefined)
+  const change = { text: 'No.', createdAt: day(2), cites: ['rule'] }
+  const { list, reader } = await openMessage(t, { rule, change }, { incomplete })
+  assert(list.textContent.endsWith(judging + said))
+  assert.equal(reader.textContent.split(said).length, 2)
+  const app = renderExplorer({ space, resources: [specimen('a')], incomplete })
+  assert(!app.textContent.includes(said))
+})
+test('the words of others stay text, and an exact citation still marks them', async (t) => {
+  const text = '<a href="https://example.org/">Click</a>\n[here](https://example.org/)'
+  const later = { text, createdAt: day(2), cites: ['rule'] }
+  const { view, reader, entries, words } = await openMessage(t, { rule, later })
+  assert.equal(words(entries[0]), text)
+  const tags = new Set([...reader.descendants()].map((el) => el.tag))
+  for (const tag of ['a', 'img', 'script', 'iframe']) assert(!tags.has(tag), tag)
+
+  const root = renderExplorer({ ...view })
+  const { citation } = view.resources.find((r) => r.ref.rkey === 'rule').passages[0]
+  find(root, 'paste').children[0].value = citation
+  click(root, 'Find passage')
+  const part = document.activeElement
+  assert.match(part.textContent, /^Exact citation/)
+  const order = [...find(root, 'reader').descendants()]
+  assert(order.indexOf(find(root, 'notice')) < order.indexOf(part))
+  assert(order.indexOf(part) < order.indexOf(find(root, 'later')))
 })
 test('project memory can open on one kind, and counts an app without a report', (t) => {
   globalThis.document = { createElement: (tag) => new Element(tag) }
@@ -902,6 +2462,19 @@ test('held-back words are in no part of project memory, and a citation says why'
   paste.value = citation.slice(0, -4) + '0000'
   await click(root, 'Find passage')
   assert.match(find(root, 'lookup').textContent, /exact citation is unavailable/)
+
+  // Its writer may only be out of reach for now, in the first read or in this one.
+  const lacking = (n) => ({ about: 'A limit hides ' + n + ' writer.', writers: [] })
+  const view = await memory(lab.project, team, [])
+  for (const [more, answer, about] of [
+    [{ incomplete: lacking(1) }, null, /unavailable.*A limit hides 1 writer/],
+    [{}, { incomplete: lacking(2) }, /unavailable.*A limit hides 2 writer/],
+  ]) {
+    const root = renderExplorer({ ...view, ...more, ask: async () => answer })
+    find(root, 'paste').querySelector('textarea').value = paste.value
+    await click(root, 'Find passage')
+    assert.match(find(root, 'lookup').textContent, about)
+  }
 })
 
 // A run names what it could not refresh, by records that readers already have.
@@ -1130,6 +2703,14 @@ test('known parts have words beside their raw names, for the app they belong to'
   assert.match(text, /\scomment\s/)
   assert.match(text, /\snovel\s/, 'an unknown name shows as it is')
   assert.match(text, /what each part should hold.*app decides what it puts there/)
+  assert.match(
+    await review('at.droidspace.github.conversation', ['authorName']),
+    /login of who wrote.* \(authorName\)/,
+  )
+  const credits = ['authorLabel', 'authorName']
+  const by = await review('at.droidspace.linear.issue', credits)
+  assert.match(by, /label that an app gave.*nobody checks it \(authorLabel\)/)
+  assert.match(by, /display name of who wrote.* \(authorName\)/)
   const linear = await review('at.droidspace.linear.issue', ['scope', 'observed', 'hidden'])
   assert.match(linear, /which choice the app used \(scope\)/)
   assert.match(linear, /\(observed\)/)
@@ -1376,12 +2957,22 @@ test('the page says that readers see update times and author IDs', async (t) => 
   // An actor is said of the whole item, whatever the choice allows.
   const actor = { document: mapping({ actor: 'author' }), limit: { fields: ['source'] } }
   assert.match(visible((await reviewing(t, actor)).panel), /update time and author IDs/)
+  const timed = mapping()
+  timed.lenses[0].passages.find((p) => p.field === 'comment').updatedAt = 'at'
+  for (const fields of [['source'], ['source', 'comment']]) {
+    const text = visible((await reviewing(t, { document: timed, limit: { fields } })).panel)
+    const said = /update time, author IDs and the times of its parts that the app gives/
+    assert.equal(said.test(text), fields.length === 2)
+  }
   const bare = { document: mapping({ revision: undefined }), limit: { fields: ['source'] } }
   assert.doesNotMatch(visible((await reviewing(t, bare)).panel), /Beside each record/)
   const { panel } = await sources(t, {
     list: listed({ releases: [limited], installations: [{ ...selected, limit }] }),
   })
-  assert.match(panel.textContent, /Beside each record.*author IDs, if the app gives them/)
+  assert.match(
+    panel.textContent,
+    /Beside each record.*author IDs and the times of its parts, if the app gives them/,
+  )
 })
 test('a record says when it was updated at its source', (t) => {
   globalThis.document = { createElement: (tag) => new Element(tag) }
@@ -1494,6 +3085,25 @@ test('a refresh gives way to what the owner does', async (t) => {
   assert.match(visible(panel), /2 failed/)
 })
 
+test('the card says why a change of access stops the app, and what to do', async (t) => {
+  const report = { ...failed(0), at: '2026-05-01T12:00:00.000Z' }
+  const installations = [{ ...selected, report, status: 'audience changed' }]
+  const mine = visible((await sources(t, { list: listed({ installations }) })).panel)
+  assert.match(mine, /Access to this Space changed after you approved this app/)
+  assert.match(mine, /nothing new until you review it again/)
+  assert.match(mine, /If it shared by itself, Bob then has to start that again/)
+  // An owner can run the app themself.
+  const own = { ...installations[0], publisher: 'did:web:owner.example' }
+  const run = (await sources(t, { list: listed({ installations: [own] }) })).panel
+  assert.match(visible(run), /You run it\./)
+  assert.match(visible(run), /If it shared by itself, you then have to start that again/)
+  const theirs = { ...listed({ installations }), canManage: false }
+  const seen = visible((await sources(t, { list: theirs })).panel)
+  assert.match(seen, /after the owner approved.*until the owner reviews it again/)
+  const { panel } = await sources(t, { list: listed({ installations: [selected] }) })
+  assert.doesNotMatch(visible(panel), /Access to this Space changed/)
+})
+
 // Whose word it is that an app shares by itself, and what a silent app means.
 test('the card says what the app says about sharing by itself', async (t) => {
   const at = '2026-05-01T12:00:00.000Z'
@@ -1516,11 +3126,11 @@ test('the card says what the app says about sharing by itself', async (t) => {
   assert.match(now, /Last run .*Bob runs it|Bob runs it.*Last run/)
   assert.match(
     await say({ state: 'current', heldBack: ['source'] }),
-    /from one project, which this choice doesn’t name\. Ask Bob\./,
+    /from one source, which this choice doesn’t name\. Ask Bob\./,
   )
   assert.match(
     await say({ state: 'current' }),
-    /from one project, which the app doesn’t name\. Ask Bob\./,
+    /from one source, which the app doesn’t name\. Ask Bob\./,
   )
   const silent = await say({ state: 'overdue', source: 'Ferry stops' })
   assert(silent.includes('No word from Bob’s app since ' + date))
@@ -1558,4 +3168,65 @@ test('the owner learns that nothing here names the Linear project yet', async (t
   assert.match(known, /Bob chose it\. The app says that it is “Ferry stops”/)
   assert.doesNotMatch(known, /Ask Bob before/)
   assert.doesNotMatch(visible((await reviewing(t)).panel), /Which Linear project/)
+})
+// The page is about somebody else's app, unless the owner runs it. Then it must
+// not send them to themself, or ask whether they trust themself.
+test('an owner who runs the app themself is not named as somebody else', async (t) => {
+  const me = 'did:web:owner.example'
+  const own = { ...listing, publisher: me }
+  const mine = { ...card, publisher: me }
+  const at = '2026-05-01T12:00:00.000Z'
+  const others = (text) => {
+    const rest = text.replaceAll('Alice / harbour', '').replaceAll('Alice, Bob', '')
+    assert.doesNotMatch(rest, /Alice|their own computer|Ask /)
+    return text
+  }
+  const open = async (installed, press = [], more = {}, apps = {}) => {
+    const value = { ...reviewed().value, publisher: me, collection: linear }
+    const answers = {
+      list: listed({
+        releases: [own],
+        installations: installed ? [installed] : [],
+        ...apps,
+      }),
+      install: reviewed(nameless({ release: own, value, ...more })),
+      stopApp: { key: 'stop', value, audience: everyone },
+      confirm: {},
+    }
+    const shown = await sources(t, answers)
+    for (const label of press) await shown.press(label)
+    return others(visible(shown.panel))
+  }
+  assert.match(await open(), /Run by you/)
+  const review = await open(null, ['Review app'])
+  assert.match(review, /You run this app on your own computer/)
+  assert(review.includes(me), 'the ID stays')
+  assert.match(review, /You choose it after you install this\. .*so this page can’t/)
+  assert.doesNotMatch(review, /hold you to/)
+  assert.match(review, /only if you trust the app with that/)
+  assert.match(review, /The app adds its own once you start it\./)
+  assert.match(review, /You can still publish records here in other ways\./)
+  const seen = await open(null, ['Review app'], found('MAP-42', { alreadyReadable: false }))
+  assert.match(seen, /as soon as you install, before you start the app/)
+  const all = await open(null, ['Review app'], { limit: null })
+  assert.match(all, /If the app sends more, readers can see it/)
+  const change = ['Change what it shares…', 'Review change']
+  const standing = { until: 'later', state: 'current', source: 'Ferry stops' }
+  const run = (more) => ({ ...mine, report: { ...failed(0), at, ...more } })
+  assert.match(await open(run({ standing }), change), /You chose it\. The app says/)
+  assert.match(await open(mine, change), /You choose it\. .*once you start it again/)
+  const done = await open(null, ['Review app', 'Install app'])
+  assert.match(done, /shares nothing new until you start it\./)
+  assert.match(await open(mine, ['Disconnect app…']), /Run by you.*You can still publish/)
+  const card0 = await open({ ...mine, records: 0 })
+  assert.match(card0, /shared nothing yet\. You start it on your own computer/)
+  const unreadable = [{ repo: me, reason: 'unavailable' }]
+  const none = await open({ ...mine, records: 0 }, [], {}, { partial: true, unreadable })
+  assert.match(none, /Your records cannot be read now/)
+  const silent = await open(run({ standing: { ...standing, state: 'overdue' } }))
+  assert.match(silent, /No word from your app since/)
+  const unnamed = await open(run({ standing: { until: 'later', state: 'current' } }))
+  assert.match(unnamed, /which the app doesn’t name\./)
+  const stopped = await open({ ...run(), stopped: { at, cid: 'stop' } })
+  assert.match(stopped, /You stopped it on .*, the app says/)
 })

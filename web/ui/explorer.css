@@ -8,6 +8,14 @@
 .mx-root * {
   min-width: 0;
 }
+.mx-root [hidden] {
+  display: none !important;
+}
+.mx-root .mx-ask {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 8px;
+}
 .mx-root button {
   text-align: left;
   overflow-wrap: anywhere;
@@ -17,6 +25,13 @@
   display: grid;
   gap: 8px;
   grid-template-columns: minmax(0, 2.6fr) repeat(2, minmax(0, 1fr));
+}
+/* The box keeps its width when the filters appear with the first letter. */
+.mx-root:has(> .mx-browse) .mx-controls {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.mx-root:has(> .mx-browse) .mx-controls input {
+  grid-column: 1 / -1;
 }
 .mx-root select {
   text-overflow: ellipsis;
@@ -86,8 +101,46 @@
 .mx-root .mx-layout:has(.mx-reader:empty) {
   display: block;
 }
+.mx-root .mx-layout:has(> .mx-list[hidden]) {
+  display: block;
+}
+.mx-root .mx-list[hidden] + .mx-reader {
+  max-height: none;
+  border: 0;
+}
 .mx-root .mx-empty {
   padding: 24px;
+}
+.mx-root .mx-empty p,
+.mx-root .mx-leads p {
+  max-width: 65ch;
+  margin-block: 8px 0;
+}
+.mx-root .mx-leads {
+  border-top: 1px solid var(--border);
+}
+.mx-root .mx-leads > h3,
+.mx-root .mx-leads > p {
+  margin-inline: 24px;
+}
+.mx-root .mx-leads > h3 {
+  margin-block: 24px 0;
+  font-size: inherit;
+}
+.mx-root .mx-leads ul {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+}
+.mx-root .mx-leads li {
+  border-top: 1px solid var(--border);
+}
+.mx-root .mx-leads .mx-lead {
+  padding-inline: 20px 24px;
+}
+.mx-root .mx-barely {
+  color: var(--ink);
+  max-width: 65ch;
 }
 .mx-root .mx-list,
 .mx-root .mx-reader {
@@ -95,6 +148,7 @@
   overflow: auto;
   scroll-padding: 12px;
 }
+.mx-root .mx-lead,
 .mx-root .mx-result {
   display: grid;
   width: 100%;
@@ -107,10 +161,12 @@
 .mx-root .mx-result + .mx-result {
   border-top: 1px solid var(--border);
 }
+.mx-root .mx-lead[aria-current='true'],
 .mx-root .mx-result[aria-current='true'] {
   background: var(--mx-tint);
   border-inline-start-color: var(--accent);
 }
+.mx-root .mx-lead:focus-visible,
 .mx-root .mx-result:focus-visible {
   outline-offset: -5px;
 }
@@ -129,6 +185,7 @@
   line-height: 1.45;
   font-weight: 400;
 }
+.mx-root .mx-lead > *,
 .mx-root .mx-result > * {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -194,6 +251,14 @@
   font-size: 13px;
   padding: 7px 10px;
 }
+.mx-root .mx-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  flex-basis: 100%;
+  padding-bottom: 6px;
+}
 .mx-root .mx-app .mx-failing {
   margin-block: 8px;
 }
@@ -207,6 +272,8 @@
   background: var(--mx-tint);
   border-inline-start: 3px solid var(--accent);
   padding-inline: 14px;
+  /* Room for the focus ring, or it covers who shared this. */
+  margin-block-end: 8px;
 }
 .mx-root .mx-anchor {
   color: var(--mute);
@@ -255,6 +322,7 @@
   .mx-root .mx-reader:not(:empty) {
     border: 0;
   }
+  .mx-root:not(.mx-open) .mx-lead[aria-current='true'],
   .mx-root:not(.mx-open) .mx-result[aria-current='true'] {
     background: var(--surface);
     border-inline-start-color: transparent;
@@ -270,6 +338,7 @@
 }
 @media (forced-colors: active) {
   .mx-root .mx-selected,
+  .mx-root .mx-lead[aria-current='true'],
   .mx-root .mx-result[aria-current='true'] {
     border-inline-start: 4px solid Highlight;
   }

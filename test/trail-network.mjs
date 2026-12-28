@@ -46,7 +46,7 @@ export async function withProject(run, key = 'reconnect') {
     const plcDirectoryUrl = net.plc.url
     const didResolver = createDidResolver({ plcDirectoryUrl })
     const ids = new Set()
-    async function enroll({ did, handle, password, service }, scope) {
+    async function enroll({ did, handle, password, service }, scope, fetch = undefined) {
       const redirect = 'http://127.0.0.1:8080/' + randomUUID()
       const clientMetadata = buildAtprotoLoopbackClientMetadata({
         scope,
@@ -61,6 +61,7 @@ export async function withProject(run, key = 'reconnect') {
         plcDirectoryUrl,
         allowHttp: true,
         requestLock: async (_, fn) => fn(),
+        ...(fetch && { fetch }),
       })
       const url = await client.authorize(service, { scope })
       assert.equal(url.origin, new URL(service).origin)
@@ -87,7 +88,7 @@ export async function withProject(run, key = 'reconnect') {
     await net.processAll()
     const reader = await enroll(carol, loginTarget(space, 'reader').scope)
     const raw = (agent) => SpaceClient.openSpace(project, space, { agent, didResolver })
-    async function app(collection, actions = ['create']) {
+    async function app(collection, actions = ['create'], person = bob) {
       const grant = new URLSearchParams({
         authority: alice.did,
         skey: key,
@@ -95,7 +96,7 @@ export async function withProject(run, key = 'reconnect') {
       })
       grant.append('action', 'read')
       for (const action of actions) grant.append('action', action)
-      return raw(await enroll(bob, 'atproto space:' + project.spaceType + '?' + grant))
+      return raw(await enroll(person, 'atproto space:' + project.spaceType + '?' + grant))
     }
     return await run({
       space,
@@ -120,9 +121,11 @@ export async function withProject(run, key = 'reconnect') {
       settle: () => net.processAll(),
       people: { alice, bob, carol },
       // `wrap` can lose or break an answer between this account and its own server.
-      signIn: async (person, role, wrap = (agent) => agent) =>
-        fromAgent(wrap(await enroll(person, profileTarget(space, role).scope)), {
+      // `fetch` is for the servers of others, and `own` for the signed-in session.
+      signIn: async (person, role, wrap = (agent) => agent, { fetch, own } = {}) =>
+        fromAgent(wrap(await enroll(person, profileTarget(space, role).scope, own)), {
           didResolver,
+          ...(fetch && { fetch }),
         }),
     })
   } finally {

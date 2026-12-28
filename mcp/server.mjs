@@ -11,8 +11,10 @@ import {
   start,
   warned,
   warning,
+  whole,
 } from '../src/agent-text.mjs'
 import { appCommand } from '../src/app-command.mjs'
+import { knowingLocal } from '../src/left-out.mjs'
 import { loadLenses } from '../src/lenses.mjs'
 import { citationPattern } from '../src/memory.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
@@ -20,6 +22,8 @@ import { handoff } from '../src/handoff.mjs'
 import { listSlack } from '../src/slack.mjs'
 import { listNotion, quoteNotion } from '../src/notion.mjs'
 import { listLinear } from '../src/linear.mjs'
+import { citationForms, cutOff } from '../src/recall.mjs'
+import { forTools, inTools } from '../src/signpost.mjs'
 import { runAction } from '../src/collaboration.mjs'
 import { loginTarget, ProfileError, restore } from '../src/profile.mjs'
 import { connect } from '../src/transport.mjs'
@@ -41,6 +45,18 @@ const id = {
   description: 'a full ID from a result, 64 lowercase hexadecimal characters',
 }
 
+// Results have both, and a model easily takes the other one.
+const record = {
+  type: 'string',
+  maxLength: 80,
+  pattern: `^(?:[a-f0-9]{64}|${citationForms})$`,
+  description:
+    'a full ID from a result, 64 lowercase hexadecimal characters, or a whole citation from it',
+}
+
+// Its answer goes to a model as it is, not to a file, so this is fewer than the CLI opens.
+const several = 10
+
 function tool(name, description, properties = {}) {
   return {
     name,
@@ -61,6 +77,8 @@ const citation = {
   description:
     'a whole citation from a result, dsc1_ and 64 lowercase hexadecimal characters',
 }
+// What a model shortened can still open. The description asks for the whole one all the same.
+const cited = { ...citation, maxLength: 80, pattern: `^${citationForms}$` }
 function optional(tool, more) {
   Object.assign(tool.inputSchema.properties, more)
   return tool
@@ -80,7 +98,7 @@ const tools = [
     }),
     { after: { ...citation, description: 'the value of next from the same search' } },
   ),
-  optional(tool('conversation', descriptions.conversation, { id }), {
+  optional(tool('conversation', descriptions.conversation, { id: record }), {
     after: { ...id, description: 'the value of next, or the ID of a message in it' },
   }),
   tool(
@@ -89,7 +107,7 @@ const tools = [
   ),
   tool(
     'brief',
-    'Get an overview when you have no question yet. For a topic, use search. Summarize recent project history and unanswered questions. handoffQuestions quotes the open question in each handoff. Nothing records that one was answered, so read the messages in its citedBy. leftOut lists up to 20 records or writers that this Space leaves out, with a reason. omitted counts them all.',
+    'Get an overview when you have no question yet. For a topic, use search. To list every issue or other record of one kind, use memory with kind. Summarize recent project history and unanswered questions. handoffQuestions quotes the open question in each handoff. Nothing records that one was answered, so read the messages in its citedBy. leftOut lists up to 20 records or writers that this Space leaves out, with a reason. omitted counts them all. incomplete, in any answer, says that everything by some writers is missing, why, and when to repeat the call. formerWriters, in any answer, counts accounts whose records are hidden for good, because they lost write access.',
   ),
   tool(
     'catchup',
@@ -113,20 +131,41 @@ const tools = [
   {
     ...tool(
       'memory',
-      'Browse projected resources. Continue with the next ID as after. app describes the last run of the app that shared a record, not the record.',
+      'List records. For an overview, such as every issue or decision, set kind: the answer then has every current record of that kind with its title, state and citation, how many there are, and what the list lacks. An unknown kind is an error that names the kinds that exist. ' +
+        whole +
+        ' Without kind, browse all projected resources. Continue with the next ID as after. superseded counts older copies that the list leaves out, because a newer copy replaced each. Set all to true to list them too. app describes the last run of the app that shared a record, not the record.',
     ),
-    inputSchema: { type: 'object', properties: { after: id }, additionalProperties: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        after: id,
+        all: { type: 'boolean', description: 'true or false' },
+        kind: {
+          type: 'string',
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9 _-]{0,63}$',
+          description:
+            'one kind of record in up to 64 letters, digits and spaces, such as issue, pull request or decision',
+        },
+      },
+      additionalProperties: false,
+    },
   },
   {
     ...tool(
       'resource',
-      'Open any record in full by the ID from a result. linked lists the records that apps share about it, such as the issue, pull request and reviews behind a decision, each passage with its own citation and author. Include the linked CID to require that revision. losses says what the app that shared it leaves out. app describes the last run of that app, not this record.',
+      'Open any record in full by the ID from a result. To open several, give all their ids in one call, because every call reads the whole Space and servers limit requests. items then has them in that order, each as it opens alone, and missing lists those that could not be opened. observation.older lists the older copies of a record, and olderTotal counts them if some are left out. linked lists the records that apps share about it, such as the issue, pull request and reviews behind a decision, each passage with its own citation and author. citedBy lists the decisions and handoffs that cite this record in their text, as their writers chose. It does not say that they are right. Include the linked CID to require that revision. leavesOut says that its mapping leaves data out, and lens.digest, given as id, opens the list. app describes the last run of that app, not this record.',
     ),
     inputSchema: {
       type: 'object',
-      required: ['id'],
       properties: {
-        id,
+        id: record,
+        ids: {
+          type: 'array',
+          items: record,
+          minItems: 1,
+          maxItems: several,
+          description: `a list of 1 to ${several} full IDs from results, each with 64 lowercase hexadecimal characters, or whole citations`,
+        },
         cid: {
           type: 'string',
           minLength: 1,
@@ -137,16 +176,36 @@ const tools = [
       additionalProperties: false,
     },
   },
-  tool('quote', descriptions.quote, { citation }),
+  {
+    ...tool(
+      'quote',
+      descriptions.quote +
+        ' To open several, give them all as citations in one call, because every call reads the whole Space. items then has each as it opens alone, in that order, and missing lists those that could not be opened.',
+    ),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        citation: cited,
+        citations: {
+          type: 'array',
+          items: cited,
+          minItems: 1,
+          maxItems: several,
+          description: `a list of 1 to ${several} whole citations from results, each dsc1_ and 64 lowercase hexadecimal characters`,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
   tool('handoff_check', descriptions.handoff_check, { id }),
   tool(
     'slack',
-    'Find saved Slack messages by channel ID, Slack timestamp, message ID or link ID. No live Slack access. It has only what the built-in connector shared. An app shares the same items in its own form, so use evidence for those.',
+    'Find saved Slack messages by channel ID, Slack timestamp, message ID or link ID. No live Slack access. It has only what the built-in connector shared. An app shares the same items in its own form, so use search for those.',
     { query },
   ),
   tool(
     'notion',
-    'Find shared Notion captures or references by page, block, message or link ID. Use notion_quote with the link ID and block anchor. No live Notion access. It has only what the built-in connector shared. An app shares the same items in its own form, so use evidence for those.',
+    'Find shared Notion captures or references by page, block, message or link ID. Use notion_quote with the link ID and block anchor. No live Notion access. It has only what the built-in connector shared. An app shares the same items in its own form, so use search for those.',
     { query },
   ),
   tool('notion_quote', 'Quote an exact captured Notion block with its record revision.', {
@@ -161,11 +220,19 @@ const tools = [
   }),
   tool(
     'linear',
-    'Look up shared Linear references and captures by issue key, UUID, link ID or message ID. Use read on linked messageId and gitLinkIds. No live Linear access. It has only what the built-in connector shared. An app shares the same items in its own form, so use evidence for those.',
+    'Look up shared Linear references and captures by issue key, UUID, link ID or message ID. Use read on linked messageId and gitLinkIds. No live Linear access. It has only what the built-in connector shared. An app shares the same items in its own form, so use search for those.',
     { query },
   ),
 ]
 
+// The one was given for the other. Say where it belongs.
+function other(key, value) {
+  if (key === 'id' && RegExp(citation.pattern).test(value))
+    return ' This is a citation. resource takes it as id, and gives the ID of its record.'
+  if (key === 'citation' && RegExp(id.pattern).test(value))
+    return ' This is an ID. resource takes it as id, and gives the citations of its record.'
+  return ''
+}
 // Validate independently of the client. Say which argument is wrong.
 function mistake(name, args) {
   const tool = tools.find((t) => t.name === name)
@@ -176,28 +243,54 @@ function mistake(name, args) {
   const extra = Object.keys(args).find((key) => !Object.hasOwn(properties, key))
   if (extra !== undefined)
     return `Unknown argument ${JSON.stringify(extra.slice(0, 40))}. ${name} takes ${all || 'no arguments'}.`
+  // One, or a list.
+  const pair = { resource: ['id', 'ids'], quote: ['citation', 'citations'] }[name]
+  if (pair) {
+    const [one, more] = pair.map((key) => Object.hasOwn(args, key))
+    if (!one && !more) return `${name} needs ${pair.join(' or ')}.`
+    if (one && more) return `${name} takes ${pair.join(' or ')}, not both.`
+    if (more && Object.hasOwn(args, 'cid')) return 'cid works only with id.'
+  }
   for (const key of names) {
-    const { description, minLength = 0, maxLength = Infinity, pattern } = properties[key]
+    const {
+      type,
+      description,
+      minLength = 0,
+      maxLength = Infinity,
+      pattern,
+    } = properties[key]
     if (!Object.hasOwn(args, key)) {
       if (required.includes(key)) return `${name} needs ${key}, ${description}.`
       continue
     }
     const value = args[key]
-    const fits =
+    const { items, minItems, maxItems } = properties[key]
+    const isText = (value, from = pattern) =>
       typeof value === 'string' &&
       value.length >= minLength &&
       value.length <= maxLength &&
-      RegExp(pattern ?? '').test(value)
-    if (!fits) return `${key} must be ${description}.`
+      RegExp(from ?? '').test(value)
+    const isList = () =>
+      Array.isArray(value) &&
+      value.length >= minItems &&
+      value.length <= maxItems &&
+      value.every((each) => isText(each, items.pattern))
+    const fits =
+      type === 'boolean' ? typeof value === type : items ? isList() : isText(value)
+    if (!fits) return `${key} must be ${description}.${other(key, value)}`
   }
 }
 // Only local constants select commands. The arguments have been checked.
-function commandArgs(name, { id, cid, after, ...rest }) {
+function commandArgs(name, { id, ids, citations, cid, after, all, kind, ...rest }) {
   const from = after ? ['--after', after] : []
   if (name === 'conversation') return [name, id, ...from]
   if (name === 'search' || name === 'evidence') return [name, ...from, rest.query]
+  // The command answers with items for more than one ID, and opens one given twice once.
+  if (name === 'resource' && ids) return ['memory', ...ids, ids[0]]
+  if (citations) return [name, ...citations, citations[0]]
   if (name === 'resource') return ['memory', id, ...(cid ? ['--cid', cid] : [])]
-  if (name === 'memory') return ['memory', ...from]
+  if (name === 'memory')
+    return ['memory', ...(kind ? ['--kind', kind] : []), ...(all ? ['--all'] : []), ...from]
   if (name === 'handoff_check') return ['handoff', 'check', id]
   if (name === 'notion_quote') return [name, id, rest.anchor]
   return [name, ...(id ? [id] : Object.values(rest))]
@@ -207,11 +300,12 @@ const takesQuery = (name) =>
   !!tools.find((t) => t.name === name).inputSchema.properties.query
 const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] })
 
+const toolFor = { search: 'search', memory: 'resource', browse: 'memory', quote: 'quote' }
 // Answer tool calls with whatever `run` returns for a reviewed command.
-export async function answer(run) {
+export async function answer(run, transport = new StdioServerTransport()) {
   const server = new Server(
     { name: 'droidspace-mcp', version: manifest.version },
-    { capabilities: { tools: {} }, instructions: start + ' ' + warning },
+    { capabilities: { tools: {} }, instructions: [start, whole, warning].join(' ') },
   )
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
@@ -220,14 +314,19 @@ export async function answer(run) {
     if (wrong) return failure('Fix the request. ' + wrong)
     try {
       const result = await run(commandArgs(name, args))
-      // The mappings of the whole Space, which memory gives once.
-      if (name === 'quote') delete result.catalog
-      return { content: [{ type: 'text', text: JSON.stringify(warned(result)) }] }
+      if (args.ids || args.citations) {
+        const advice = 'If this is cut off, ask for fewer at once.'
+        const { showing, items } = result
+        result.showing = showing.replace(cutOff, items.length > 1 ? advice : '').trim()
+      }
+      return {
+        content: [{ type: 'text', text: JSON.stringify(warned(inTools(result, toolFor))) }],
+      }
     } catch (error) {
-      return failure(failed(name, error, takesQuery(name)))
+      return failure(forTools(failed(name, error, takesQuery(name)), toolFor))
     }
   })
-  await server.connect(new StdioServerTransport())
+  await server.connect(transport)
 }
 
 const lenses = () =>
@@ -237,7 +336,7 @@ const lenses = () =>
     )
   })
 
-export async function serve(argv, load = restore, open = connect) {
+export async function serve(argv, load = restore, open = connect, transport = undefined) {
   const [profileFlag, profile, spaceFlag, space] = argv
   if (
     argv.length !== 4 ||
@@ -254,7 +353,7 @@ export async function serve(argv, load = restore, open = connect) {
       throw new ProfileError(
         'This profile belongs to another Space. Check --profile and --space.',
       )
-    const account = await open({ agent: session.agent })
+    const account = knowingLocal(await open({ agent: session.agent }), lenses)
     try {
       if (account.did !== session.identifier) throw new ProfileError('Unexpected account.')
       const api = account.open(space)
@@ -279,7 +378,7 @@ export async function serve(argv, load = restore, open = connect) {
     } finally {
       await account.close()
     }
-  })
+  }, transport)
 }
 
 if (import.meta.main) {

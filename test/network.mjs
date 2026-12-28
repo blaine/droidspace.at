@@ -10,13 +10,11 @@ export async function network() {
   const didResolver = createDidResolver({ plcDirectoryUrl: net.plc.url })
   async function register(pds, handle) {
     const password = randomUUID()
-    await pds
-      .getAgent()
-      .com.atproto.server.createAccount({
-        handle,
-        password,
-        email: handle + '@example.invalid',
-      })
+    await pds.getAgent().com.atproto.server.createAccount({
+      handle,
+      password,
+      email: handle + '@example.invalid',
+    })
     const session = await PasswordSession.login({
       service: pds.url,
       identifier: handle,
@@ -32,6 +30,7 @@ export async function network() {
       alice,
       bob,
       carol,
+      plc: net.plc.url,
       close: () => net.close(),
       processAll: () => net.processAll(),
     }

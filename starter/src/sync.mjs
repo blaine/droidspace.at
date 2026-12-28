@@ -4,16 +4,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { Changed, check, hash, Held, InputError } from './check.mjs'
 import { authorize, changed, collection, history } from './manager.mjs'
 import { deliver, hold, linksOf, review, sendReport } from './manager.mjs'
+import { lookout, settle, upgrade } from './lost.mjs'
 import { advance, fingerprint, observe, open, published } from './observe.mjs'
 import { PortError } from './port.mjs'
+import { presets } from './record.mjs'
 
 export const limit = 20
 const unseen = 'Readers will not see that this app has stopped.'
 
 // The items from one source that this app has shared, by ID: rkey is the key of the
-// last confirmed record, sent that of a first one without an answer, and withdrawn
-// says why the item is left alone. This outlives the connection, so that an item that
-// is gone by the next one is still missed, and a withdrawn one doesn't come back.
+// last confirmed record, sent has those without an answer, and withdrawn says why the
+// item is left alone. undecided is set with it if only a person can find out whether it was
+// withdrawn. This outlives the connection, so that an item that is gone by the next one is
+// still missed, and a withdrawn one doesn't come back.
 export function copies(state, { source, space, writer }) {
   state.shared ??= {}
   const key = hash([source.id, space, writer])
@@ -23,64 +26,130 @@ export function copies(state, { source, space, writer }) {
   const listed = rows.map((id) => [id, { rkey: null }])
   return (state.shared[key] = Object.fromEntries(listed))
 }
+export function load(store) {
+  const state = store.load()
+  const { shared = {}, grant, items } = state
+  upgrade(Object.values(shared), grant && copies(state, grant), items)
+  return state
+}
 export const remember = (state, pins, id) => (copies(state, pins)[id] ??= {})
 
-const settle = (item) => {
+const clear = (item) => {
   delete item.failure
   delete item.held
 }
-// The writer took this item back. No run shares it until someone shares it by hand.
-const unsure =
-  "The first record of this item was withdrawn or never arrived. This app can't tell which."
-export function block(state, pins, id, reason) {
+// The writer took this item back, or nobody can tell. No run shares it until someone shares
+// it by hand.
+export function block(state, pins, id, reason, unsure) {
   const row = remember(state, pins, id)
-  row.withdrawn = row.sent ? unsure : reason
-  delete row.sent
-  const item = state.items?.[id] ?? {}
-  settle(item)
-  delete item.pending
+  row.withdrawn = reason
+  if (unsure) row.undecided = true
+  else delete row.undecided
+  clear(state.items?.[id] ?? {})
   if (state.known) delete state.known[id]
-  return row.withdrawn
 }
 
+// The IDs that a reason names, of the versions that are still there.
+const left = (reason) => reason?.match(/\b[0-9a-f]{64}\b/g)?.join()
+// Those that need a decision by a person.
+const undecidedIn = (copied) =>
+  copied
+    .filter(([, row]) => row.undecided)
+    .map(([id, row]) => ({ id, reason: row.withdrawn }))
+
+// Every report of a run says that this app shares by itself, and until when readers
+// should hear from it again: after 48 hours, or two intervals if that is longer.
+const hour = 60 * 60 * 1000
+const promise = (at, { hours, source }) => {
+  const until = new Date(Date.parse(at) + hours * hour).toISOString()
+  return { until, ...(source && { source }) }
+}
+// A quiet run says it again once half of that time is over. An hour less, because a
+// daily run is never exactly a day after the last one, and the next would be too late.
+const renews = ({ at, until }, now) =>
+  Date.parse(now) >= (Date.parse(at) + Date.parse(until)) / 2 - hour
+// The name from open(), as a report can hold it: one line of up to 200 bytes.
+export function named({ name }) {
+  if (typeof name !== 'string') return
+  const line = name.toWellFormed().replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+  let short = ''
+  for (const { segment } of new Intl.Segmenter().segment(line.trim())) {
+    if (Buffer.byteLength(short + segment) > 200) break
+    short += segment
+  }
+  return short.trim() || undefined
+}
+
+const tooOld =
+  'Droidspace refused a report that says that this app shares automatically. Update Droidspace, unless this names another reason: '
+const described = ({ hours, source }, allowed) =>
+  'Reports will tell all readers that this app shares automatically, and to expect the next report within ' +
+  hours +
+  ' hours of the last run. ' +
+  (source
+    ? 'They name the source: "' + source + '".'
+    : allowed
+      ? 'The source has no name that they could give.'
+      : "The owner's choice doesn't let them name the source.")
+
+const silent =
+  'Reports of this connection do not say that the app shares automatically. To add that, use disconnect and connect.'
 export function status({ store }) {
   const state = store.load()
   const { grant, items = {}, known, lastRun, stopped, unavailable, unreadable } = state
   if (!grant) return { connected: false, notice: 'Records already shared stay.' }
   const rows = Object.entries(items).map(([id, item]) => ({ id, ...item }))
   const copied = Object.entries(copies(state, grant))
-  const withdrawn = copied.filter(([, row]) => row.withdrawn)
+  const withdrawn = copied.filter(([, row]) => row.withdrawn && !row.undecided)
   const visible = ([id, row]) => !row.withdrawn && (!known || Object.hasOwn(known, id))
   return {
     connected: true,
     grant,
     shared: copied.filter(visible).length,
     withdrawn: withdrawn.map(([id, row]) => ({ id, reason: row.withdrawn })),
+    undecided: undecidedIn(copied),
     failed: rows.filter((r) => r.failure).map((r) => ({ id: r.id, reason: r.failure })),
     held: rows.filter((r) => r.held).map((r) => ({ id: r.id, reason: r.held })),
-    unconfirmed: rows.filter((r) => r.pending).map((r) => r.id),
+    unconfirmed: copied.filter(([, row]) => row.sent && !row.withdrawn).map(([id]) => id),
     unavailable,
     unreadable,
     lastRun,
+    nextReportBy: state.told?.until,
     stopped,
+    ...(!grant.standing && { notice: silent }),
   }
 }
 
-export async function connect([selector, installation], approval, context) {
+export async function connect([selector, installation, , every], approval, context) {
   const { call, source, store, now } = context
   const { grant: current, shared } = store.load()
   check(!current, 'Already connected. Use disconnect first.')
+  const usable =
+    every === undefined || (/^\d{1,3}$/.test(every) && every >= 1 && every <= 168)
+  check(usable, 'Give --every as whole hours, from 1 to 168.')
   const opened = await open(source, selector)
   const grant = { source: opened, ...(await authorize(call, opened, installation)) }
-  // A report preview names the readers. It is never approved here.
-  const empty = { at: now(), processed: 0, failed: 0, remaining: 0 }
-  const { audience } = await review(call, 'report', grant, empty)
+  // authorize() has found that the installed choice is exactly this one.
+  const { namesSource } = presets.find((p) => p.id === grant.preset)
+  const name = namesSource && named(opened)
+  const hours = Math.max(48, 2 * (every ?? 0))
+  grant.standing = { hours, ...(name && { source: name }) }
+  // The preview of a report names the readers, and finds a Droidspace that is too old
+  // for it. It is never approved here.
+  const at = now()
+  const counts = { processed: 0, failed: 0, remaining: 0 }
+  const report = { at, ...counts, standing: promise(at, grant.standing) }
+  const { audience } = await review(call, 'report', grant, report).catch((e) => {
+    check(!e.refused, tooOld + e.message)
+    throw e
+  })
   const expected = hash(['connect', grant])
   if (!approval)
     return {
       ...{ preview: true, grant, audience, items: (await source.list(opened)).length },
       notice:
         'Approval lets every sync share all current and future items of this source, and later changes, without another review. All readers can keep copies.',
+      reports: described(grant.standing, namesSource),
       approval: expected,
     }
   check(approval === expected, 'The review is out of date. ' + changed)
@@ -90,12 +159,12 @@ export async function connect([selector, installation], approval, context) {
 
 export async function sync(full, context) {
   const { call, source, store, now } = context
-  const state = store.load()
+  const state = load(store)
   const { grant, items } = state
   check(grant, 'Use connect first.')
   const save = () => store.save(state)
   const consented = async () => {
-    const { source: opened, ...pins } = grant
+    const { source: opened, standing, ...pins } = grant
     // Only an item that links to one of these has to wait for them.
     const missed = (rows) => (state.unreadable = rows)
     const current = await authorize(call, opened, grant.installation, missed)
@@ -114,40 +183,27 @@ export async function sync(full, context) {
   }
   // Returns a receipt, or nothing if readers already have this content.
   async function share(id, item, stamp) {
-    const resent = Boolean(item.pending)
-    const pending = item.pending ?? { record: await next(id), stamp }
-    // Before the write, because it can arrive even if nobody confirms it.
+    const record = await next(id)
     const row = remember(state, grant, id)
-    if (!pending.record) return void (item.stamp = stamp)
-    const { record } = pending
+    if (!record) return void (item.stamp = stamp)
     hold(state.unreadable, record.links)
-    // Write ahead. After an interruption exactly this record is sent again.
-    const after = row.rkey ?? row.sent
-    const preview = review(call, 'capture', grant, record, id, after)
-    const sent = preview.then((it) => {
-      item.pending = pending
-      return deliver(call, grant, record, it, row, after, save)
-    })
-    const { created, ref } = await sent.catch((e) => {
-      if (e.refused) delete item.pending
-      // An earlier attempt may have arrived. Look before the next one.
-      if (e.refused && resent) state.known = null
-      throw e
-    })
+    const preview = await review(call, 'capture', grant, record, id, row.rkey)
+    // Without an answer, what readers have is no longer what this stamp stands for.
+    delete item.stamp
+    const sent = deliver(call, grant, record, preview, row, row.rkey, save, now)
+    const { created, ref } = await sent
     const { revision, links } = record
     const { rkey } = ref
     state.known[id] = { revision, links, rkey, digest: fingerprint(record) }
-    item.stamp = pending.stamp
-    delete item.pending
+    item.stamp = stamp
     return { id, created, ref }
   }
 
   // The manager did not take the item. A linked writer may be silent since.
-  function explained(error, { pending }, id) {
+  function explained(error, id) {
     const known = state.known?.[id]
-    const links = pending ? pending.record.links : known ? known.links : []
     try {
-      if (!error.refused) hold(state.unreadable, links)
+      if (!error.refused) hold(state.unreadable, known ? known.links : [])
       return error
     } catch (held) {
       return held
@@ -161,18 +217,39 @@ export async function sync(full, context) {
     await consented()
     const result = { receipts: [], unchanged: 0, failed: [], held: [], withdrawn: [] }
     const copied = copies(state, grant)
-    const stop = (id, reason) => {
-      result.withdrawn.push({ id, reason: block(state, grant, id, reason) })
+    let warning
+    const stop = (id, reason, { left, unsure } = {}) => {
+      block(state, grant, id, reason, unsure)
+      if (!unsure) result.withdrawn.push({ id, reason })
+      if (left || unsure) warning = reason
     }
     // Nothing is sent for an item that failed or is gone, so nobody would say that it
     // was withdrawn. Under one consent, a record that was there and isn't now was.
     const before = state.known ?? {}
+    // First, what became of the writes whose answer was lost.
+    const waiting = new Map()
+    for (const [id, row] of Object.entries(copied)) {
+      if (!row.sent) continue
+      const open = row.undecided
+      const { arrived, wait, gone, ...rest } = await settle(call, grant, row, now())
+      // block() took out what readers have of an item whose question is over now.
+      if (arrived || (open && !row.undecided)) state.known = null
+      if (wait && !row.withdrawn) waiting.set(id, wait)
+      // One that came late is news too, and so is a clear answer after an unclear one.
+      const settled = row.undecided && !rest.unsure
+      const late = rest.left && left(row.withdrawn) !== left(gone)
+      if (gone && (!row.withdrawn || settled || late)) stop(id, gone, rest)
+      const over = row.sent && Date.parse(now()) - Date.parse(row.sent.at) > lookout
+      // An open decision can take longer, and the log shows when nothing is left.
+      if (over && !wait && !row.undecided) delete row.sent
+    }
+    save()
     const lost = Object.keys(before).some((id) => items[id]?.failure)
     if (!state.known || lost || state.unavailable?.length)
       state.known = await history(call, grant, consented)
     for (const [id, last] of Object.entries(before))
       if (state.known[id]?.rkey === last.rkey) state.known[id] = last
-      else if (!state.known[id] && copied[id])
+      else if (!state.known[id] && copied[id] && !copied[id].withdrawn && !waiting.has(id))
         stop(id, 'Its last record is no longer in the Space.')
     const listed = new Map((await source.list(opened)).map((row) => [row.id, row.stamp]))
     for (const id of listed.keys()) {
@@ -180,9 +257,10 @@ export async function sync(full, context) {
       items[id] ??= {}
       if (state.known[id]) copied[id] ??= {}
     }
+    for (const id of waiting.keys()) items[id] ??= {}
     for (const [id, row] of Object.entries(copied))
-      if (state.known[id])
-        Object.assign(row, { rkey: state.known[id].rkey, sent: undefined })
+      if (row.sent) continue
+      else if (state.known[id]) row.rkey = state.known[id].rkey
       else if (row.rkey === null && !row.withdrawn)
         stop(
           id,
@@ -191,27 +269,29 @@ export async function sync(full, context) {
     const rows = Object.entries(items)
     // The app cannot tell a deleted item from lost access, so it says neither.
     const gone = rows.filter(([id]) => !listed.has(id))
-    for (const [, item] of gone) if (!item.pending) settle(item)
+    for (const [id, item] of gone) if (!waiting.has(id)) clear(item)
     // A copy that readers still have, of an item that the source no longer lists.
-    const missed = (id) => !listed.has(id) && Object.hasOwn(state.known, id)
+    // One that waits is counted as that.
+    const missed = (id) =>
+      !listed.has(id) && !waiting.has(id) && Object.hasOwn(state.known, id)
     const free = (id) => !copied[id]?.withdrawn
     state.unavailable = Object.keys(copied).filter((id) => free(id) && missed(id))
     // An item can come back exactly as it was. Then it is not due, and not failed.
     for (const [id, item] of rows)
-      if (!item.pending && item.stamp === listed.get(id)) settle(item)
+      if (!waiting.has(id) && item.stamp === listed.get(id)) clear(item)
     if (full) for (const [, item] of rows) delete item.stamp
     const due = rows.filter(
       ([id, item]) =>
-        free(id) && (item.pending || (listed.has(id) && item.stamp !== listed.get(id))),
+        free(id) && (waiting.has(id) || (listed.has(id) && item.stamp !== listed.get(id))),
     )
     // Least recently tried first, so failing items cannot block the others.
     due.sort(([, a], [, b]) => (a.tried ?? 0) - (b.tried ?? 0))
     state.run++
-    let left
     for (const [id, item] of due.slice(0, limit)) {
       item.tried = state.run
-      settle(item)
+      clear(item)
       try {
+        check(!waiting.has(id), waiting.get(id), Held)
         const receipt = await share(id, item, listed.get(id))
         if (receipt) result.receipts.push(receipt)
         else result.unchanged++
@@ -219,14 +299,13 @@ export async function sync(full, context) {
         if (!(e instanceof InputError) || e instanceof Changed) throw e
         // No failure: the writer decided this.
         if (e.withdrawn) {
-          stop(id, e.message)
-          if (e.left) left = e.message
+          stop(id, e.message, { left: e.left, unsure: e.left })
           save()
           continue
         }
         // One refused record is that item's problem. A lost manager is not.
         if (e instanceof PortError) await consented()
-        const error = e instanceof PortError ? explained(e, item, id) : e
+        const error = e instanceof PortError ? explained(e, id) : e
         const held = error instanceof Held
         item[held ? 'held' : 'failure'] = error.message
         result[held ? 'held' : 'failed'].push({ id, reason: error.message })
@@ -236,6 +315,7 @@ export async function sync(full, context) {
       save()
     }
     const { receipts, unchanged, failed } = result
+    const undecided = undecidedIn(Object.entries(copied))
     const processed = receipts.length + unchanged
     const missing = new Set([...failed.map((f) => f.id), ...state.unavailable])
     // Name each by its latest record, which readers already have. The name of an
@@ -245,41 +325,52 @@ export async function sync(full, context) {
       .filter(Boolean)
       .sort()
       .slice(0, 20)
+    const at = now()
     state.lastRun = {
-      at: now(),
+      at,
       processed,
       failed: missing.size,
-      // Those that no run has reached yet, and those that are held.
-      remaining: due.filter(([id]) => free(id)).length - processed - failed.length,
+      // Those that no run has reached yet, those that are held, and those that need a decision.
+      remaining:
+        due.filter(([id]) => free(id)).length -
+        processed -
+        failed.length +
+        undecided.length,
       ...(failing.length && { failing }),
+      ...(grant.standing && { standing: promise(at, grant.standing) }),
     }
     delete state.stopped
     save()
     const { unavailable, unreadable, lastRun } = state
     return {
       ...result,
+      undecided,
       unavailable,
       unreadable,
       remaining: lastRun.remaining,
       ...(await report(receipts)),
-      ...(left && { warning: left }),
+      ...(warning && { warning }),
     }
   }
-  // The first run of a connection and activity only. Reports accumulate, and
-  // only the report of a run takes back an earlier stop.
+  // The first run of a connection, activity, and then only so often that the app
+  // doesn't look dead. Reports accumulate, and only the report of a run takes back an
+  // earlier stop.
   async function report(receipts) {
-    const { failed, remaining, failing } = state.lastRun
+    const { at, failed, remaining, failing, standing } = state.lastRun
     const outcome = hash([failed, remaining, failing])
-    if (state.reported === outcome && !receipts.length) return {}
+    const due = standing && (!state.told || renews(state.told, at))
+    if (state.reported === outcome && !receipts.length && !due) return {}
     delete state.reported
     save()
     try {
       await sendReport(call, grant, state.lastRun)
       state.reported = outcome
+      if (standing) state.told = { at, until: standing.until }
       save()
       return {}
-    } catch {
-      return { warning: 'The run finished, but its report was not confirmed.' }
+    } catch (e) {
+      const why = e.refused ? 'refused: ' + e.message : 'not confirmed.'
+      return { warning: 'The run finished, but its report was ' + why }
     }
   }
   try {
@@ -313,7 +404,7 @@ export async function disconnect(context) {
   const { store } = context
   let state
   try {
-    state = store.load()
+    state = load(store)
   } catch {
     store.remove()
     return { ...status(context), stopReported: false, warning: unseen }

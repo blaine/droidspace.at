@@ -42,12 +42,12 @@ JSON captures offline. They exercise the documented shapes with synthetic
 fixtures. They provide no background synchronization or live credentials.
 Use your own collection namespace before distributing a new integration.
 
-| Converter | Input | Supported subset |
-| --- | --- | --- |
-| `discourse` | [Topic response and forum origin](../examples/community/README.md#discourse) | One complete, regular topic with raw post text |
-| `github` | [GitHub GraphQL response](../examples/community/README.md#github) | One issue with comments or Discussion with a single level of replies |
-| `tangled` | [Ticket view and comments](../examples/community/protocols.md#tangled) | One Markdown issue and one complete comments page |
-| `chat` | [Publisher-selected Colibri excerpt](../examples/community/protocols.md#colibri) | Text from one channel with native message URIs |
+| Converter   | Input                                                                               | Supported subset                                                     |
+| ----------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `discourse` | [Topic response and forum origin](../examples/community/README.md#discourse)        | One complete, regular topic with raw post text                       |
+| `github`    | [GitHub GraphQL response](../examples/community/README.md#github)                   | One issue with comments or Discussion with a single level of replies |
+| `tangled`   | [Ticket view and comments](../examples/community/protocols.md#tangled)              | One Markdown issue and one complete comments page                    |
+| `chat`      | [Publisher-selected Colibri excerpt](../examples/community/protocols.md#group-chat) | Text from one channel with native message URIs                       |
 
 For a local preview, use a sample or substitute an authorized capture on
 stdin for `--sample`. Use `github --discussion` for the Discussion sample.

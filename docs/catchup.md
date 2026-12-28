@@ -27,7 +27,7 @@ deletions can escape a time filter. Run without a cutoff to review older context
   (`missing-context`) and earlier decisions in a thread with a strictly later
   in-window decision (`later-decision`). Read both choices before assuming
   one replaced the other. `incompleteRecords` counts records with gaps
-  across the whole snapshot.
+  across the whole snapshot. `incompleteIds` gives up to 20 of them, newest first.
 
 Each section reports its full count in `total` and up to five examples in
 `items`, including nested `citedBy` lists. The scan runs newest first in

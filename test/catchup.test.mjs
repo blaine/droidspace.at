@@ -49,6 +49,7 @@ test('unanswered questions use all replies, including earlier answers from addre
     ['open'],
   )
   assert.equal(result.incompleteRecords, 1)
+  assert.deepEqual(result.incompleteIds, ['gap'])
   assert.equal(result.possibleStaleAssumptions.items[0].reason, 'missing-context')
 })
 

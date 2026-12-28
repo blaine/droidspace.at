@@ -4,7 +4,7 @@ import type { BbPluginApi } from '@get-bb/plugin-sdk'
 import { createHash } from 'node:crypto'
 import { checkedText } from './excerpt.ts'
 import { filterKinds, type FilterKind } from './filter-policy.ts'
-import { isSkipReason, type SkipReason } from './skip-reason.ts'
+import { isSkipReason, lasting, type SkipReason } from './skip-reason.ts'
 
 // Only call after excerpt and sharing approval, with the section's filter already
 // applied. Never accept a Thread or reply.
@@ -117,6 +117,8 @@ function failure(error: unknown): Failure {
 export type PublicationReceipt = {
   // Why an exchange was skipped. Absent on receipts from earlier versions.
   reason?: SkipReason
+  // How many earlier exchanges of the conversation this counts, all skipped for that reason.
+  more?: number
   // Which categories the filter removed before sending. Never the text.
   removed?: FilterKind[]
   failure?: Failure
@@ -130,6 +132,8 @@ type KV = Pick<BbPluginApi['storage']['kv'], 'get' | 'set'>
 const key = 'publication:receipts:v1'
 export const receiptLimit = 100
 const turnPattern = /^group_[a-f0-9]{32}:\d{16}$/
+const sameThread = (row: { turnKey: string }, turn: string) =>
+  row.turnKey.split(':')[0] === turn.split(':')[0]
 function scopeKey({ did, space, projectId, sectionId }: PublicationScope) {
   const parts = [did, space, projectId, sectionId]
   if (!parts.every((s) => typeof s === 'string' && s.trim()))
@@ -154,6 +158,9 @@ function receipt(row: Stored): PublicationReceipt {
     updatedAt,
     ...(state !== 'skipped' && removed.length ? { removed } : {}),
     ...(state === 'skipped' && isSkipReason(row.reason) ? { reason: row.reason } : {}),
+    ...(state === 'skipped' && Number.isSafeInteger(row.more) && row.more! > 0
+      ? { more: row.more }
+      : {}),
     ...(row.failure ? { failure: sanitize(row.failure) } : {}),
     ...(row.failedAt && stages.includes(row.failedAt) ? { failedAt: row.failedAt } : {}),
   }
@@ -242,6 +249,7 @@ export function publicationReceipts(kv: KV) {
     failedAt?: FailureStage,
     reason?: SkipReason,
     removed?: FilterKind[],
+    refused = false,
   ) {
     const scope = scopeKey(b)
     const updatedAt = Date.now()
@@ -251,7 +259,16 @@ export function publicationReceipts(kv: KV) {
       const index = rows.findIndex((row) => row.scope === scope && row.turnKey === turnKey)
       const prior = rows[index]?.state
       if (state === 'skipped' || state === 'unconfirmed') {
-        if (prior) return false
+        if (prior && !(refused && prior === 'unconfirmed')) return false
+        if (prior) rows.splice(index, 1)
+        // Count these in one receipt, or they would push out what was published.
+        const latest = rows.findIndex(
+          (row) => row.scope === scope && sameThread(row, turnKey),
+        )
+        if (state === 'skipped' && lasting(reason) && rows[latest]?.reason === reason) {
+          const [counted] = rows.splice(latest, 1)
+          next.more = (counted.more ?? 0) + 1
+        }
       } else {
         if (prior !== 'unconfirmed' && !(prior === 'published' && state === 'verified'))
           return false
@@ -269,8 +286,33 @@ export function publicationReceipts(kv: KV) {
         (await read()).filter((row) => row.scope === scope).map(receipt),
       )
     },
+    // Whether every receipt since then is still here. All sections share the limit,
+    // and the oldest go first.
+    whole: (since: number) =>
+      serialize(async () => {
+        const rows = await read()
+        return rows.length < receiptLimit || rows.at(-1)!.updatedAt < since
+      }),
     skip: (b: PublicationScope, turn: string, stage?: FailureStage, reason?: SkipReason) =>
       change(b, turn, 'skipped', stage, reason),
+    // The write refused it before anything was sent, although it had begun.
+    refused: (b: PublicationScope, turn: string, stage: FailureStage, reason: SkipReason) =>
+      change(b, turn, 'skipped', stage, reason, undefined, true),
+    // How many exchanges of the conversation were skipped for want of room, just before this.
+    lost(b: PublicationScope, turn: string) {
+      const scope = scopeKey(b)
+      return serialize(async () => {
+        const rows = (await read()).filter(
+          (row) => row.scope === scope && sameThread(row, turn) && row.turnKey < turn,
+        )
+        let count = 0
+        for (const { state, reason, more = 0 } of rows) {
+          if (state !== 'skipped' || !lasting(reason)) break
+          count += 1 + more
+        }
+        return count
+      })
+    },
     failed(b: PublicationScope, turn: string, stage: FailureStage, error: unknown) {
       const scope = scopeKey(b)
       return serialize(async () => {

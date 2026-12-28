@@ -6,7 +6,32 @@ import { handoff } from '../web/handoff.mjs'
 import { landscape } from '../src/landscape.mjs'
 
 const asset = (name) => readFileSync(new URL('../web/ui/' + name, import.meta.url), 'utf8')
+// The server answers this one in two lines. A test gives both as one object, or a promise of
+// the second as `rest`.
+function inTwo(response, { rest = { resources: [] }, ...first }) {
+  const line = (data) => new TextEncoder().encode(JSON.stringify(data) + '\n')
+  const body = new ReadableStream({
+    async start(stream) {
+      stream.enqueue(line(first))
+      try {
+        stream.enqueue(line(await rest))
+        stream.close()
+      } catch (error) {
+        stream.error(error)
+      }
+    },
+  })
+  return { ...response, body }
+}
 async function mount(w) {
+  const { fetch } = w
+  w.TextDecoder = TextDecoder
+  w.fetch = async (path, options) => {
+    const response = await fetch(path, options)
+    return path === '/api/history' && response.ok
+      ? inTwo(response, await response.json())
+      : response
+  }
   w.landscape = landscape
   w.sourcePanel = w.eval(
     '(() => { ' +
@@ -28,11 +53,11 @@ async function mount(w) {
       .replace("import { sourcePanel } from './sources.js'", '')
       .replace("import { renderExplorer } from './explorer.js'", '')
       .replace("import { landscape } from './landscape.js'", '')
-      .replace("import { renderHistory } from './history.js'", () =>
-        asset('history.js').replace(
-          'export function renderHistory',
-          'function renderHistory',
-        ),
+      .replace("import { hiding, renderHides, showRest } from './removal.js'", () =>
+        asset('removal.js').replaceAll('export ', ''),
+      )
+      .replace("import { messagesOf, renderHistory } from './history.js'", () =>
+        asset('history.js').replaceAll('export ', ''),
       ),
   )
   await new Promise((resolve) => setImmediate(resolve))
@@ -73,7 +98,7 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
         reader: account.identifier,
         space: account.space,
         items: [],
-        resources: [],
+        memory: { space: account.space, omitted: 0 },
         omitted: 0,
         gaps: 0,
         account,
@@ -112,16 +137,12 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
     button('Copy bb connection').click()
     assert.deepEqual(JSON.parse(copied), plan.connection)
     if (role === 'owner') {
-      const explore = async () => {
-        button('Explore project memory').click()
-        await new Promise((resolve) => setImmediate(resolve))
-        assert.ok(w.document.querySelector('.mx-root'))
-      }
-      await explore()
-      button('Back to history').click()
-      await new Promise((resolve) => setImmediate(resolve))
+      assert.ok(w.document.querySelector('.mx-root'))
+      button('Close').click()
       assert.equal(w.document.querySelector('.mx-root'), null)
-      await explore()
+      button('Open again').click()
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.ok(w.document.querySelector('.mx-root'))
       Object.defineProperty(w.document, 'hidden', { value: true })
       w.dispatchEvent(new w.Event('visibilitychange'))
       assert.equal(w.document.querySelector('.mx-root'), null)
@@ -435,6 +456,8 @@ test('guest invitation survives switching and preserves invited role on open or 
     assert.equal(role.value, 'writer')
     assert.equal(role.disabled, true)
     assert.match(w.document.body.textContent, /Owned by @team.example.org/)
+    // A part of the form that isn't there must not be written out as a word.
+    assert.doesNotMatch(w.document.body.textContent, /null|undefined/)
     assert.equal(
       w.document.querySelector('input[placeholder="@you.example.org"]').value,
       '@guest.example.org',
@@ -684,6 +707,7 @@ test('source management previews before connecting, renders inert data and clear
           reader: identifier,
           space,
           items: [],
+          memory: { space },
           members: [{ did: identifier, read: true, write: true }],
         }
       const body = JSON.parse(opts.body)
@@ -771,7 +795,14 @@ test('an unfamiliar app is discovered and reviewed through a fixed, inert manage
           members,
           csrf: 'test',
         }
-      if (path === '/api/history') return { reader: identifier, space, items: [], members }
+      if (path === '/api/history')
+        return {
+          reader: identifier,
+          space,
+          items: [],
+          members,
+          memory: { space },
+        }
       const body = JSON.parse(opts.body)
       const route = body.action === 'list' ? 'sources' : 'integrations'
       assert.equal(path, '/api/' + route)
@@ -857,7 +888,161 @@ test('an unfamiliar app is discovered and reviewed through a fixed, inert manage
   await click('Disconnect app')
   assert(!installed)
 })
-test('an empty history search leads to the same search in project memory', async (t) => {
+test('the review of a removal says what disappears, before its button', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  w.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  w.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    this.dispatchEvent(new w.Event('close'))
+  }
+  w.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  const [owner, bob] = ['did:web:owner.example.org', 'did:web:bob.example.org']
+  const space = 'at:space/' + owner + '/at.droidspace.project/garden'
+  const members = [owner, bob].map((did) => ({ did, read: true, write: true }))
+  const createdAt = '2026-02-05T12:00:00.000Z'
+  const long =
+    '<img src=x onerror=alert(1)>\nNot in **hot** weather. ' + 'Really. '.repeat(40)
+  const hides = {
+    ...{ total: 12, about: '12 records disappear.', again: 'Not undone at once.' },
+    stay: 'Decisions of others stay.',
+    mapping: { kinds: ['a.b.c'], others: 2, about: 'No tickets any more.' },
+    pairs: {
+      ...{ total: 13, heading: 'Decisions that stay', about: 'Read each pair.' },
+      items: [
+        {
+          stays: {
+            ...{ id: 'd', kind: 'decision', conversation: 'Plan', text: 'By the clock.' },
+            ...{ createdAt: '2026-02-01T12:00:00.000Z', sharedBy: owner },
+          },
+          disappears: [
+            {
+              ...{ id: 'm', kind: 'observation', conversation: 'Heat', createdAt },
+              ...{ text: long, sharedBy: bob, through: 'about it through another message' },
+              others: 'It is about 1 more decision that stays.',
+            },
+            { id: 'n', kind: 'observation', createdAt, text: 'Read it.', sharedBy: bob },
+          ],
+          after: 'After that, nothing is left.',
+        },
+      ],
+      more: 'and 11 more messages about decisions that stay',
+    },
+    unfollowed: 'One cites too many.',
+    conversations: { total: 1, about: 'One conversation loses its start.' },
+    decisions: {
+      ...{ total: 11, heading: '11 decisions disappear' },
+      items: [{ id: 'e', kind: 'decision', createdAt: 'never', text: 'Weigh the trays.' }],
+    },
+  }
+  let answer = hides
+  w.fetch = async (path, options) => ({
+    ok: true,
+    json: async () => {
+      if (path !== '/api/preview')
+        return {
+          ...{ mode: 'hosted', csrf: 'test', members, reader: owner, space, items: [] },
+          account: { identifier: owner, space, role: 'owner' },
+          handles: { [bob]: '@bob.example.org', [owner]: '@owner.example.org' },
+        }
+      const { member, access } = JSON.parse(options.body)
+      const change = { member, access }
+      return { space, roster: members, change, hides: answer, notice: 'Copies remain.' }
+    },
+  })
+  await mount(w)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  await tick()
+  const open = async (label) => {
+    const opener = [...d.querySelectorAll('button')].find((b) => b.textContent === label)
+    opener.focus()
+    opener.click()
+    await tick()
+    await tick()
+    return d.querySelector('dialog')
+  }
+  const dialog = await open('Remove')
+  const text = dialog.textContent
+  const order = [
+    ...['12 records disappear.', 'Decisions of others stay.', 'No tickets any more.'],
+    ...['Decisions that stay', 'Read each pair.'],
+    'Stays · Decision, shared from @owner.example.org’s account on ',
+    'By the clock.',
+    'Disappears · Shared from @bob.example.org’s account on ',
+    ', in “Heat”, about it through another message',
+    ...['<img', 'It is about 1 more decision that stays.', 'Read it.'],
+    ...['After that, nothing is left.', 'and 11 more messages about decisions that stay'],
+    ...['One cites too many.', '11 decisions disappear', 'Weigh the trays.', 'and 10 more'],
+    ...['One conversation loses its start.', 'Not undone at once.'],
+    ...['Copies remain.', 'Cancel', 'Remove member and hide 14 records'],
+  ].map((words) => text.indexOf(words))
+  assert(!order.includes(-1), JSON.stringify(order))
+  assert.deepEqual(
+    order,
+    order.toSorted((a, b) => a - b),
+  )
+  assert.deepEqual(
+    [...dialog.querySelectorAll('h3')].map((h) => h.textContent),
+    ['Decisions that stay', '11 decisions disappear'],
+  )
+  // What stays and what goes are said in words, and nothing sets one apart from the other.
+  const pair = dialog.querySelector('.hides-pair')
+  assert.deepEqual(
+    [...pair.querySelectorAll('strong')].map((b) => b.textContent),
+    ['Stays', 'Disappears', 'Disappears'],
+  )
+  assert.equal(d.activeElement.textContent, 'Cancel')
+  // Whoever hears the page gets its headings at the button, with nothing added to it.
+  const described = dialog.querySelector('.primary').getAttribute('aria-describedby')
+  assert.deepEqual(
+    described.split(' ').map((id) => d.getElementById(id).textContent),
+    ['Decisions that stay', '11 decisions disappear'],
+  )
+  assert.doesNotMatch(text, /Invalid Date/)
+  // The whole words open there, and none of them is markup.
+  assert.equal(dialog.querySelector('img'), null)
+  assert(dialog.querySelector('details .hides-text').textContent === long)
+  // Its start can sound harmless, so it says that there is more.
+  const summary = dialog.querySelector('summary')
+  assert.match(summary.textContent, /^<img .*…This message goes on\. Read it to the end\.$/)
+  // Direction marks in the words of others stay in there.
+  const quoted = [...dialog.querySelectorAll('bdi')].map((b) => b.textContent)
+  for (const words of ['Heat', '@owner.example.org']) assert(quoted.includes(words), words)
+  assert(quoted.some((words) => words.startsWith('<img')))
+  dialog.close()
+  assert.equal(d.activeElement.textContent, 'Remove')
+  answer = { ...hides, incomplete: 'This count is incomplete.' }
+  const partly = await open('Make reader')
+  assert.match(partly.textContent, /This count is incomplete\..*12 records disappear/)
+  assert.equal(partly.querySelector('h2').textContent, 'Make reader')
+  assert.match(partly.textContent, /Make reader and hide at least 14 records$/)
+  partly.close()
+  answer = {
+    total: 0,
+    about: 'Nothing.',
+    mapping: { kinds: ['a.b.c'], others: 1, about: '' },
+  }
+  const others = await open('Remove')
+  assert.match(others.textContent, /Remove member and hide 1 record$/)
+  others.close()
+  answer = { total: 0, about: 'No records disappear.' }
+  const harmless = await open('Remove')
+  assert.match(harmless.textContent, /Remove member$/)
+  assert.equal(harmless.querySelector('.primary').getAttribute('aria-describedby'), null)
+})
+
+test('the box of a Space searches what apps shared, and its answers name the account', async (t) => {
   const dom = new JSDOM(asset('index.html'), {
     url: 'https://console.example.org/',
     runScripts: 'outside-only',
@@ -877,6 +1062,8 @@ test('an empty history search leads to the same search in project memory', async
     ref: { space, repo: identifier, collection: 'org.example.ticket', rkey: 'a', cid: 'b' },
     passages: [{ field: 'note', anchor: '1', text: 'The breaker is fine.' }],
     relations: [],
+    // Only a message has this, and so the page names who shared it.
+    messageId: 'ticket',
   }
   const data = {
     '/api/state': {
@@ -884,6 +1071,7 @@ test('an empty history search leads to the same search in project memory', async
       account: { identifier, space, role: 'reader' },
       members,
       csrf: 'test',
+      handles: { [identifier]: '@reader.example.org' },
     },
     '/api/history': {
       ...view,
@@ -893,26 +1081,235 @@ test('an empty history search leads to the same search in project memory', async
         { repo: identifier, reason: 'unavailable' },
         { repo: identifier, collection: 'c', rkey: 'broken', id: '1', reason: 'invalid' },
       ],
+      memory: { space },
+      rest: { resources: [resource] },
     },
-    '/api/memory': { ...view, resources: [resource] },
   }
   w.fetch = async (path) => ({ ok: true, json: async () => data[path] })
   await mount(w)
   const tick = () => new Promise((resolve) => setImmediate(resolve))
   await tick()
   const panel = d.querySelector('.ds-history')
-  const left = panel.querySelector('details').textContent
+  const left = panel.querySelector('.mx-browse details').textContent
   assert.match(left, /Server cannot be read now/)
   assert.match(left, /Malformed record.*broken.*The first 2 of 30/)
   const search = panel.querySelector('input[type=search]')
+  assert.equal(search.labels[0].textContent, 'Search what was shared here')
+  assert(panel.querySelector('.mx-layout').hidden)
   search.value = 'breaker'
   search.dispatchEvent(new w.Event('input'))
-  assert.match(panel.textContent, /No matches in available history.*project memory/)
-  const lead = [...panel.querySelectorAll('button')].find(
-    (b) => b.textContent === 'Search project memory for “breaker”',
-  )
-  lead.click()
-  await tick()
-  assert.equal(panel.querySelector('input[type=search]').value, 'breaker')
+  assert(panel.querySelector('.mx-browse').hidden)
   assert.equal(panel.querySelector('.mx-summary').textContent, '1 result')
+  panel.querySelector('.mx-result').click()
+  const reader = panel.querySelector('.mx-reader')
+  assert.match(
+    reader.textContent,
+    /Shared from @reader\.example\.org’s account\. The record/,
+  )
+})
+
+test('the page is there before the rest has loaded, and stays if that fails', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window
+  t.after(() => w.close())
+  const identifier = 'did:web:reader.example.org',
+    space = 'at:space/did:web:team.example.org/at.droidspace.project/garden'
+  const members = [{ did: identifier, read: true, write: false }]
+  const account = { identifier, space, role: 'reader' }
+  let rest
+  const view = { reader: identifier, space, members, items: [], memory: { space } }
+  w.fetch = async (path) => ({
+    ok: true,
+    json: async () =>
+      path === '/api/history'
+        ? { ...view, rest: rest.promise }
+        : { mode: 'hosted', account, members, csrf: 'test' },
+  })
+  rest = Promise.withResolvers()
+  await mount(w)
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+  await settled()
+  const panel = w.document.querySelector('.ds-history')
+  const type = (text) => {
+    const box = panel.querySelector('input[type=search]')
+    box.value = text
+    box.dispatchEvent(new w.Event('input'))
+    return panel.querySelector('.mx-summary').textContent
+  }
+  assert.match(type('zeppelin'), /^Still loading/)
+  rest.resolve({ resources: [] })
+  await settled()
+  assert.equal(panel.querySelector('.mx-summary').textContent, '0 results')
+  rest = Promise.withResolvers()
+  const press = (name) =>
+    [...panel.querySelectorAll('button')].find((b) => b.textContent === name).click()
+  press('Reload')
+  await settled()
+  assert.match(type('zeppelin'), /^Still loading/)
+  rest.reject(Error('Connection lost'))
+  await settled()
+  assert.equal(panel.querySelector('.mx-summary').textContent, '0 results')
+  assert.match(panel.textContent, /Records from apps can’t be read now/)
+  assert.doesNotMatch(panel.textContent, /Could not load this Space/)
+})
+test('a limit is named with the time to wait, and ends no session', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  const identifier = 'did:web:reader.example.org',
+    space = 'at:space/did:web:team.example.org/at.droidspace.project/garden'
+  const members = [{ did: identifier, read: true, write: false }]
+  const memory = { space }
+  const view = {
+    reader: identifier,
+    space,
+    members,
+    omitted: 0,
+    gaps: 0,
+    items: [],
+    memory,
+  }
+  const account = { identifier, space, role: 'reader' }
+  const error = 'A server got too many requests. Wait about 4 minutes, then repeat this.'
+  const limited = { status: 503, body: { error } }
+  const answers = {
+    '/api/state': { body: { mode: 'hosted', account, members, csrf: 'test' } },
+    '/api/history': limited,
+    '/api/access': limited,
+  }
+  w.fetch = async (path) => {
+    const { status = 200, body } = answers[path] ?? { body: view }
+    return { ok: status === 200, status, json: async () => body }
+  }
+  // jsdom has neither.
+  w.HTMLDialogElement.prototype.close = () => {}
+  w.HTMLElement.prototype.scrollIntoView = () => {}
+  const timers = []
+  const { setTimeout: real } = w
+  w.setTimeout = (run, wait) => (wait === 30000 ? timers.push(run) : real(run, wait))
+  await mount(w)
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+  await tick()
+  const panel = d.querySelector('.ds-history')
+  assert(panel.textContent.includes(error))
+  assert.doesNotMatch(panel.textContent, /Refresh/)
+
+  answers['/api/history'] = { body: { ...view, reader: identifier } }
+  const button = (name) =>
+    [...panel.querySelectorAll('button')].find((b) => b.textContent === name)
+  button('Open again').click()
+  await tick()
+  assert.match(panel.textContent, /No conversations here yet/)
+  // Nobody can confirm the access now, so the history goes, but not the session.
+  await timers.at(-1)()
+  assert(d.contains(panel) && panel.textContent.includes(error))
+  assert.doesNotMatch(panel.textContent, /No conversations here yet/)
+  // Someone whose review is gone learns what to do.
+  const again = 'Refresh the page and review the audience before opening history.'
+  answers['/api/history'] = { status: 409, body: { error: again } }
+  button('Open again').click()
+  await tick()
+  assert(panel.textContent.includes(again))
+  answers['/api/history'] = { body: view }
+  // Any other failed check still ends it.
+  answers['/api/access'] = { status: 502, body: { error: 'Request unsuccessful.' } }
+  button('Open again').click()
+  await tick()
+  await timers.at(-1)()
+  assert(!d.contains(panel))
+})
+
+test('a citation check never moves the next access check', async (t) => {
+  const identifier = 'did:web:reader.example.org',
+    space = 'at:space/did:web:team.example.org/at.droidspace.project/garden'
+  const members = [{ did: identifier, read: true, write: false }]
+  const view = { reader: identifier, space, members, omitted: 0, gaps: 0 }
+  const account = { identifier, space, role: 'reader' }
+  const error = 'A server got too many requests. Wait about 4 minutes, then repeat this.'
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  w.HTMLDialogElement.prototype.close = () => {}
+  w.HTMLElement.prototype.scrollIntoView = () => {}
+  const refused = (status) => ({ status, body: { error } })
+  const found = { body: { ...view, found: null } }
+  const answers = {
+    '/api/state': { body: { mode: 'hosted', account, members, csrf: 'test' } },
+    '/api/history': { body: { ...view, items: [], memory: { space } } },
+    '/api/access': refused(502),
+  }
+  w.fetch = async (path) => {
+    const { status = 200, body } = await answers[path]
+    return { ok: status === 200, status, json: async () => body }
+  }
+  let now = 0
+  w.performance.now = () => now
+  const timers = []
+  // Only the access checks. Every request has a time limit of its own.
+  w.setTimeout = (run, wait) => run.name === 'check' && timers.push({ run, wait })
+  w.clearTimeout = () => {}
+  await mount(w)
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+  await settled()
+  const panel = d.querySelector('.ds-history')
+  const button = (name) =>
+    [...panel.querySelectorAll('button')].find((b) => b.textContent === name)
+  const cite = async (answer) => {
+    answers['/api/quote'] = answer
+    panel.querySelector('textarea').value = 'dsc1_' + '0'.repeat(64)
+    button('Find passage').click()
+    await settled()
+    return timers.at(-1).wait
+  }
+  const open = async () => {
+    button('Open again')?.click()
+    await settled()
+    assert.equal(timers.at(-1).wait, 30000)
+  }
+  await open()
+  // Whatever the answer is. Another tab can be loading, which refuses this one with 409.
+  now = 10000
+  assert.equal(await cite(refused(409)), 20000)
+  now = 24000
+  assert.equal(await cite(found), 6000)
+  now = 25000
+  assert.equal(await cite(refused(502)), 5000)
+  assert(panel.querySelector('textarea'))
+  // One that takes longer than that is followed by the access check at once.
+  now = 31000
+  assert.equal(await cite(refused(409)), 0)
+  // While that check runs, this one gets 409 and must not start another.
+  const access = answers['/api/access']
+  let answer
+  answers['/api/access'] = new Promise((resolve) => (answer = resolve))
+  const before = timers.length
+  const running = timers.at(-1).run()
+  await cite(refused(409))
+  assert.equal(timers.length, before)
+  answer({ body: view })
+  await running
+  assert.deepEqual([timers.length, timers.at(-1).wait], [before + 1, 30000])
+  answers['/api/access'] = access
+  // A limit clears the page, also if someone tries again and again.
+  await cite(refused(503))
+  assert(d.contains(panel) && panel.textContent.includes(error))
+  assert.equal(panel.querySelector('textarea'), null)
+  await open()
+  now += 30000
+  await timers.at(-1).run()
+  assert(!d.contains(panel))
 })

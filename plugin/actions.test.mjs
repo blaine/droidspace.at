@@ -53,6 +53,7 @@ test('review a cited question, publish once and reply as the other writer', asyn
           did,
           state,
           members: async () => roster,
+          requireRoom() {},
           publish: async (records, allowed) => {
             assert.ok(await allowed(roster, await state()))
             assert.equal(records[0].repo, did)

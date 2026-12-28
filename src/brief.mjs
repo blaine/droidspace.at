@@ -1,3 +1,4 @@
+import { opening } from './recall.mjs'
 import { UsageError } from './refusal.mjs'
 
 // Input is the same validated, chronologically ordered view used by read.
@@ -38,22 +39,27 @@ function overview() {
 function leftOpen({ kind, text }) {
   if (kind !== 'observation' || !/\bdsc1_[0-9a-f]{64}\b/.test(text)) return
   const line = /^\s*(?:open|remaining) questions?\s*:\s*(\S.*)$/im.exec(text)?.[1]
-  if (line && !/^(?:none|nothing|n\/a)\b/i.test(line))
-    return Array.from(line).slice(0, 160).join('')
+  if (line && !/^(?:none|nothing|n\/a)\b/i.test(line)) return opening(line).text
 }
+
+// Which records have a link to something that isn't here, the newest first.
+export const gapsIn = (ids) => ({
+  incompleteRecords: ids.length,
+  ...(ids.length && { incompleteIds: ids.slice(0, 20) }),
+})
 
 export function brief(items) {
   const index = new Map(items.map((item) => [item.id, item]))
   const answered = new Set()
   const citedBy = new Map()
   const latest = new Map()
-  let incompleteRecords = 0
+  const incomplete = []
 
   // Resolve across the whole snapshot before limiting any section. Writer
   // clocks need not agree, and a reply can sort before its question.
   const recent = items.toReversed()
   for (const item of recent) {
-    if (item.incomplete) incompleteRecords++
+    if (item.incomplete) incomplete.push(item.id)
     if (item.kind === 'answer') {
       const question = index.get(item.replyToId)
       if (
@@ -109,7 +115,7 @@ export function brief(items) {
     })),
     citations: some(cited, (item) => ({ ...line(item), citedBy: citing(item.id) })),
     gitLinks: some(recent.filter((item) => item.kind === 'gitLink')),
-    incompleteRecords,
+    ...gapsIn(incomplete),
     questionTracking: { basis: 'visible-direct-answers', resolutionTracked: false },
   }
 }

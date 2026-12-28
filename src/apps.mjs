@@ -5,7 +5,8 @@ import { l } from '@atproto/lex-schema'
 import { SpaceRef } from '@atproto/syntax'
 import { catalog, catalogNames, hash, installationKey } from './catalog.mjs'
 import { recordId } from './collaboration.mjs'
-import { fold } from './recall.mjs'
+import { order } from './memory.mjs'
+import { fold, isOld, unnamed } from './recall.mjs'
 import {
   appRelease,
   appInstallation,
@@ -233,6 +234,11 @@ export function validReport(v) {
     (!standing || validStanding(standing, v.at))
   )
 }
+// A report that readers count, under the key that its content gives.
+export const isReport = (v, rkey, space) =>
+  validReport(v) && v.space === space && rkey === reportKey(v)
+// Of the runs of one installation, and of its stops, readers see only the newest.
+export const isNewer = (a, b) => a.at > b.at || (a.at === b.at && a.cid > b.cid)
 export const partlyKnown = (v) =>
   others(v, readableReport).length + others(v.standing ?? {}, readableStanding).length > 0
 // The parts of a report that this version knows, and whether there are others.
@@ -316,14 +322,14 @@ export function applications(space, members, rows) {
       if (!groups.has(prefix)) groups.set(prefix, [])
       groups.get(prefix).push({ ...v, cid: r.cid })
     } else if (r.collection === appReport && writers.has(r.repo)) {
-      if (!validReport(v) || v.space !== space || r.rkey !== reportKey(v)) {
+      if (!isReport(v, r.rkey, space)) {
         invalid++
         continue
       }
       const id = r.repo + '/' + v.installation
       const kept = v.stopped ? stops : reports
       const last = kept.get(id)
-      if (!last || v.at > last.at || (v.at === last.at && r.cid > last.cid))
+      if (!last || isNewer({ at: v.at, cid: r.cid }, last))
         kept.set(id, { ...known(v), cid: r.cid })
     }
   }
@@ -402,11 +408,16 @@ export function applications(space, members, rows) {
           }),
         }
       })
+    // The status alone doesn't say what it means, or that only the owner can act.
+    const about =
+      status === 'audience changed' &&
+      `${accessChanged}. What it shared before stays readable. Automatic sharing stops too, and whoever runs the app has to start it again after that review. Only the owner can review it, with a manager sign-in: droidspace apps install ${head.publisher} ${head.offer.key} ${head.choice}`
     last.set(name, new Map(events.map((event) => [event.publisher, event])))
     const allowed = allowance(releases, head)
     heads.set(name, {
       ...head,
       status,
+      ...(about && { about }),
       // What the Space holds the app to. Null if only the app keeps to the choice.
       limit: limitOf(allowed),
       report,
@@ -421,6 +432,24 @@ export function applications(space, members, rows) {
     invalid: invalid + blocked.size + lenses.view.invalid,
   }
   return { lenses, releases, heads, last, blocked, view }
+}
+
+// What nobody can read without these writers. `unmapped` are the kinds that the project's
+// mappings no longer show. `limited` are those of an app that one of them provided. Its
+// words stay held back with any mapping, until the owner installs it from somebody else.
+// The owner's own rows are enough.
+export function dependingOn(space, rows, writers) {
+  if (SpaceRef.parse(space).spaceType !== namespace) return {}
+  const { lenses, heads } = applications(space, [], rows)
+  const theirs = (head) => !!head && writers.includes(head.publisher)
+  const limited = [...heads.values()].filter(theirs).map((head) => head.collection)
+  const unmapped = [...lenses.heads]
+    .filter(([name, head]) => head.enabled && (theirs(head) || theirs(heads.get(name))))
+    .map(([, head]) => head.collection)
+  return {
+    ...(unmapped.length && { unmapped: unmapped.sort() }),
+    ...(limited.length && { limited: limited.sort() }),
+  }
 }
 
 // What a choice allows, or null if it sets no limit. Nobody can tell what a choice
@@ -547,23 +576,30 @@ export function namedFailures(state, rowsOf) {
   return state.view.installations.map((app) => {
     if (!app.report?.failing) return app
     const lens = state.lenses.active.find((l) => l.collection === app.collection)
-    const rows = rowsOf(app.collection)
-    const find = ({ repo, rkey }) => {
-      const row = rows.find(({ ref }) => ref.repo === repo && ref.rkey === rkey)
-      const mapped = row && lens?.project(row.value)
-      if (!mapped) return
-      const { title } = hold(mapped, lens, row.value, limited(row.ref)).item
-      return { id: recordId(row.ref), title }
+    const items = rowsOf(app.collection).flatMap(({ ref, value }) => {
+      const mapped = ref.repo === app.publisher && lens?.project(value)
+      if (!mapped) return []
+      return [{ ...hold(mapped, lens, value, limited(ref)).item, id: recordId(ref), ref }]
+    })
+    order(items)
+    const byId = new Map(items.map((item) => [item.id, item]))
+    const find = ({ rkey }) => {
+      const item = items.find(({ ref }) => ref.rkey === rkey)
+      return item && unnamed(item, (id) => byId.get(id))
     }
     return { ...app, report: naming(app, app.report, find) }
   })
 }
 
+// The owner approved the app for the people who had access then.
+export const accessChanged =
+  'Access to this Space changed after the owner approved this app. It can share nothing new until the owner reviews it again'
+
 // What any reader may see at a glance. A report is the app's own claim about a
 // past run, so its absence or age is as telling as its counts.
 export function appHealth({ heads, releases }, find) {
   return [...heads.values()]
-    .map(({ collection, publisher, offer, status, report, stopped, note }) => {
+    .map(({ collection, publisher, offer, status, about, report, stopped, note }) => {
       const release = releases.get(publisher + '/' + offer.key)
       const { name, version } = release?.cid === offer.cid ? release : {}
       const app = { publisher, collection }
@@ -576,6 +612,7 @@ export function appHealth({ heads, releases }, find) {
         name: name ?? null,
         version: version ?? null,
         status,
+        ...(about && { about }),
         report: report
           ? {
               at,
@@ -632,11 +669,15 @@ export function existingRecords(lens, rows, change = undefined) {
     if (!item) continue
     const { ref } = row
     const title = read(lens, row, both).title.slice(0, 140).toWellFormed()
-    found.push({ id: recordId(ref), writer: ref.repo, title, kind: item.kind })
+    const { kind, revision, passages } = item
+    const id = recordId(ref)
+    found.push({ id, ref, writer: ref.repo, title, kind, revision, passages })
     const before = new Set(read(current, row, now)?.passages.map((p) => p.text))
     if (item.passages.some((p) => !before.has(p.text))) opened.push(found.at(-1))
   }
   const { total, truncated, covered } = bounded(found)
+  // A title of an older version can say what somebody took out.
+  order(found)
   const wider = (repo) => {
     const at = { repo, collection: lens.collection }
     return widens(now(at), next(at), lens.digest)
@@ -645,6 +686,7 @@ export function existingRecords(lens, rows, change = undefined) {
     total,
     truncated,
     sample: found
+      .filter((item) => !isOld(item))
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .slice(0, 5)
       .map(({ writer, title, kind }) => ({ writer, title, kind })),

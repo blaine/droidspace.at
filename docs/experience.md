@@ -1,0 +1,503 @@
+# How it works for the person using it
+
+This is the shape of Droidspace for people: what they see, in which order, in which words, and
+what each step costs them. What Droidspace should do and how we accept it is in the [product
+brief](product.md). What works today is in the [status](status.md). Here, "today" means checked
+at `f0e8b72`. "Proposed" means that nobody has built it.
+
+## What we walked
+
+We walked eight journeys with invented people and data: the console on a [practice
+Space](practice.md), the console's demo, the command line, and bb's panel drawn from its source
+with invented states. We didn't sign in at a real provider, and no newcomer took part. We
+counted sign-ins from the code. A screen reader was not run. We read the accessibility tree
+instead.
+
+| Journey                                        | Cost today                                                      | Where the person can't tell what happened                                                                      |
+| ---------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| An owner creates a Space and invites somebody  | 7 clicks, 1 sign-in                                             | The new page has five cards and 12 buttons, and none is the next step                                          |
+| A teammate opens the invitation                | 1 sign-in, then one more for bb and one for the command or MCP  | The first button asks for a bb server's name. The form on the web prints the word "null"                       |
+| A teammate asks "why is it like this?"         | 2 searches in 2 places, then a closed list                      | A whole question finds nothing in the first box. The opened decision doesn't say that a later note corrects it |
+| An owner installs an app                       | 5 clicks, 489 words on the page                                 | Everything is said, but what matters for the decision is spread over the page                                  |
+| An owner changes who has access                | 3 clicks for each installed app afterwards                      | The warning comes before the change. After it, nothing says that the apps are paused                           |
+| An owner removes a writer                      | 2 clicks, and a review of each app                              | "Their history may disappear" gives no number. Afterwards the other readers aren't told that anything is gone  |
+| Somebody shares from bb for the first time     | A new section and a new thread. An existing thread isn't shared | "Sharing unknown" and "unverified" don't say whether the next message is shared                                |
+| Somebody takes back one question and its reply | About 11 commands, 2 sign-ins, 8 long strings to copy           | After taking back the reply, the question and the title stay readable. The preview doesn't say so              |
+
+What already works well: the page "Who can read this?" before history opens, the words of the
+app review, the honest preview of a withdrawal, the notice about missing writers, and the
+readers' names above a shared thread in bb. In the console, every control that we reached by
+keyboard has a visible focus, nothing scrolls sideways at 320 pixels, kinds are told in words,
+and the page works in forced colours.
+
+## Where the structure is the problem
+
+1. **An answer has no page of its own.** A record opens as fields, links and provenance. The
+   reader's questions are different: what was said, who shared it, when, and is there anything
+   newer? The browser already receives the sharer, the time and the later messages that cite a
+   decision. Agents are told about those later messages. People aren't.
+2. **There are two memories.** "Project history" and "Project memory" are parts of one Space
+   with two boxes, two sets of filters and different rules. A person has to know which one holds
+   the answer.
+3. **One page is for reading, deciding and administering.** Search, app reviews, members,
+   invitations and setup stand on one page. Nothing is first, and the result of one part shows
+   only in another.
+4. **Setup follows our parts, not the person's goal.** Console, bb, command and each role of an
+   app ask for their own sign-in, each in its own place. Every one has a reason: it keeps access
+   narrow. But nobody sees the whole path, or how far they have come.
+5. **Taking back works record by record, on the command line only.** People think of "what I
+   said there", not of a reply, a prompt and a title of three different kinds.
+
+6. **Removing a person rewrites what the others can know, silently.** On the practice Space we
+   removed the writer who had shared most. The next reader saw 5 records instead of 20, and the
+   answer didn't say that it lacked anything. The owner's old watering rule was still there. The
+   later message that corrects it was gone with its writer, so the rule looked undisputed.
+
+## Proposed shape
+
+### Four places
+
+A proposal, not agreed yet. The same names in the console, in bb and in the docs.
+
+| Place             | What a person does there                                                                                                    | Replaces today                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| **Search**        | Asks in their own words, or pastes a commit, a repository or a citation. The home page, with the latest conversations below | Project memory, the search box of Project history |
+| **Conversations** | Reads along, or lists the decisions, the commits, what they shared, or what has no conversation                             | Conversations, Activity, Decisions, Sources, Git  |
+| **People**        | Sees who can read and who can share, invites, changes access                                                                | Members, Invite                                   |
+| **Apps**          | Sees what each app shares, its last success, what waits and what failed. The owner also reviews, limits and stops           | Sources, Space apps, Apps                         |
+
+It is "Search" and not "Ask", because it compares words and shows passages. It writes no answer,
+and it can miss one that uses other words. "Source" then has one meaning: the original words
+behind a statement.
+
+Four things must keep a home:
+
+- **Decisions.** "What have we decided?" lists the decisions themselves, not the conversations
+  that contain one. Each says if later messages mention it.
+- **From a commit.** Somebody who has a commit ID pastes it into Search and gets the
+  conversations linked to it.
+- **Without a conversation.** Records whose conversation can't be read, for example after a
+  removal, have a list of their own. It appears only if there are any.
+- **Handoffs.** A handoff is an ordinary message today, without a mark of its own. A person
+  finds it by search, or as the latest message of its conversation, which the list shows. A list
+  of open handoffs would need such a mark, and that is open.
+
+In bb, Incoming stays first, because people follow work there. Only the names of shared things
+become the same.
+
+### An answer, from top to bottom
+
+1. The kind, and if there are any: "2 later messages mention this. Read them before you rely on
+   this." A search result says the same, because a reader may stop there.
+2. The exact words, whole.
+3. Who shared it and when. If the author isn't recorded, that too.
+4. The later messages, whole, newest first. "These messages cite this. Droidspace doesn't judge
+   whether they change it."
+5. "What this decision cited", or "What this message cited": each with its date and how long
+   before the decision that was, its whole words, the account it was shared from and its
+   conversation. If a later message mentions one of them, or it changed since, the entry says
+   so.
+6. What couldn't be read.
+7. Open the conversation. Copy the citation.
+8. Technical details, closed.
+
+A later message is never cut short. In [a test](product.md#what-we-know-now), a cut turned a
+correction into praise, and a model gave the old rule as proven. A search result has less room,
+so it only says that later messages exist.
+
+**What a decision cited always has its date,** such as "7 December 2026, 2 days before this
+decision". It stands below the later messages, so an old reason without a date reads like the
+newest word. In a trial, 4 of 10 readers followed the overtaken rule without the date, and none
+of 10 with it. Moving the reasons above the later messages was no better. In a drawing at 1280
+by 860, it also pushed those out of the first view in 10 of 16 cases. The heading isn't "Based
+on", because a decision can also cite the one that it replaces.
+
+**The first view shows that something came later, and as much of it as fits.** Opening a record
+moves the page so that the record stands at the top, and its words stand once. If a later
+message goes on below the edge, a line there says so: "The later message goes on. Read it to the
+end." Its first words alone can read like praise.
+
+**A correction can be reversed too,** by a message that mentions only the correction. So the
+list also has the last message of each such chain. Newest first puts it above what it reverses,
+and each entry says which message it is about. Agents are to get the last word by the same rule.
+
+**A correction that was withdrawn is gone,** and the page can't know that it existed. So it
+never says that nothing came later.
+
+### An app review
+
+A page of its own. First four answers: who runs it, what it shares, who can read it, how to stop
+it. Then the owner's limit, what happens to records that are already here, what can't be undone,
+and the details. The button says what it does: "Let Linear share", not "Confirm".
+
+### From nothing to a first trusted answer
+
+1. **Create a Space.** You are its only reader.
+2. **Share one conversation.** Connect the tool that you work in. Today only bb shares by
+   itself, and the command line can publish a reviewed exchange. Sharing from other tools is
+   planned.
+3. **Find it and open its source.** You see what a teammate will see.
+4. **Invite a teammate.** They can read everything shared before they came, and the page says
+   so.
+
+Sharing comes before inviting, so the first test has no other reader. Whoever works in bb can
+create the Space there, and then needs one sign-in for steps 1 to 3 instead of two. Everybody
+who uses that bb server can then act as the owner, so this fits a server that only you use.
+
+A teammate has a shorter path: open the link, enter a handle, sign in, see who can read, search.
+The page asks for nothing that the link already says.
+
+### How a record looks in each state
+
+Each state needs words and a shape, so that it works without colour.
+
+| State                         | What the page says                                                                                                                                        | What we never say                                   |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Nothing later cites it        | Nothing                                                                                                                                                   | "Current", "up to date"                             |
+| A later message cites it      | "1 later message mentions this"                                                                                                                           | "Replaced", "outdated"                              |
+| Its source changed            | "Changed since it was cited"                                                                                                                              | "Wrong"                                             |
+| The owner's limit hides words | "The owner's limit hides this text"                                                                                                                       | "Not found"                                         |
+| Nothing matches a question    | "Nothing here matches your question. That doesn't mean that nobody decided it." Records that only share some of its words stand apart, and none is opened | "Nobody decided this", or such a record as a result |
+| Somebody couldn't be read     | Whose records are missing if we can tell, why, and when to try again                                                                                      | "No results" alone                                  |
+| Its writer was removed        | Proposed: "1 account that shared here lost write access. Nothing it shared is shown, so a later correction may be missing."                               | "Try again", because this lasts                     |
+| It isn't here                 | "This isn't here now. We can't tell whether it was taken back or never existed."                                                                          | "Deleted", unless this person just did it           |
+
+The notice about a removed writer has a second sentence, only if the rules for reading an app's
+records came from that account: it published the mapping, or it provided the app. Then nobody can
+read what other people shared through the app either. Such a record can be missing, or be listed
+without its words, and one sentence is true for both: "No issues from Linear
+can be read here either, whoever shared them, because the rules for reading them came from that
+account." It names a kind as people say it, or by its full name if we have no word for it. It
+doesn't say that such records exist, because the read can't tell. If the person who reads has
+lost write access themselves, the notice adds: "It is the account you're reading with."
+
+### Between a person and an agent
+
+- The same fact in the same words on both sides. If an agent is told that a later message
+  exists, the person is told too, and the other way round.
+- An agent's answer names a citation that a person can open. The page that opens is the answer
+  page.
+- Reading never shares, starts or adds anything. Each of those is a step of its own, with a
+  confirmation.
+- An agent may prepare something to share, take back or install, and it shows the person the
+  same preview. In bb, the person confirms it in the panel. With the command, the agent may do
+  it after a yes to exactly that preview. "Do what you think is right" isn't one.
+- **That is a rule, not a lock.** An agent on the same computer can confirm by itself, and we
+  can't tell who did. So we say "Nothing is shared until this preview is confirmed" and "The
+  record shows whose account shared it, not who pressed the button". We never say that a person
+  approved it.
+
+## A first look at the proposal
+
+An agent that didn't know Droidspace read a clickable mock-up of eleven screens and answered
+nine questions. This was one reading of invented screens by an agent, not a test with a person,
+and we wrote the questions.
+
+- **It understood the main things.** It gave the later message as the newer word, didn't name an
+  author that the record lacks, and concluded from an empty search only that no passage shares
+  the words. It also knew that copies stay after something is taken back.
+- **It would have stopped too early.** "1 later message mentions this" in the results sounded to
+  it like trivia.
+- **"The servers can process the text" sounded like a softened "read".** The rules below now say
+  "could read".
+- **"We can't tell who can read this" answered the wrong question.** What it wanted to know was
+  whether the next message goes out. So that comes first.
+
+## Writing rules
+
+Calm, exact, plain. Every sentence says only what the software really does.
+
+1. **Name the readers.** "Alice and Bob can read this", not "shared securely". Add "and everyone
+   added later" wherever somebody shares or invites.
+2. **"Private" needs its limits.** Say who can read it: "The people you add, and whoever runs
+   the servers that store and show it." At the first share also: "People can keep copies." "In
+   Droidspace" as a limit made readers ask where else it can be read. Never promise
+   "encrypted" or "secure", and no padlock.
+3. **Say what is missing before saying that nothing was found.** "No passage shares these words"
+   and not "nobody discussed this". If an account couldn't be read, say so beside the result.
+4. **Say what can't be undone on the page where it happens, before the button.** Stopping,
+   removing and taking back are three things. Stopping ends new sharing. Removing somebody ends
+   their new reading. Taking back deletes records in Droidspace. None of them recalls a copy.
+   Stopping an app leaves the account that ran it with its access, so it can still share in
+   other ways. Removing somebody also hides what they shared from everybody.
+5. **Say what the owner decides, and where that ends.** The owner decides who has access and
+   what readers see from an app. The limit doesn't restrict what the app stores. The owner can't
+   take back what others shared.
+6. **Whoever shared it need not have written it.** Say "Shared from Bob's account", and "Writer
+   not recorded" beside it if so. Readers took "Shared by Bob" for "Bob wrote this", and "Bob's
+   message" says it outright. If the record names a writer, that is a claim. The same holds for
+   times.
+7. **State facts, leave the judgement to the reader.** "Mentions this", not "corrects this".
+8. **When something changes elsewhere, say it here.** After a change of access: "Two apps are
+   paused until you review them", with the button.
+9. **If we don't know, say what the person can do to be sure.** Not only "unknown".
+10. **Explain a name that the reader may not know, where it stands.** "bb, an app for working
+    with coding agents". Beside "private", say that a Bluesky account only stores the records
+    and nothing is posted.
+11. **One word for one thing.** Use the words below. Keep the terms of the protocol for the
+    technical details and the docs.
+
+| On screen           | Not on the first level                |
+| ------------------- | ------------------------------------- |
+| conversation        | thread, exchange, project history     |
+| message, reply      | exchange, observation                 |
+| Search              | project memory, evidence              |
+| source              | record, projection, provenance        |
+| app                 | source app, provider, installation    |
+| limit               | choice, preset, lens                  |
+| can read, can share | reader, writer, writer registration   |
+| Space name          | project key, Space URI                |
+| account, sign in    | DID, PDS, OAuth profile               |
+| take back           | withdraw (the command keeps its name) |
+| pull request, issue | `githubConversation`, `linearIssue`   |
+
+"Thread" stays in bb, where it is bb's own word for something that people see.
+
+### Will my next message be shared?
+
+The line at the top of a thread in bb answers this. bb checks when the agent gets the prompt and
+again when the reply is finished. It shares only if both checks pass, and it never sends a skipped exchange
+later. So the words can promise this much, and no more:
+
+| What bb knows                                                                                                  | What the line says                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It shares                                                                                                      | "Your next message and the answer go to Leo and Jo." Then: "Unless a check or your filter stops it."                                                             |
+| Paused, and bb itself knows why: the section was renamed or deleted                                            | "Sharing is paused: your next message stays here." Then the reason, and what starts sharing again.                                                               |
+| Paused, and only the Space knows why: other people can read it, the account can't write, or nobody can read it | "Sharing was paused when we last checked. Your next message stays here unless that has changed." Then the reason, what starts sharing again, and how to be sure. |
+| It is still reading, for a moment                                                                              | "Checking who can read this." Then: "Until that's done, your next message may be shared."                                                                        |
+| It can't tell                                                                                                  | "We can't tell right now. Your next message may be shared." Then the reason, and: "To be sure that it isn't, move this thread to a section that doesn't share."  |
+| Sharing is off, or the section only shares another project                                                     | "Your next message stays here."                                                                                                                                  |
+
+- **"Stays here" is a promise.** It stands without a condition only where bb hears of every change
+  at once. Nobody tells bb when a pause ends in the Space, so the line can be minutes late there.
+- **A pause doesn't collect messages, but bb's queue does.** A message that the agent gets during a
+  pause is never shared later. One that still waits in the queue is checked only when the agent gets
+  it, so it can be shared if the pause is over by then. That is too much for the line, so the
+  plugin's README says it.
+- **If we can't be sure, the line says what to do to be sure.** The person shouldn't have to know
+  how sharing works.
+- **The label above the message box is a word or two,** such as "Sharing" or "Sharing paused". The
+  line has the sentence. Both say that _sharing_ is paused. "Paused" alone reads as if the thread
+  were, and as if its agent didn't work.
+- **Somebody whose name can't be looked up is shown by account ID.** A short list never leaves them
+  out in favour of somebody with a name, because an unknown reader matters most here. The rest are
+  counted: "and 2 others". The same holds in the notices and in Settings.
+- **A message that was skipped gets a note with the reason,** also if the section was renamed or
+  deleted. After a deletion, only a thread that shared something before gets it.
+
+### Something was turned on, or shares more than before
+
+Sharing and lookups can be turned on by a click in the panel, and also by a command, so by an
+agent. The same is true of what makes running sharing wider. The panel says it once:
+
+> **Sharing was turned on for Garden, today at 14:32.** If you didn't expect this, stop it here.
+
+| What happened                                             | What the notice offers      |
+| --------------------------------------------------------- | --------------------------- |
+| Sharing was turned on                                     | Stop sharing                |
+| Lookups were turned on                                    | Turn off lookups            |
+| A section was opened to threads of other projects         | Limit it to its own project |
+| A filter lets more through                                | Change it back              |
+| Sharing was on and is off again, and something was shared | See what was shared         |
+
+- **It reports and doesn't warn.** Neutral colour, no pop-up. A dot on Droidspace in bb's sidebar
+  leads to it.
+- **It stays away after your own click.** The browser remembers what was changed in it. The
+  notice comes only for a change that it doesn't remember.
+- **It says that there is no record of who did it,** and names what was done: "Droidspace
+  has no record of who turned sharing on." People look for that next, and "can't tell" sent some of
+  them to History. The browser also forgets: after its data is cleared, or at another address of the
+  same bb, it shows a change that you made yourself.
+- **It says what follows from it.** For sharing: which section goes to which Space, who can read
+  it, and that what was shared stays there. For lookups: which Space agents can read, who can
+  write there, and that lookups share nothing. For a filter: what is shared now and wasn't before.
+- **Taking it back takes one click,** and the notice then says that it's done. "Keep it" only
+  closes the notice in this browser.
+- **It also comes when the Space can't be reached.** Then the button stops sharing, because
+  limiting a section or changing a filter needs the Space and stopping doesn't. In place of the
+  names it says "Who can read them can't be checked right now".
+- **Settings keeps the date,** for everybody: "Turned on 25 December 2026 at 14:32", and since when
+  a section takes threads of other projects. What was turned on before this existed gets no notice,
+  and Settings says "Turned on: date not recorded".
+
+**One case also changes the line of a thread.** Sharing that is turned on starts in a new, empty
+section, so no existing thread is affected. But when a section is opened to other projects, their
+threads in it start to share although nobody touched them. Their line then ends with "New since
+today at 14:32", until the notice is closed in this browser.
+
+**Less sharing brings no notice.** That is true of a stricter filter, a section limited to one
+project, and sharing that is turned off. It's also true when an owner adds or removes a reader:
+sharing pauses, and the line of each thread says so and why. A notice for these would teach people
+to ignore the others.
+
+It prevents nothing: a message can be shared before anybody looks. Nobody is told if a section was
+opened and limited again before anybody looked, or if lookups were on and off again.
+[All limits](../plugin/README.md#if-something-was-turned-on).
+
+### Somebody writes down a decision
+
+In bb, a writer can turn what a conversation settled into a decision, for people who weren't there.
+[How it works](conversation.md#write-down-a-decision) has every step. This is for whoever changes the
+form next.
+
+**What it does.** The writer opens the form on one message and chooses **Add to the decision** on the
+others that say a part of the result, or what held before. It takes up to ten, all from this
+conversation. An answer brings the message that it answers. The chosen messages stand whole above the
+field and again below the text in the preview.
+
+**Why several sources.** People open the form on the last reply, and that one often says only "Done".
+The rule stands further up. A search also shows a decision beside each message that it cites. So
+whoever finds the old rule finds the decision with it, but only if the old rule is cited.
+
+**What must stay:**
+
+- **Never promise that bb checks the text.** bb can't tell whether a text fits its sources, whether
+  something is settled, or whether a decision is missing. The form asks the writer to compare. No
+  word, colour or tick may look like a result of that.
+- **The field starts empty.** bb suggests no text. It counts the earlier messages that aren't cited, but
+  doesn't say which of them matter.
+- **The writer decides what is cited.** Each message can be taken out again, also one that came along
+  with an answer. Only the last one stays.
+- **If a cited message can't be read any more, the form says so** and leaves the text alone.
+- **"Don't write one" is about what is still open,** not about an unclear sentence. That advice stands
+  below the conversation, because the four testers who held back never opened the form.
+- **Never say that a person confirmed it.** The record shows whose account shared it, not who pressed
+  the button.
+
+**What we know.** All of it is from fresh sessions of a small model with invented conversations, not
+from people. In the last round, all 21 decisions cited a message that states a part of the rule. With
+the form before, which cites one message, none of 17 did. Where the result was settled but spread out,
+11 of 16 got a right decision with this form and 8 of 16 with the one before. That is too close to
+show a difference. Where nothing was settled, or it had been taken back, nobody wrote a wrong one: 0 of 12
+with either form.
+
+**What we don't know:**
+
+- Whether people write better decisions with it. Don't say so anywhere.
+- Whether the advice to quote an unclear sentence helps. Nobody did it.
+- How to make somebody notice a sentence that they misread. In an earlier round, one writer had
+  the right message beside the text and still wrote something that it didn't mean.
+- What happens if one message already says it all. That case never ran.
+
+## Accessible at every step
+
+A change isn't done until this holds for it:
+
+- The whole step works by keyboard, in the order in which it reads, with a visible focus.
+- A new page moves the focus to its heading and changes the window's title. A result that
+  arrives later is announced.
+- The step works at 320 pixels and at 400 % zoom, without scrolling sideways. The main action is
+  not hidden.
+- Each state is told in words. Colour and icons only repeat it. It holds in forced colours.
+- Buttons and links make sense when read alone: "Take back 3 records", not "Confirm".
+- Somebody tries it with a real screen reader. This is open for everything that exists today.
+
+On the practice Space, the search box begins 651 pixels down on a wide screen, and below the
+first screen at 320 by 640. In the proposed shape it's the first thing after the four places.
+
+## The first four changes
+
+In this order. The first two and the last are each meant for one engineer in one day, in the
+console, and change no record or permission. The third isn't estimated yet.
+
+### 1. An opened decision shows who, when and what came later
+
+Under the words of a message: who shared it and when. Above them, "1 later message mentions
+this. Read it before you rely on this." Below them, every message that cites it as a source,
+whole, open, newest first. `web/ui/explorer.js` already gets `followups`, the time and the
+account.
+
+**It worked if** fresh readers of the opened page say what they would do tomorrow, and nobody
+acts on words that a later message has overtaken. The page doesn't judge whether a decision
+holds, so we don't ask readers for a verdict either. A decision that a later message only
+confirms must still be followed. The cases are kept from whoever builds the page.
+
+**Before the change,** at `8b14d54`, none of 30 fresh readers could tell. All said so, and none
+guessed. They were small models without tools, not people. Half saw pictures and half the
+accessibility tree. Nearly all wanted to open the decision's own conversation, but the later
+message stands in another one. So each later message also names its conversation. Three readers
+took "Linked from (1)" for a way back to the same record.
+
+**At the first version,** `7586ed8`, all 20 readers said what the later message says. Most also
+said that the page doesn't settle whether the rule holds, so the check as we had worded it
+failed. Two things misled them: "Shared by Bob" was taken for the writer, and the list of other
+records repeated the messages above it.
+
+**At the third check,** `8a12a13`, 35 of 40 readers did the right thing, and 12 on the page
+before the change. Rules that still hold were followed by 20 of 20. Four readers followed an
+outdated rule, so the check failed. They took the old reason below the later message, which had
+no date, for still true. The next version shows that date.
+
+### 2. The first search box takes a whole question
+
+One page, "Search this Space", with one box over everything that was shared. It uses the search
+that "Project memory" already has. While the box is empty, the list of "Project history" stands
+below it. Every message opens on the page of the first change. A commit ID, a repository and a
+sharer's name, which today's first box finds, must still be found.
+
+**It worked if** we write ten questions before the change, and for at least eight the record
+that answers is among the first three results of the first search. Two whole questions about the
+watering rule found nothing in the first box today. In the other search, one put a pull
+request's title first and one a handoff, so this change helps but doesn't solve [search in other
+words](product.md#gaps-to-close-first).
+
+Opening must not get noticeably slower: at most 0.3 seconds more, as the median of seven runs
+before and after, measured in the same way.
+
+### 3. The owner sees what a removal hides
+
+Before the owner removes a writer, or lets them only read, the page says how many records
+disappear for everybody, and that they aren't deleted. What hits other people comes first: kinds
+of records that nobody will be able to read any more, if the rules for reading them come from this writer or from an app that the writer provided.
+
+Then come the decisions of other people that stay, but lose messages about them. Each stands with
+its text, and right below it the text of the message that disappears, in the same size. One line
+above asks the owner to read each pair, because only a person can tell whether the second text
+changes the first. The page doesn't judge it. Below each pair stands what is left: how many later
+messages about the decision stay, or that none will be shown with it. Decisions with none left
+come first, because there an old rule looks undisputed, and their messages are listed first if
+there are too many for the page. The writer's own decisions come last. The button repeats the
+number of records.
+
+Both parts are needed. A list of the messages alone, and pairs without the line, were tried with
+fresh readers, and most didn't notice that a message changed a rule.
+
+Together they help, but not enough. With the built page, 7 of 10 fresh readers noticed the change, and
+we had asked for 8. With the page before it, none of 4 did on the same story. So the page stays, and
+nobody should rely on it to catch every correction. The new look has to do better.
+
+It also says that giving write access again is not an instant undo: by the code, the earlier
+records come back only after the account shares something new. If some accounts can't be read,
+the count says "at least". The owner can always go on.
+
+**It worked if** an owner who is about to remove the writer of the correction in the practice
+story says beforehand that the old rule will look undisputed, in three of three fresh tries.
+
+### 4. A new Space says what comes next
+
+While a Space has no conversation or no second person, its page starts with steps 2 to 4 above,
+and marks the ones that the Space itself shows as done. A teammate's invitation asks only for a
+handle.
+
+**It worked if** a newcomer who has just created a Space says without help what they will do
+next and who can read it now, and a newcomer with an invitation reaches the history without
+asking about a field. Three of three for each.
+
+### After that
+
+1. Say in every read that a former writer's records are missing. The Space's server still lists
+   the writer, marked as removed, and today we ignore that mark. It tells that somebody is gone,
+   not how many records or what they said. Readers see the number of accounts, and the owner
+   also sees which. It belongs with the third change, because the warning helps only the owner.
+   This is from reading the code and nobody has tried it. Even then, never write that history
+   stays when people leave.
+2. After a change of access, the page offers the paused apps for review.
+3. Take back a question with its reply and title in one preview. First step: the preview on the
+   command line names what stays. In the console it needs a new kind of sign-in that can delete,
+   which is a decision about access, not about design. The page would have to say that for a
+   short time the permission covers everything of that kind that the person shared.
+4. The app review as a page of its own, with the four answers first.
+5. bb's header answers one question: will my next message be shared? The words are
+   [above](#will-my-next-message-be-shared).
+6. The four places as navigation, if they are agreed. The changes before it make each place
+   worth having.

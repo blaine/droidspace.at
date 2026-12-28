@@ -36,6 +36,7 @@ const partWords = {
     commit: 'commit IDs',
     mergeCommit: 'the ID of the commit that merged it',
     hidden: 'that a comment or review is hidden on GitHub and why, but not its words',
+    authorName: 'the login of who wrote each part',
   },
   'at.droidspace.linear.issue': {
     source: 'the issue’s ID in Linear',
@@ -46,6 +47,9 @@ const partWords = {
     archived: 'whether the issue is archived or in the trash',
     observed:
       'the app’s own time, if Linear gave no later one or no longer returned the issue',
+    authorLabel:
+      'the label that an app gave its comment. It can be a person’s name, and nobody checks it',
+    authorName: 'the display name of who wrote each comment',
   },
 }
 // Apps whose operator picks what to share from only after the install.
@@ -153,6 +157,20 @@ export function sourcePanel({
     api(action === 'list' ? 'sources' : 'integrations', { space, action, ...extra })
   const back = () => button('Back to sources', () => run(load))
   const who = (did) => (accountName(did) === 'Handle unavailable' ? did : accountName(did))
+  // Owners can run an app themselves.
+  const runsIt = (did) => did === session.account.identifier
+  // Who runs an app, at the start of a sentence and inside one, and what they do.
+  const runner = (did) => {
+    const self = runsIt(did)
+    const name = who(did)
+    return {
+      self,
+      Name: self ? 'You' : name,
+      name: self ? 'you' : name,
+      does: (verb) => ' ' + verb + (self ? '' : 's'),
+      computer: (self ? 'your' : 'their') + ' own computer',
+    }
+  }
   function group(label, description, action) {
     return el(
       'div',
@@ -446,17 +464,19 @@ export function sourcePanel({
   // review comes with the mapping.
   function beside(map, limit) {
     if (!map)
-      return 'Beside each record, readers also see the update time and author IDs, if the app gives them.'
+      return 'Beside each record, readers also see the update time, author IDs and the times of its parts, if the app gives them.'
     const [{ actor, revision, passages }] = map.lenses
-    const named = ({ field, authorId }) =>
-      authorId && (!limit || limit.fields.includes(field))
+    const shown = passages.filter(({ field }) => !limit || limit.fields.includes(field))
     const also = [
       revision && 'the update time',
-      (actor || passages.some(named)) && 'author IDs',
+      (actor || shown.some((p) => p.authorId)) && 'author IDs',
+      shown.some((p) => p.createdAt || p.updatedAt) && 'the times of its parts',
     ].filter(Boolean)
     if (!also.length) return null
     return (
-      'Beside each record, readers also see ' + also.join(' and ') + ' that the app gives.'
+      'Beside each record, readers also see ' +
+      also.join(', ').replace(/, ([^,]*)$/, ' and $1') +
+      ' that the app gives.'
     )
   }
   function parts({ fields }, collection) {
@@ -504,17 +524,17 @@ export function sourcePanel({
   // All of it is what the app said in its last report. A silent app may have stopped
   // or not, and nobody here can tell.
   function automatic({ report, stopped, enabled, status, publisher }) {
-    const name = who(publisher)
+    const { self, Name, name } = runner(publisher)
     if (stopped)
-      return small(name + ' stopped it on ' + day(stopped.at) + ', the app says.')
+      return small(Name + ' stopped it on ' + day(stopped.at) + ', the app says.')
     if (!enabled || status !== 'installed') return null
     const { state, source, heldBack } = report?.standing ?? {}
     if (!state) return small('The app hasn’t said that it shares automatically.')
     if (state === 'overdue')
       return small(
         'No word from ' +
-          name +
-          '’s app since ' +
+          (self ? 'your' : name + '’s') +
+          ' app since ' +
           day(report.at) +
           '. It may have stopped, or it may start again. It can share until you disconnect it.',
       )
@@ -522,14 +542,27 @@ export function sourcePanel({
       'The app says that it shares automatically from ' +
         (source
           ? '“' + source + '”.'
-          : 'one project, which ' +
+          : 'one source, which ' +
             (heldBack ? 'this choice' : 'the app') +
-            ' doesn’t name. Ask ' +
-            name +
-            '.') +
+            ' doesn’t name.' +
+            (self ? '' : ' Ask ' + name + '.')) +
         (state === 'current'
           ? ''
           : ' Its clock and the one here disagree, so nobody can tell whether that still holds.'),
+    )
+  }
+  // The owner approved the app for the people who had access then.
+  function accessChanged({ status, publisher }, manage) {
+    if (status !== 'audience changed') return null
+    const owner = manage ? 'you' : 'the owner'
+    return small(
+      'Access to this Space changed after ' +
+        owner +
+        ' approved this app. It can share nothing new until ' +
+        (manage ? 'you review' : 'the owner reviews') +
+        ' it again. What it shared before stays readable. If it shared by itself, ' +
+        (runsIt(publisher) ? 'you then have' : who(publisher) + ' then has') +
+        ' to start that again.',
     )
   }
   // What the run could not refresh, as far as the app names it. An app names only
@@ -555,9 +588,11 @@ export function sourcePanel({
   }
   // Without a report, say what the Space itself shows about the app.
   function unreported({ publisher, enabled, records }, unreadable = []) {
-    const name = who(publisher)
+    const { self, Name, name, does, computer } = runner(publisher)
     if (unreadable.some(({ repo }) => repo === publisher))
-      return small('The records of ' + name + ' cannot be read now.')
+      return small(
+        (self ? 'Your records' : 'The records of ' + name) + ' cannot be read now.',
+      )
     if (records)
       return small(
         'It has shared ' +
@@ -570,7 +605,7 @@ export function sourcePanel({
     if (!enabled) return null
     return small(
       records === 0
-        ? 'It has shared nothing yet. ' + name + ' starts it on their own computer.'
+        ? 'It has shared nothing yet. ' + Name + does('start') + ' it on ' + computer + '.'
         : 'No run reported for this installation.',
     )
   }
@@ -604,7 +639,11 @@ export function sourcePanel({
       el('p', '', (enabled ? 'Shares: ' : 'Shared: ') + label),
       setting ? small(setting.description) : null,
       holds(installed.limit, collection),
-      small(who(publisher) + (enabled ? ' runs it.' : ' ran it.')),
+      small(
+        runsIt(publisher)
+          ? 'You ' + (enabled ? 'run it.' : 'ran it.')
+          : who(publisher) + (enabled ? ' runs it.' : ' ran it.'),
+      ),
       offers[0]?.version > release?.version
         ? small('Version ' + offers[0].version + ' is offered.')
         : null,
@@ -622,6 +661,7 @@ export function sourcePanel({
           )
         : unreported(installed, unreadable),
       report?.failed ? notRefreshed(report) : null,
+      accessChanged(installed, manage),
       automatic(installed),
       installed.note ? small(installed.note) : null,
       installed.recent?.length
@@ -672,7 +712,7 @@ export function sourcePanel({
       'div',
       'ds-source-sync stack',
       line(el('strong', '', name + ' · v' + version), el('span', 'tag', 'Offered')),
-      small('Run by ' + who(publisher) + ' · ' + collection),
+      small('Run by ' + runner(publisher).name + ' · ' + collection),
       el('p', '', summary),
       current ? small('Installing it replaces ' + current.name + '.') : null,
       ...parts,
@@ -683,7 +723,7 @@ export function sourcePanel({
   // nothing else on the page does, and never fold it away.
   function approval(value, scope, limit, { sample }, map, changing) {
     const { publisher: did, collection } = value
-    const name = who(did)
+    const { self, Name, name, does, computer } = runner(did)
     const act = changing ? 'Confirm' : 'Install'
     const besides = beside(map, limit)
     // What core shows for a record without the part that replaces its title.
@@ -696,8 +736,11 @@ export function sourcePanel({
       el(
         'p',
         '',
-        name +
-          ' runs this app on their own computer. It does not run on this page or in the Space.',
+        Name +
+          does('run') +
+          ' this app on ' +
+          computer +
+          '. It does not run on this page or in the Space.',
       ),
       name === did ? null : small(did),
       ...from(value, scope, changing),
@@ -744,7 +787,7 @@ export function sourcePanel({
                 ' Droidspace also can’t stop an app that deliberately puts other text in an allowed part. The whole record stays in its writer’s own repository, where another program with access can read it. ' +
                 act +
                 ' only if you trust ' +
-                name +
+                (self ? 'the app' : name) +
                 ' with that.',
             ),
           ]
@@ -754,12 +797,14 @@ export function sourcePanel({
               'p',
               'note',
               'Only the app keeps to this choice. The Space does not check it. If ' +
-                name +
-                ' or the app sends more, readers can see it. ' +
+                (self ? 'the app' : name + ' or the app') +
+                ' sends more, readers can see it. ' +
                 promise +
                 ' ' +
                 act +
-                ' only if you trust them with that.',
+                ' only if you trust ' +
+                (self ? 'it' : 'them') +
+                ' with that.',
             ),
           ]),
     ]
@@ -768,7 +813,7 @@ export function sourcePanel({
   function from({ publisher, collection }, scope, changing) {
     const what = own(pickedLater, collection)
     if (!what) return []
-    const name = who(publisher)
+    const { self, Name, name, does } = runner(publisher)
     const { source } = (changing && installs.get(collection).report?.standing) || {}
     const unnamed = scope.namesSource
       ? 'Nothing here names it before the app’s first run, so this page can’t yet.'
@@ -779,17 +824,20 @@ export function sourcePanel({
         'p',
         '',
         source
-          ? name + ' chose it. The app says that it is “' + source + '”.'
-          : name +
-              (changing ? ' chooses it. ' : ' chooses it after you install this. ') +
+          ? Name + ' chose it. The app says that it is “' + source + '”.'
+          : Name +
+              does('choose') +
+              (changing ? ' it. ' : ' it after you install this. ') +
               unnamed +
-              ' Ask ' +
-              name +
-              ' before you ' +
-              (changing ? 'confirm' : 'install') +
-              '. Droidspace can’t hold ' +
-              name +
-              ' to the answer.',
+              (self
+                ? ''
+                : ' Ask ' +
+                  name +
+                  ' before you ' +
+                  (changing ? 'confirm' : 'install') +
+                  '. Droidspace can’t hold ' +
+                  name +
+                  ' to the answer.'),
       ),
     ]
   }
@@ -825,23 +873,24 @@ export function sourcePanel({
   // A choice whose offer is gone holds back everything, so no title shows.
   const titled = (limit) => !limit?.title && limit?.fields.length !== 0
   // Said before an install and again before the disconnect.
-  function afterwards(name, limit) {
+  function afterwards({ self, Name }, limit) {
     return (
       'Records already shared stay readable and searchable. ' +
       (limit ? 'Droidspace still holds back what this choice doesn’t allow. ' : '') +
       'The app stops at its next run, because Droidspace takes no more records from it. ' +
-      name +
-      ' can still publish records here in other ways, until you change their access under Members.'
+      Name +
+      ' can still publish records here in other ways' +
+      (self ? '.' : ', until you change their access under Members.')
     )
   }
   // State the effect of the install itself, apart from what the app does later.
   function effect(
     { total, truncated, alreadyReadable, opens, sample, unchecked = [] },
-    { name, limit, before, replaces, changing },
+    { starts, limit, before, replaces, changing },
   ) {
     const now = changing
       ? ' as soon as you confirm, before the app runs again.'
-      : ' as soon as you install, before ' + name + ' starts the app.'
+      : ' as soon as you install, before ' + starts + ' the app.'
     const away = unchecked.length
       ? el(
           'p',
@@ -924,7 +973,9 @@ export function sourcePanel({
       const installing = action === 'install'
       const scope = release?.choices.find((c) => c.id === value.choice)
       const before = installs.get(value.collection)
-      const name = who(value.publisher)
+      const person = runner(value.publisher)
+      const { name } = person
+      const starts = name + person.does('start')
       const readers = audience.filter(([, read]) => read).map(([did]) => who(did))
       show(
         el(
@@ -940,7 +991,7 @@ export function sourcePanel({
         small('Current readers · ' + readers.join(', ')),
         ...(installing
           ? effect(existing, {
-              ...{ name, limit, changing },
+              ...{ starts, limit, changing },
               ...{ before: before?.limit, replaces: previousLens },
             })
           : []),
@@ -974,10 +1025,10 @@ export function sourcePanel({
                   citations(before, limit, value, release, map)
                 : '') +
                 'Matching records from any project writer become searchable, now and later. The app adds its own once ' +
-                name +
-                (changing ? ' starts it again' : ' starts it') +
+                starts +
+                (changing ? ' it again' : ' it') +
                 '. All Space readers can retain copies.'
-            : afterwards(name, before?.limit) + ' A write in progress may finish.',
+            : afterwards(person, before?.limit) + ' A write in progress may finish.',
         ),
         ...(installing
           ? [
@@ -987,7 +1038,7 @@ export function sourcePanel({
                 'A writer can withdraw what they shared, but copies that people already made may remain. You can’t withdraw another writer’s record. You can only choose less, or turn this kind of record off with catalog disable in the CLI.',
               ),
               el('strong', '', 'If you disconnect it later'),
-              el('p', '', afterwards(name, limit)),
+              el('p', '', afterwards(person, limit)),
             ]
           : []),
         line(
@@ -1003,8 +1054,8 @@ export function sourcePanel({
                     installing
                       ? (changing ? 'Change confirmed.' : 'App installed.') +
                           ' It shares nothing new until ' +
-                          name +
-                          (changing ? ' starts it again.' : ' starts it.')
+                          starts +
+                          (changing ? ' it again.' : ' it.')
                       : 'App disconnected. Its records stay searchable, and the writer can still add more.',
                   )
               }),
@@ -1141,7 +1192,7 @@ export function sourcePanel({
                             gh
                               ? 'Repository connected.'
                               : receipt.created
-                                ? 'Source linked. Reload project memory to find it.'
+                                ? 'Source linked. Reload the page of this Space to find it.'
                                 : 'Already linked.',
                           )
                       }),

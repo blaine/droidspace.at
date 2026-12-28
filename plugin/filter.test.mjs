@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkedText } from './excerpt.ts'
-import { applyPolicy, findings } from './filter.ts'
+import { findings } from '../src/filter.mjs'
+import { applyPolicy } from './filter.ts'
 import { defaultPolicy, filterKinds, readPolicy } from './filter-policy.ts'
-import { secretRules } from './secret-rules.ts'
+import { secretRules } from '../src/secret-rules.mjs'
 
 // Every secret here is fake and assembled at runtime, so neither this file
 // nor its history contains a string that a push scanner would recognise.
@@ -431,6 +432,25 @@ test('a secret outranks a path as the reported reason', () => {
   assert.equal(filterReason(`/home/example/x password=${join('hunt', 'er2')}`), 'secret')
 })
 
+// The work that this thread did, in milliseconds. Unlike a clock, it stands still while a
+// busy machine runs something else.
+const worked = () => {
+  const { user, system } = process.threadCpuUsage()
+  return (user + system) / 1000
+}
+function quickly(limit, name, work) {
+  const start = worked()
+  work()
+  const ms = worked() - start
+  assert.ok(ms < limit, JSON.stringify(name) + ' took ' + Math.round(ms) + ' ms')
+}
+
+test('a slow pattern fails these limits', () => {
+  // Every start tries every way to split the rest. The rules of the filter must not.
+  const slow = () => /a*a*b/.test('a'.repeat(2000))
+  assert.throws(() => quickly(1500, 'a', slow), /"a" took \d+ ms/)
+})
+
 test('16 KB of adversarial input is checked quickly', () => {
   const size = 16384
   const units = [
@@ -443,10 +463,7 @@ test('16 KB of adversarial input is checked quickly', () => {
   ]
   for (const unit of units) {
     const text = unit.repeat(Math.ceil(size / unit.length)).slice(0, size)
-    const start = performance.now()
-    filterReason(text)
-    const ms = performance.now() - start
-    assert.ok(ms < 500, JSON.stringify(unit) + ' took ' + Math.round(ms) + ' ms')
+    quickly(500, unit, () => filterReason(text))
   }
 })
 
@@ -586,6 +603,42 @@ test('paths are removed whole, with the text around them kept', () => {
     assert.equal(redact(text), expected)
 })
 
+// Names that every reader may know. After "token", they used to count as secrets.
+const publicNames = {
+  citation: () => 'dsc1_' + hex(64),
+  account: () => 'did:plc:' + base32(24),
+  revision: () => 'bafyrei' + base32(52),
+  record: () => 'review_' + hex(64),
+  turn: () => 'group_' + hex(32) + ':' + digits(16) + ':q',
+  advisory: () => 'GHSA-c4rq-9mfp-2vwx',
+  'the example key of AWS': () => join('AKIA', 'IOSFODNN7', 'EXAMPLE'),
+}
+const base32 = (n) => 'abcdefghijklmnopqrstuvwxyz234567'.repeat(2).slice(3, 3 + n)
+
+test('public names are shared unchanged, and hide no secret beside them', () => {
+  for (const [what, make] of Object.entries(publicNames)) {
+    const name = make()
+    for (const text of [
+      name,
+      'See ' + name + '.',
+      'token: ' + name,
+      'the secret is ' + name + ', as before',
+      'https://example.org/r?key=' + name,
+    ]) {
+      assert.equal(redact(text), text, what)
+      assert.equal(checkedText(text), text, what)
+    }
+    const real = join('ghp', '_', mixed(36))
+    assert.equal(redact(name + ' ' + real), name + ' [secret removed]', what)
+    // Only the whole name. A value that starts like one can be anything.
+    const longer = 'token: ' + name + mixed(12)
+    assert.notEqual(redact(longer), longer, what)
+  }
+  // The secret keeps its own words, or it would stay where it is repeated.
+  const value = publicNames.citation() + '/' + mixed(12)
+  assert.doesNotMatch(redact('token: ' + value + '\nand again ' + value), /dsc1_/)
+})
+
 test('redacted text passes the same check again', () => {
   const texts = [
     ...Object.values(samples),
@@ -612,13 +665,12 @@ test('16 KB of adversarial input is redacted quickly', () => {
   ])
     for (const policy of [strict, defaultPolicy]) {
       const text = unit.repeat(16384).slice(0, 16384)
-      const start = performance.now()
-      try {
-        applyPolicy([text, text], policy)
-      } catch (error) {
-        assert.ok(error.reason, error.stack)
-      }
-      const ms = performance.now() - start
-      assert.ok(ms < 1500, JSON.stringify(unit) + ' took ' + Math.round(ms) + ' ms')
+      quickly(1500, unit, () => {
+        try {
+          applyPolicy([text, text], policy)
+        } catch (error) {
+          assert.ok(error.reason, error.stack)
+        }
+      })
     }
 })

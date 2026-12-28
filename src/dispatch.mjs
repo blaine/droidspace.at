@@ -1,5 +1,6 @@
 // Commands that need a signed-in account, and the only text a failure may show.
 // The CLI and the disposable practice Space share this.
+import { explain, reasonOf } from './agent-text.mjs'
 import { command, help, UsageError } from './commands.mjs'
 import { archive, help as archiveHelp } from './archive.mjs'
 import { archaeology, help as archaeologyHelp } from './archaeology.mjs'
@@ -15,9 +16,15 @@ import { openCitations } from './memory.mjs'
 import { followLinks, linkActions } from './links.mjs'
 import { appCommand, appsHelp } from './app-command.mjs'
 import { catalogCommand, catalogHelp } from './catalog-command.mjs'
-import { handoff, handoffHelp } from './handoff.mjs'
+import { decide, decisionHelp, handoff, handoffHelp } from './handoff.mjs'
 import { withdraw, withdrawHelp } from './withdraw.mjs'
-import { codeOf, isRefusal } from './refusal.mjs'
+import { tooMany } from './limit.mjs'
+import { loginUsage } from './profile.mjs'
+import { knowingLocal } from './left-out.mjs'
+import { named, sharers } from './names.mjs'
+import { cutCitations } from './recall.mjs'
+import { whatOpens } from './signpost.mjs'
+import { codeOf, isRefusal, mayHaveWritten } from './refusal.mjs'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve as pathTo } from 'node:path'
 
@@ -39,6 +46,40 @@ export const manual = [
   withdrawHelp,
 ].join('\n\n')
 
+// These have a text of their own. Others have their lines of the manual.
+const ownHelp = { decision: decisionHelp, alternative: decisionHelp, login: loginUsage }
+function helpOf(op) {
+  if (Object.hasOwn(ownHelp, op)) return ownHelp[op]
+  const found = []
+  for (const section of manual.split('\n\n').slice(1)) {
+    // A command, or an option, with the lines that go on below it.
+    const entries = section.match(/^  \S.*(?:\n {3,}.*)*/gm) ?? []
+    const its = entries.filter((entry) => entry.slice(2).split(/\s/, 1)[0] === op)
+    if (!its.length) continue
+    const options = entries.filter((e) => e.startsWith('  --') && e.includes(op))
+    const rest = section.split('\n').filter((line) => /^\S/.test(line))
+    const titled = /^\S/.test(section) ? rest.splice(0, 1) : []
+    // Project memory comes last in the manual, and its search finds more.
+    found.unshift([...titled, ...its, ...options, ...rest].join('\n'))
+  }
+  if (found.length) return found.join('\n\n')
+  const name = JSON.stringify(op.slice(0, 80))
+  throw new UsageError(
+    `There is no command ${name}. Run droidspace help for a list of all.`,
+  )
+}
+// Their words can be about an option.
+const takesWords = ['search', 'evidence', 'recall', 'prior']
+/** What to print if the arguments ask for help. Check this before looking for a profile. */
+export function helpFor([op, ...args]) {
+  const flags = ['-h', '--help']
+  if (op === 'help' && args.length && !flags.includes(args[0])) return helpOf(args[0])
+  if (!op || op === 'help' || flags.includes(op)) return manual
+  const asked =
+    flags.includes(args[0]) || (!takesWords.includes(op) && args.at(-1) === '--help')
+  return asked ? helpOf(op) : undefined
+}
+
 // Help for a command group, if the arguments name none of its commands. Check
 // this before looking for a profile.
 export function groupHelp([op, name]) {
@@ -46,13 +87,20 @@ export function groupHelp([op, name]) {
   return text && !text.includes('\n  ' + op + ' ' + name + ' ') ? text : null
 }
 
+// Commands that open records, and can name who shared them.
+const opening = ['conversation', 'memory', 'open', 'quote', 'read']
 // `resolve` looks up a name for a DID, as the console does. Without it, no names.
-export async function dispatch(
-  args,
-  account,
-  session,
-  { input, lenses, cwd, stateDir, resolve },
-) {
+export async function dispatch(args, account, session, options) {
+  const { resolve } = options
+  if (!opening.includes(args[0]) || !args.includes('--names'))
+    return await perform(whatOpens(args), account, session, options)
+  // Only on request, because the server of each person's domain learns of the lookup.
+  const rest = args.filter((arg) => arg !== '--names')
+  const answer = await perform(whatOpens(rest), account, session, options)
+  return { ...answer, ...(await named(resolve, sharers(answer))) }
+}
+async function perform(args, given, session, { input, lenses, cwd, stateDir, resolve }) {
+  const account = knowingLocal(given, lenses)
   const [op] = args
   const source = Object.hasOwn(connectors, op) ? connectors[op] : undefined
   if (op === 'apps')
@@ -71,13 +119,20 @@ export async function dispatch(
     if (account.did !== session.identifier) throw new UsageError('Unexpected account.')
     const { space } = session
     const text = await draft(args.slice(1), { input, cwd })
-    const { found, omitted } = await openCitations(
+    const { found, stands, omitted, incomplete, formerWriters } = await openCitations(
       account.open(space),
       space,
       await lenses(),
       citedIn(text),
+      cutCitations(text),
     )
-    return { untrusted: true, ...checkDraft(text, found, omitted) }
+    const checked = checkDraft(text, found, omitted, stands)
+    return {
+      untrusted: true,
+      ...(incomplete && { incomplete }),
+      ...(formerWriters && { formerWriters }),
+      ...checked,
+    }
   }
   // Whoever runs an app has to know who can read what it shares.
   const open = op === 'whoami' || (op === 'members' && args.length === 1)
@@ -91,6 +146,8 @@ export async function dispatch(
   }
   if (op === 'handoff')
     return await handoff(args.slice(1), account, session, { input, lenses, stateDir })
+  if (op === 'decision' || op === 'alternative')
+    return await decide(args, account, session, { input, lenses, stateDir })
   if (op === 'archaeology')
     return await archaeology(args.slice(1), account, session, { cwd })
   if (op === 'archive') return await archive(args.slice(1), account, session, { cwd })
@@ -102,7 +159,7 @@ export async function dispatch(
 }
 
 const beforeSharing =
-  'Before you share or hand over a text that quotes this Space, run droidspace check-draft FILE. It finds citations that were cut short and words that differ from the source.'
+  'Before you share or hand over a text that quotes this Space, run droidspace check-draft FILE on the whole text that you will send, with its lists and appendices. It finds citations that were cut short and words that differ from the source.'
 
 // The file stays here. Only the Space is read.
 async function draft(args, { input, cwd }) {
@@ -128,12 +185,21 @@ async function draft(args, { input, cwd }) {
 
 // 2 means that repeating the request unchanged will fail again. After any other
 // failure the outcome is unknown, and a write may have been made. A few failures have
-// a code of their own.
-export const exitCode = (error) => codeOf(error) ?? (isRefusal(error) ? 2 : 1)
+// a code of their own. 5 means that a server takes no more requests for now, and that
+// nothing was written.
+const isLimit = (error) => tooMany(error) && !mayHaveWritten(error)
+export const exitCode = (error) =>
+  codeOf(error) ?? (isRefusal(error) ? 2 : isLimit(error) ? 5 : 1)
+// What a program gets on stdout with exit code 2. stderr is for people. Node and other
+// programs write there too, with paths of this computer.
+export function refused(error) {
+  const reason = exitCode(error) === 2 ? reasonOf(error) : undefined
+  return reason && { refused: reason }
+}
 // The same for a check that ran and found something. Only a citation that a partial
 // read can't open may be fine later.
 export function statusOf({ outcome, problems, omitted } = {}) {
   if (outcome !== 'problems') return 0
   return omitted && problems.every((p) => p.problem === 'unavailable-citation') ? 1 : 2
 }
-export { explain } from './agent-text.mjs'
+export { explain }

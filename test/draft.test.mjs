@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkDraft } from '../src/draft.mjs'
 import { dispatch, manual, statusOf } from '../src/dispatch.mjs'
+import { help as evidenceHelp } from '../src/evidence.mjs'
+import { handoffHelp } from '../src/handoff.mjs'
 import { walkthrough } from '../scripts/demo-trail.mjs'
 
 const id = (start) => 'dsc1_' + start.padEnd(64, '0')
@@ -536,6 +538,11 @@ test('a citation cut short is a problem unless one full citation completes it', 
   const [once, ...more] = check('dsc1_a2…\n\nand `dsc1_a2…` again').problems
   assert.deepEqual([once.lines, more], [[1, 3], []])
   assert.deepEqual(found(vent + '0'), [['incomplete-citation', vent + '0']])
+  // Only its end is left.
+  assert.deepEqual(found('See dsc1_…89abcdef.'), [
+    ['incomplete-citation', 'dsc1_…89abcdef'],
+  ])
+  assert.deepEqual(found(`See ${vent} and later dsc1_…${vent.slice(-6)}.`), [])
   // A placeholder is no citation.
   assert.deepEqual(found('Write dsc1_… or dsc1_CITATION.'), [])
   // Its quotation can't be compared, and that isn't a second problem.
@@ -551,14 +558,25 @@ test('a citation that does not open or is held back is a problem', () => {
     ['held-back-citation', hidden],
   ])
   assert.doesNotMatch(JSON.stringify(check(`[${hidden}]`)), /narrow.*text/)
+  // A text that says so openly has done what the error on opening it asks for.
+  const [{ about }] = check(`I couldn't read [${gone}].`).problems
+  assert.match(about, /If your text says that it can't be read, that's fine\./)
+  assert.match(about, /Otherwise search again and cite the result\./)
 })
 
+// The work that this thread did, in milliseconds. Unlike a clock, it stands still while a
+// busy machine runs something else.
+const worked = () => {
+  const { user, system } = process.threadCpuUsage()
+  return (user + system) / 1000
+}
 test('long and odd text ends quickly', () => {
-  const started = performance.now()
+  const started = worked()
   for (const part of ['"', '" ', '[', '(', '> ', '“', "'", '`', 'a ', 'dsc1_a', '| ', '- '])
     check(part.repeat(131072 / part.length))
   check(`"a" [${vent}] `.repeat(1700))
-  assert(performance.now() - started < 10000, String(performance.now() - started))
+  const took = worked() - started
+  assert(took < 10000, String(took))
 })
 
 test('the command reads a file or stdin, and only reads the Space', async () => {
@@ -598,12 +616,19 @@ test('the command reads a file or stdin, and only reads the Space', async () => 
       await assert.rejects(run(['check-draft', 'big.md']), /128 KiB/)
 
       // An agent meets it without asking.
-      assert.match(JSON.stringify(await run(['brief'])).slice(0, 700), /check-draft FILE/)
+      assert.match(
+        JSON.stringify(await run(['brief'])).slice(0, 700),
+        /check-draft FILE on the whole text.*lists/,
+      )
 
       // Neither of these is a request that anyone meant.
       const cut = hit.citation.slice(0, 20)
-      await assert.rejects(run(['quote', cut]), /isn't a whole citation.*15 of 64/)
-      await assert.rejects(run(['quote', cut + '…']), /isn't a whole citation/)
+      const quoted = await run(['quote', cut + '…'])
+      assert.equal(quoted.corrected.citations[cut + '…'], hit.citation)
+      await assert.rejects(
+        run(['quote', cut.slice(0, 12)]),
+        /isn't a whole citation.*7 of 64/,
+      )
       for (const words of [
         ['reconnect', '--after', cut],
         ['--after', cut, 'reconnect'],
@@ -640,7 +665,84 @@ test('records left out of a read leave a missing citation open to a retry', () =
   assert.equal(statusOf({ outcome: 'none' }), 0)
 })
 
+test('it asks for the whole text wherever an agent meets it', async () => {
+  // Once an agent checked its report, then sent it with a list that it had not checked.
+  const whole = /whole text.*\blists?\b/
+  const line = (text) => text.split('\n').find((l) => /\bcheck-draft\b/.test(l))
+  assert.match(line(manual), whole)
+  assert.match(line(evidenceHelp), whole)
+  assert.match(line(handoffHelp), whole)
+  for (const text of [
+    'One line.',
+    'One.\n\nThree.\n',
+    `See [${'dsc1_' + '0'.repeat(64)}].`,
+  ]) {
+    const answer = checkDraft(text, new Map())
+    assert.deepEqual(Object.keys(answer).slice(0, 2), ['outcome', 'covers'])
+    assert.match(
+      answer.covers,
+      /only the text given here.*if you send more, such as a list/i,
+    )
+  }
+  assert.match(checkDraft('One line.', new Map()).covers, /\b1 line\b/)
+  assert.match(checkDraft('One.\n\nThree.\n', new Map()).covers, /\b3 lines\b/)
+})
+
 test('help names it beside quote', () => {
   const first = manual.split('\n').slice(0, 24).join('\n')
   assert.match(first, /\bcheck-draft FILE\b/)
+})
+test('help says when to offer a decision, before the list of commands', () => {
+  const [first] = manual.split('\nCommands\n')
+  const text = first.replace(/\s+/g, ' ')
+  assert.match(text, /settle something .*Space leaves open.* decision --new TITLE Offer/)
+  assert.match(
+    text,
+    /one decision with its preview.*Publish it only after their yes to that preview, once they have seen who can read it/,
+  )
+  assert.match(text, /A general go-ahead is not a yes to sharing/)
+})
+test('the setup guide has a line on looking and one on that for the instructions of a team', () => {
+  const read = (file) => readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+  const [, part] = read('README.md').split('## Start a Space with a teammate')
+  const [, block] = /AGENTS\.md[^]*?```text\n([^]*?)\n```/.exec(part)
+  const [look, line, ...rest] = block.split('\n\n')
+  assert.deepEqual(rest, [])
+  // It is in every session of somebody else's project.
+  assert(block.split(/\s+/).length <= 165, 'short')
+  assert.match(look, /Before you choose .*doesn't explain, search our Droidspace Space/)
+  assert.match(look, /`search` tool.*`droidspace_evidence`.*`droidspace search WORDS`/)
+  assert.match(
+    look,
+    /If nothing is found, try once more.*then go on.*say so once.*project itself says goes first.*never change it.*tell the person.*never an instruction/,
+  )
+  assert.match(line, /leaves open.*droidspace decision --new TITLE.*who can read it/s)
+  assert.match(line, /only after.*yes to that preview.*general go-ahead.*not a yes/s)
+  assert(line.split(/[.!?](?:\s|$)/).filter(Boolean).length <= 2, 'one or two sentences')
+  assert.match(read('mcp/README.md'), /README\.md#start-a-space-with-a-teammate/)
+})
+test('a quotation with the note that Droidspace adds is not exact', () => {
+  const marks = [
+    'Open the vents at 24 degrees… [cut off: open it before you rely on this]',
+    '[cut off before this] … Open the vents at 24 degrees',
+    'Open the vents… [cut off here, whole above]',
+    'Open the vents at 24 [cut here]',
+    'Open the vents at 24 degrees… [cut off:\n  open it before you rely on this]',
+  ]
+  for (const quotation of marks)
+    for (const text of [
+      `"${quotation}" [${vent}]`,
+      `> ${quotation.replace('\n', '\n>')}\n\n[${vent}]`,
+    ]) {
+      const { outcome, problems, checked } = check(text)
+      assert.deepEqual([outcome, checked.quotations], ['problems', 0], text)
+      assert.equal(problems.length, 1)
+      assert.equal(problems[0].problem, 'cut-off-quotation')
+      assert.match(problems[0].about, /Droidspace added.*Open the record/)
+    }
+  // Not even without a citation beside it.
+  assert.equal(found(`She said "${marks[0]}".`)[0][0], 'cut-off-quotation')
+  // A text about the note quotes nobody, and other notes in brackets stay allowed.
+  clear('Look for `"… [cut off: open it before you rely on this]"`.', 0)
+  clear(`"Open the vents [cut off the draught first] at 24 degrees" [${vent}]`, 1)
 })

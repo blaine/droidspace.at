@@ -6,10 +6,9 @@ account. This preview supports trusted, single-user bb servers.
 
 ## Check what you’re sharing
 
-Look above the composer for **Sharing to** and the Space name. Expand it to
-check readers before sending. **Inherited** means a parent’s section applies.
-**Sharing off** applies to future exchanges. **Published** indicates an
-existing copy. If access is unverified, check the connection before sending.
+The line at the top of a thread says whether your next message is shared, and
+with whom. If sharing is paused or bb can't tell, it gives the reason. Open the
+line for the readers and more. **Published** means that an earlier copy exists.
 
 Open **Droidspace → What I’m sharing** to search outgoing sidebar threads across
 all connected Spaces by title, project, Space or reader. Select a thread to open
@@ -123,8 +122,9 @@ Droidspace CLI running under the same OS account as bb. Use the single-line
 connection JSON from `droidspace whoami --profile NAME` in the private plugin
 setting. Never paste an OAuth session file or password.
 
-Check the Space, account and reader list. Sharing starts only after explicit
-consent and creating a shared section. Children without
+Check the Space, account and reader list. Sharing starts only after a shared
+section is created and confirmed. That doesn't prove that a person did it, because bb
+can't tell you from an agent or the `bb` command on the same server. Children without
 a section can inherit sharing within the project. All readers can see
 published history. Filtering can miss secrets. Stopping or moving out
 leaves published copies. Use synthetic data for any approved test.

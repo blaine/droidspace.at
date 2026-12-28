@@ -2,7 +2,7 @@
 import { l } from '@atproto/lex-schema'
 import { linearCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
-import { UsageError } from './commands.mjs'
+import { UsageError } from './refusal.mjs'
 
 export const help = `Linear · experimental
   login HTTPS_PDS SPACE linear          Separate connector profile
@@ -10,7 +10,8 @@ export const help = `Linear · experimental
   linear reference ISSUE MESSAGE_ID     Share an issue key and stable IDs
   linear capture ISSUE MESSAGE_ID [--comments]
                                         Preserve issue content and optionally comments
-  linear list [KEY_OR_ID]               Read shared links and captures without Linear
+  linear list [KEY_OR_ID]               Read shared links and captures without Linear.
+                                        Not what an app shared: search finds that
   linear resolve LINK_ID                Read current issue using your Linear credential
 Use LINEAR_API_KEY or LINEAR_ACCESS_TOKEN for source reads. Review the exact preview,
 then repeat with --approve DIGEST. Every Space reader can retain the shared record.`

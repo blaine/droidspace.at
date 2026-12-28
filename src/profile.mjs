@@ -56,6 +56,7 @@ export const loginUsage = `Use login HTTPS_PDS KEY owner or login HTTPS_PDS SPAC
   publisher, curator                         Offer or select lenses
   provider, manager, worker:COLLECTION       Offer, select or run an app
   withdraw:COLLECTION                        Delete records that you shared
+  withdraw:reports                           Delete old reports of apps that you run
 Use a separate --profile NAME for each role.`
 
 // Roles that may share conversations. Any other role has a narrower purpose.
@@ -106,7 +107,8 @@ export function profileTarget(target, role) {
   const [, purpose, name] = /^(source|worker|withdraw):(.*)$/s.exec(role) ?? []
   // The only sign-in that can delete. It can't add or change anything.
   const removes = purpose === 'withdraw'
-  if (purpose) {
+  if (role === 'withdraw:reports') sources[role] = appReport
+  else if (purpose) {
     if (
       !applicationCollection(name) &&
       !(removes && collectionsForType(namespace).includes(name))
@@ -475,7 +477,8 @@ export async function login({ profile, target, role, service }, show, testing) {
             // The browser deadline can expire during exchange or lock acquisition.
             if (!active || deadline.aborted) throw new ProfileError('Sign-in expired.')
             const result = commit(session.did)
-            resolve({ profile, ...result })
+            // verifyGrant has checked that this is what the server granted.
+            resolve({ profile, role, ...result })
             res.end('Signed in to Droidspace. Return to your terminal.')
           })
         } catch (error) {

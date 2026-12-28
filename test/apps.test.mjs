@@ -138,6 +138,19 @@ test(
       const list = async () => (await manager.call(['list'])).installations[0]
       assert.equal((await list()).status, 'installed')
       const capture = ['capture', selection.cid]
+      // Also in what the mapping leaves out, because readers get the whole record.
+      const secret = 'gh' + 'p_' + 'aB3dE5gH7jK9mN1pQ2sT4vW6yZ8bC0fL1234'
+      for (const more of [{ title: secret }, { unmapped: { note: secret } }])
+        for (const approval of [undefined, 'a'.repeat(64)])
+          await assert.rejects(
+            worker.call(capture, { ...topic, ...more }, approval),
+            ({ message }) =>
+              /^Nothing was shared.*has a key/.test(message) && !message.includes(secret),
+          )
+      await assert.rejects(
+        provider.call(offerArgs, { ...offer, summary: 'Use ' + secret }),
+        /line 1 of summary has a key/,
+      )
       const shared = await worker.write(capture, topic)
       const hit = queryMemory(await read(), 'winter timetable').matches[0]
       assert(resolveCitation(await read(), hit.citation))
@@ -168,8 +181,8 @@ test(
       assert.deepEqual(items.find((i) => i.id === hit.id).app, app)
       const { matches } = await open('evidence', 'winter timetable')
       assert.deepEqual(matches[0].app, app)
-      const { partials } = await open('evidence', 'winter timetable printer jam')
-      assert.deepEqual(partials[0].app, app)
+      const { leads } = await open('evidence', 'winter timetable printer jam')
+      assert.deepEqual(leads[0].app, app)
       const reportArgs = ['report', selection.cid]
       const summary = { ...counts, at: '2026-03-02T00:00:00.000Z' }
       await assert.rejects(

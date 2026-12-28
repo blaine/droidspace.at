@@ -2,7 +2,7 @@
 import { l } from '@atproto/lex-schema'
 import { slackCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
-import { UsageError } from './commands.mjs'
+import { UsageError } from './refusal.mjs'
 
 export const help = `Slack · experimental
   login HTTPS_PDS SPACE slack           Separate connector profile
@@ -10,7 +10,8 @@ export const help = `Slack · experimental
   slack reference PERMALINK MESSAGE_ID Link the selected message by ID
   slack capture PERMALINK MESSAGE_ID [--thread]
                                        Preserve selected text and author IDs
-  slack list [ID]                      Look up a channel, timestamp, link or message
+  slack list [ID]                      Look up a channel, timestamp, link or message.
+                                       Not what an app shared: search finds that
   slack resolve LINK_ID                Re-read Slack with your own SLACK_TOKEN
 Review the preview. Repeat with --approve DIGEST to share with all Space readers.`
 

@@ -100,9 +100,10 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
     const { cid: _, ...thread } = side
     await bad('typed', message({ thread: plan, text: 5 }))
     await bad('extra', message({ thread: plan, note: secret, link: raw.uri }))
+    // Its source is there, but not at that revision. So it stays, without the link.
     await bad(
       'pinned',
-      message({ thread: plan, citations: [{ ...pinned, cid: side.cid }] }),
+      message({ thread: plan, text: 'Fine', citations: [{ ...pinned, cid: side.cid }] }),
     )
     crossed = await bad('crossed', message({ thread, replyTo: pinned }))
     hole = await bad('hole', { $type: threads, title: 7 })
@@ -113,13 +114,12 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
     )
     await processAll()
     const { omitted, leftOut } = await brief()
-    assert.equal(omitted, 6)
+    assert.equal(omitted, 5)
     assert.deepEqual(leftOut.map((r) => [r.rkey, r.reason]).sort(), [
       ['crossed', 'cross-thread'],
       ['extra', 'invalid'],
       ['hole', 'invalid'],
       ['lost', 'invalid'],
-      ['pinned', 'revision'],
       ['typed', 'invalid'],
     ])
     for (const row of leftOut) {
@@ -128,6 +128,13 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
       assert.equal(row.id, id({ space, ...row }))
     }
     assert(!JSON.stringify(leftOut).includes(secret))
+    const { item } = await owner([
+      'read',
+      id({ space, repo: carol.did, collection: messages, rkey: 'pinned' }),
+    ])
+    assert.deepEqual(item.changedSources, [
+      { kind: 'cites', changed: true, thereNow: good.id },
+    ])
     // What the bad ones point at stays, and so does a good message in a bad thread.
     assert.equal((await owner(['read', good.id])).item.text, good.text)
     assert.equal((await owner(['read', id(inside)])).item.incomplete, true)
@@ -188,13 +195,13 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
     install = ['apps', 'install', bob.did, offerKey, 'topic']
     const { ref } = await write(manager, install)
     const { preview } = await write(worker, ['apps', 'capture', ref.cid], convert(sample))
-    assert.equal(preview.omitted, 6)
+    assert.equal(preview.omitted, 5)
     assert.match(preview.omittedNotice, /droidspace brief/)
     const counts = { at: createdAt, processed: 1, failed: 0, remaining: 0 }
     await write(worker, ['apps', 'report', ref.cid], counts)
     const [hit] = (await writer(['evidence', 'winter timetable'])).matches
     const note = await write(writer, ['handoff', '--new', 'Next'], 'See ' + hit.citation)
-    assert.equal(note.preview.omitted, 6)
+    assert.equal(note.preview.omitted, 5)
     await write(manager, ['apps', 'disconnect', name])
   })
 
@@ -228,7 +235,7 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
         await processAll()
       }
       const { omitted, leftOut } = await brief()
-      assert.equal(omitted, 407)
+      assert.equal(omitted, 406)
       assert.equal(leftOut.length, 20)
       assert(leftOut.some((r) => r.repo === bob.did))
       const { installations } = await manager(['apps', 'list'])

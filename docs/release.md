@@ -73,7 +73,7 @@ credentials. Treat build and test logs as private.
 1. Check that all three manifests declare Apache-2.0 and the tree contains
    the [license](../LICENSE). Confirm attribution for new contributions,
    Lexicons and assets. Preserve the MIT notices in the [bb menu](../plugin/bb-menu.tsx)
-   and [secret rules](../plugin/secret-rules.ts). Review transitive licenses
+   and [secret rules](../src/secret-rules.mjs). Review transitive licenses
    again if distributing installed packages or bundles.
 2. Verify authority and publication for `at.droidspace.project` and its
    record IDs before promising discovery. Confirm project domain links,

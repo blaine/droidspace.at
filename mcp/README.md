@@ -14,9 +14,16 @@ From the Droidspace root, install both sets of runtime dependencies locally.
 
 ```sh
 npm ci --omit=dev --ignore-scripts
-cd mcp
-npm ci --ignore-scripts
-npm test
+(cd mcp && npm ci --ignore-scripts)
+```
+
+That is enough for a server that reads a real Space. The tests and
+[the practice Space](#try-it-without-an-account) start servers of their own, so they also need
+the development dependencies, whose install scripts have to run:
+
+```sh
+npm ci
+(cd mcp && npm ci --ignore-scripts && npm test)
 ```
 
 ### Sign in as a reader
@@ -47,13 +54,49 @@ Space URI with your own). Launch Node directly so stdout carries only MCP.
       "command": "/absolute/path/to/node",
       "args": [
         "/absolute/path/to/droidspace/mcp/server.mjs",
-        "--profile", "project-reader",
-        "--space", "at:space/did:web:author.example.org/at.droidspace.project/example"
+        "--profile",
+        "project-reader",
+        "--space",
+        "at:space/did:web:author.example.org/at.droidspace.project/example"
       ]
     }
   }
 }
 ```
+
+#### In Claude Code
+
+Run this in the folder of the project in which you want the tools. Use your own values, as above.
+
+```sh
+claude mcp add project-history -- /absolute/path/to/node \
+  /absolute/path/to/droidspace/mcp/server.mjs \
+  --profile project-reader --space "$SPACE"
+```
+
+Claude Code saves this in `~/.claude.json`, for you and this folder only. For all your folders,
+write `claude mcp add --scope user project-history -- …`. You can also put the JSON above in a
+file called `.mcp.json` in the project's root folder. Claude Code then asks once whether to use
+the server. Don't commit that file, because the paths and the profile exist only on your machine.
+`claude mcp get project-history` shows whether the server starts.
+
+Claude Code asks before it uses a tool of this server. To allow all of them, which only read, add
+this to `.claude/settings.local.json` in the project, or to `~/.claude/settings.json`:
+
+```json
+{ "permissions": { "allow": ["mcp__project-history__*"] } }
+```
+
+Without a person who can answer, such as in `claude -p`, a call that isn't allowed there fails.
+For another client, its own documentation says where the JSON goes.
+
+#### Tell your agents when to look and when to offer a decision
+
+Having these tools doesn't make every agent use them. To ask agents to look in the Space at the
+right moment, and to offer to record what they settle, paste
+[two lines into the project's instructions](../README.md#start-a-space-with-a-teammate).
+
+#### What the server does
 
 Both flags are required in this order. There is no default profile or Space.
 Discovery is local. Each tool call restores the named profile, verifies its
@@ -78,8 +121,9 @@ sign-in next has to be refreshed.
   Space owner's server, the server of every member who has shared something, and
   `plc.directory`. Requests for Space data don't use `HTTPS_PROXY` and refuse
   private addresses. If only one member's server is blocked, calls succeed without
-  that member's records. `brief` then lists the member under `leftOut` as
-  `unavailable`. Members can join or move, so a fixed list goes out of date.
+  that member's records. Each answer then says in `incomplete` whose are missing and why.
+  `brief` also lists the member under `leftOut` as `unavailable`. Members can join or
+  move, so a fixed list goes out of date.
 
 Don't give the sandbox the rest of the home directory. The profile file holds
 credentials, so keep it out of reach of the agent's other tools if you can.
@@ -99,18 +143,19 @@ A failed call has `isError: true` and one line of text. It never means that
 there is no evidence. The first sentence says what kind of failure it is, and
 the rest names the next step.
 
-| Starts with | Meaning | Next step |
-| --- | --- | --- |
-| `Fix the request.` | The tool doesn't exist, or an argument is missing, unknown or invalid. The text names it. | Correct it and call again |
-| `This source can't be read.` | The Space answered, but this citation, ID or revision isn't in it, or its mapping is off. | Follow the text to find a current one |
-| `The Space can't be reached.` | The network, the sign-in or the account's access failed. The arguments are fine. | Repeat later, or ask the person the text names |
+| Starts with                   | Meaning                                                                                                                                                      | Next step                                                                                                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `Fix the request.`            | The tool doesn't exist, or an argument is missing, unknown or invalid. The text names it.                                                                    | Correct it and call again                                                                                       |
+| `This source can't be read.`  | The Space answered, but this citation, ID or revision isn't in it, or its mapping is off. If everything by some writers was missing, the text says so first. | If the text says when the same request can show more, try again then. Otherwise follow it to find a current one |
+| `The Space can't be reached.` | The network, the sign-in or the account's access failed. The arguments are fine.                                                                             | Repeat later, or ask the person the text names                                                                  |
 
 Errors from the network, the sign-in or a member's server can contain private
 URLs or credentials, so their text is never passed on.
 
 ## Try it without an account
 
-Start a [practice Space](../docs/practice.md), then give an MCP client this
+Install the development dependencies too, with `npm ci` in the Droidspace root and
+`npm ci --ignore-scripts` in `mcp`. Start a [practice Space](../docs/practice.md), then give an MCP client this
 configuration. The path is the practice Space's `reader` folder.
 
 ```json
@@ -129,25 +174,25 @@ and stop working when the practice Space stops.
 
 ## Tools
 
-| Tool | Arguments | Result |
-| --- | --- | --- |
-| `apps` | none | Space-local app offers, owner selections, recent changes and self-reported counts. Descriptions are untrusted data. |
-| `brief` | none | Recent conversations, decisions, questions, open questions in handoffs, citations and Git links. `leftOut` lists [records and writers left out](../docs/sync.md#what-is-left-out), with a reason |
-| `catchup` | none | Activity, possible overlap and unanswered questions |
-| `recall` | `query` | Messages quoted together with the messages they cite, up to 512 characters of input. Not what apps share. |
-| `memory` | optional `after` | Browse 50 authorized resources at a time. Pass the previous page's `next` as `after`. |
-| `resource` | `id`, optional `cid` | Read one resource, its passages, provenance and relations. `linked` lists [what apps share about it](../docs/memory.md#follow-a-decision-or-commit-to-what-apps-share). Pass the CID from the link to pin the revision. |
-| `quote` | `citation` | Check a passage against the current record and lens, then return its exact text. The answer starts with the words, who wrote them and the citation. The Space's `catalog` of mappings is only in `memory` and `resource`. `resource.observation` says if [a newer observation](../docs/memory.md#tell-old-observations-from-new-ones) exists. `earlierMapping` means that the citation needed [an earlier mapping](../docs/lenses.md#cite-across-mapping-versions). |
-| `handoff_check` | `id` | Check every citation in a handoff or another message, with the same result as [`droidspace handoff check`](../docs/decisions.md#take-over-from-a-handoff) |
-| `search` | `query`, optional `after` | Start here. Pass `next` as `after` for more results. [Search shared source passages and Droidspace messages](../docs/slack.md#search-across-sources), including exact anchors and related decision revisions. `supersededCitations` on a message says that it [relies on something old](../docs/memory.md#see-when-a-message-relies-on-something-old). Read `outcome` first: `match`, [`partial`](../docs/memory.md#search-every-application) or `none`. Up to 512 characters. |
-| `evidence` | `query`, optional `after` | The same as `search`, under its earlier name |
-| `conversation` | `id`, optional `after` | [The messages around a result](../docs/memory.md#see-more-results-or-read-around-one), in order. Give the `threadId` of a message to start at the beginning. |
-| `slack` | `query` | [Saved Slack references and captures](../docs/slack.md) by channel, Slack timestamp, message ID or link ID. No live Slack access. |
-| `linear` | `query` | [Shared Linear links and captures](../docs/linear.md) by exact issue key, issue UUID, message ID or link ID. No live Linear access. |
-| `notion` | `query` | [Shared page and block observations](../docs/notion.md) by page or block UUID, message ID or link ID. |
-| `notion_quote` | `id`, `anchor` | One saved passage by link ID and block UUID, with the capture revision and message status. |
-| `prior` | `query` | Conversations that overlap planned work, grouped by thread. Not what apps share. |
-| `read` | `id` | One conversation, message or Git link by its full 64-character lowercase hexadecimal ID |
+| Tool            | Arguments                          | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `apps`          | none                               | Space-local app offers, owner selections, recent changes and self-reported counts. Descriptions are untrusted data.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `brief`         | none                               | Recent conversations, decisions, questions, open questions in handoffs, citations and Git links. `leftOut` lists [records and writers left out](../docs/sync.md#what-is-left-out), with a reason                                                                                                                                                                                                                                                                                                                                                                                      |
+| `catchup`       | none                               | Activity, possible overlap and unanswered questions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `recall`        | `query`                            | Messages quoted together with the messages they cite, up to 512 characters of input. Not what apps share.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory`        | optional `kind`, `after`, `all`    | With `kind`, [list every current record of one kind](../docs/memory.md#list-every-record-of-one-kind), such as `issue`, with title, state and citation. Without it, browse 50 authorized resources at a time. Pass the previous page's `next` as `after`. `superseded` counts copies that the list leaves out, because a newer one replaced each. Set `all` to `true` to list them too.                                                                                                                                                                                               |
+| `resource`      | `id` with optional `cid`, or `ids` | Read one resource, its passages, provenance and relations. With `ids`, [open up to 10 with one read](../docs/memory.md#open-several-records-at-once), always as `items`. `linked` lists [what apps share about it](../docs/memory.md#follow-a-decision-or-commit-to-what-apps-share). Pass the CID from the link to pin the revision. The record of an app has [no list of what its mapping leaves out](../docs/memory.md#see-what-a-mapping-leaves-out), but says how to open it.                                                                                                    |
+| `quote`         | `citation`, or `citations`         | Check a passage against the current record and lens, then return its exact text. With `citations`, [open up to 10 with one read](../docs/memory.md#open-several-citations-at-once), always as `items`. The answer starts with the words, who wrote them and the citation. The Space's `catalog` of mappings is only in `memory`. `resource.observation` says if [a newer observation](../docs/memory.md#tell-old-observations-from-new-ones) exists. `earlierMapping` means that the citation needed [an earlier mapping](../docs/lenses.md#cite-across-mapping-versions).            |
+| `handoff_check` | `id`                               | Check every citation in a handoff or another message, with the same result as [`droidspace handoff check`](../docs/decisions.md#take-over-from-a-handoff)                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `search`        | `query`, optional `after`          | Start here. Pass `next` as `after` for more results. [Search shared source passages and Droidspace messages](../docs/slack.md#search-across-sources), including exact anchors and related decision revisions. `supersededCitations` on a message says that it [relies on something old](../docs/memory.md#see-when-a-message-relies-on-something-old). Read `outcome` first: `match`, [`partial`](../docs/memory.md#search-every-application) or `none`. With `incomplete`, everything by some writers is missing, and it says why and when to repeat the call. Up to 512 characters. |
+| `evidence`      | `query`, optional `after`          | The same as `search`, under its earlier name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `conversation`  | `id`, optional `after`             | [The messages around a result](../docs/memory.md#see-more-results-or-read-around-one), in order. Give the `threadId` of a message to start at the beginning.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `slack`         | `query`                            | [Saved Slack references and captures](../docs/slack.md) by channel, Slack timestamp, message ID or link ID. No live Slack access.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `linear`        | `query`                            | [Shared Linear links and captures](../docs/linear.md) by exact issue key, issue UUID, message ID or link ID. No live Linear access.                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `notion`        | `query`                            | [Shared page and block observations](../docs/notion.md) by page or block UUID, message ID or link ID.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `notion_quote`  | `id`, `anchor`                     | One saved passage by link ID and block UUID, with the capture revision and message status.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `prior`         | `query`                            | Conversations that overlap planned work, grouped by thread. Not what apps share.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `read`          | `id`                               | One conversation, message or Git link by its full 64-character lowercase hexadecimal ID                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 Queries must contain non-whitespace text and fit in 1024 UTF-16 code units.
 Extra arguments are rejected. Results are JSON in MCP text content with

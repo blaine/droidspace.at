@@ -31,6 +31,11 @@ npm run practice -- /path/to/droidspace.at
 The rest is the same for every app: the port to the command (`src/port.mjs`), the
 comparison with the consent (`src/manager.mjs`), the order of observations
 (`src/observe.mjs`), private state (`src/store.mjs`) and runs (`src/sync.mjs`).
+`src/lost.mjs` finds out what became of a write whose answer was lost, so that nothing that
+somebody withdrew comes back by itself. For that it needs a Droidspace that has `apps history`,
+so 0.10.0-preview.18 or a later one. `test/sequences.test.mjs` mixes edits, withdrawals and lost
+answers at random. For a longer look, set `SEQUENCES=5000` and another `SEED`.
+
 The full guide is `docs/build-an-app.md` in the Droidspace repository.
 
 State is in a folder named after the app in your home directory, readable only by

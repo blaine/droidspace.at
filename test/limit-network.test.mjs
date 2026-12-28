@@ -31,7 +31,7 @@ const clean = (value, what) => assert.doesNotMatch(JSON.stringify(value), words,
 
 test(
   'no command returns the words that a choice holds back',
-  { timeout: 150000 },
+  { timeout: 300000 },
   async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), 'droidspace-limit-'))
     t.after(() => rmSync(cwd, { recursive: true, force: true }))
@@ -108,19 +108,52 @@ test(
       assert.match(unlimited.notice, /can't hold/)
 
       // With a choice that allows it, a reader cites the review and hands it over.
+      // Both issues have the same review, so each citation names its record.
       await manager.approve(install('everything'))
-      const [hit] = (await reader.run(['evidence', 'quagmire forecast'])).matches
-      assert.equal(hit.text, secret)
+      const { items } = await reader.run(['memory'])
+      const foreign = items.filter((i) => i.ref.collection === collection)
+      assert.equal(foreign.length, 2)
+      const reviewOf = async (rkey) => {
+        const { id } = foreign.find((i) => i.ref.rkey === rkey)
+        const { passages } = (await reader.run(['memory', id])).item
+        const { text, citation } = passages.find((p) => p.field === 'review')
+        assert.equal(text, secret)
+        return { id, citation }
+      }
+      const hit = await reviewOf('written-directly')
+      const { id } = hit
+      // The title of the other one says the same, and goes too.
+      const titled = await reviewOf('titled')
       const text = 'Result: check it. Next action: read ' + hit.citation
       const handoff = await writer.approve(['handoff', threadId], text)
       const wide = await manager.run(install('promised'))
       assert.equal(wide.existing.opens.total, 0)
-      await manager.approve(install('conversation'))
 
-      const { items } = await reader.run(['memory'])
-      const foreign = items.filter((i) => i.ref.collection === collection)
-      assert.equal(foreign.length, 2)
-      const [{ id }] = foreign.filter((i) => i.ref.rkey === 'written-directly')
+      // The commit leads to the first issue, also without the handoff.
+      const heldBack = { fields: ['review'], choice: 'conversation' }
+      const why = async (...expected) => {
+        await manager.approve(install('conversation'))
+        const { linked } = (await reader.run(['why', 'HEAD', '--space'])).history
+        clean(linked, 'why')
+        assert.equal(linked.total, expected.length)
+        const { cites, commit, ...through } = linked.items[0].through
+        assert.deepEqual([cites, commit], [decision, oid])
+        assert.deepEqual(
+          linked.items.map((i) => [i.id, i.heldBack.fields]),
+          expected.map((e) => [e.id, e === titled ? ['review', 'title'] : ['review']]),
+        )
+        return [through, ...linked.items.slice(1).map((i) => i.through)]
+      }
+      const cites = ({ citation }, { id }) => ({ citation, in: id, heldBack })
+      assert.deepEqual(await why(hit), [cites(hit, handoff)])
+      // A handoff in its conversation that cites the other one leads there as well.
+      await manager.approve(install('everything'))
+      const second = await writer.approve(
+        ['handoff', threadId],
+        'Result: seen. Next action: open ' + titled.citation,
+      )
+      assert.deepEqual(await why(hit, titled), [cites(hit, handoff), cites(titled, second)])
+
       const [found] = (await reader.run(['search', 'turbine'])).matches
       const commands = [
         ['search', 'quagmire', 'forecast'],
@@ -133,9 +166,13 @@ test(
         ['search', 'turbine', '--after', found.citation],
         ['conversation', threadId],
         ['conversation', handoff.id],
+        ['conversation', second.id],
         ['quote', hit.citation],
+        ['quote', titled.citation],
         ['memory'],
+        ['memory', '--all'],
         ...foreign.map((item) => ['memory', item.id]),
+        ['memory', decision, ...foreign.map((item) => item.id)],
         ['related', id],
         ['related', decision],
         ['commits', threadId],
@@ -148,6 +185,7 @@ test(
         ['prior', 'quagmire', 'forecast'],
         ['read', handoff.id],
         ['handoff', 'check', handoff.id],
+        ['handoff', 'check', second.id],
         ['archive', 'export', 'copy.json'],
         ['apps', 'list'],
         ['catalog', 'list'],
@@ -167,7 +205,6 @@ test(
         (error) => isRefusal(error) && !words.test(error.message),
       )
       const answer = (...args) => answers.get(args.join(' '))
-      const heldBack = { fields: ['review'], choice: 'conversation' }
       // They still reach the record itself, and say that it isn't all of it.
       for (const args of [
         ['related', decision],
@@ -178,7 +215,6 @@ test(
         assert.deepEqual([linked.id, linked.heldBack], [id, heldBack])
         assert.equal(linked.morePassages, 0)
       }
-      assert.equal(answer('why', 'HEAD', '--space').history.linked.total, 1)
       const [checked] = answer('handoff', 'check', handoff.id).evidence
       assert.equal(checked.status, 'held-back')
       assert.deepEqual(checked.heldBack, heldBack)
@@ -275,6 +311,7 @@ test(
           ['memory', recordId(r)],
           ['related', recordId(r)],
         ]),
+        ['memory', recordId(shared), recordId(latest)],
         ['handoff', 'check', later.id],
         ['related', decision],
         ...commands.filter(([op, arg]) => !(op === 'quote' || arg === '--after')),

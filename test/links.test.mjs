@@ -5,8 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cidForLex } from '@atproto/lex-cbor'
-import { dispatch, manual } from '../src/dispatch.mjs'
+import { dispatch, exitCode, explain, manual } from '../src/dispatch.mjs'
 import { compileLenses } from '../src/lenses.mjs'
+import { glimpse } from '../src/links.mjs'
 import { recordId, ref } from '../src/model.mjs'
 import { collections, readProject } from '../src/wire.mjs'
 
@@ -42,13 +43,24 @@ const lenses = compileLenses({
   lenses: [lens(issues, 'issue'), lens(pulls, 'pull')],
 })
 
+function commitIn(cwd) {
+  const git = (...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', input: '' }).trim()
+  git('init', '--quiet', '--template=')
+  const user = ['-c', 'user.name=Tester', '-c', 'user.email=test@example.invalid']
+  const oid = git(...user, 'commit-tree', git('mktree'), '-m', 'Open the vents')
+  git('update-ref', 'HEAD', oid)
+  git('config', '--local', 'droidspace.repository', repository)
+  return oid
+}
+
 async function lab({ broken = false, oid = 'c'.repeat(40), cwd = undefined } = {}) {
   const createdAt = '2026-01-01T00:00:00.000Z'
   const records = []
   const additional = []
-  async function add(collection, rkey, data) {
+  async function add(collection, rkey, data, repo = writer) {
     const value = { $type: collection, createdAt, ...data }
-    records.push({ repo: writer, collection, rkey, value })
+    records.push({ repo, collection, rkey, value })
     const cid = (await cidForLex(value)).toString()
     const location = ref(space, records.at(-1))
     return { location, pin: { ...location, cid }, id: recordId(location) }
@@ -64,14 +76,10 @@ async function lab({ broken = false, oid = 'c'.repeat(40), cwd = undefined } = {
   }
   const thread = await add(threads, 'vents', { title: 'Greenhouse vents' })
   const other = await add(threads, 'other', { title: 'Watering' })
-  const say = (rkey, kind, text, edges = {}, home = thread) =>
-    add(messages, rkey, {
-      thread: home.location,
-      kind,
-      text,
-      speaker: 'user',
-      ...edges,
-    })
+  const say = (rkey, kind, text, edges = {}, home = thread, repo = writer) => {
+    const value = { thread: home.location, kind, text, speaker: 'user', ...edges }
+    return add(messages, rkey, value, repo)
+  }
   const finding = await say('finding', 'exchange', 'Noon peaks at 41 degrees.')
   const unrelated = await say('water', 'exchange', 'Water at dawn.', {}, other)
   const decision = await say('decision', 'decision', 'Open the vents at eleven.', {
@@ -127,13 +135,14 @@ async function lab({ broken = false, oid = 'c'.repeat(40), cwd = undefined } = {
   const session = { space, role: 'reader', identifier: writer }
   const options = {
     cwd,
+    stateDir: cwd,
     lenses: async () => {
       if (broken) throw Error('broken')
       return lenses
     },
   }
   const run = (...args) => dispatch(args, account, session, options)
-  return { run, oid, thread, finding, decision, link, issue, pull }
+  return { run, say, share, oid, thread, finding, decision, link, issue, pull }
 }
 
 test('search reads what apps share, as evidence does', async () => {
@@ -212,6 +221,64 @@ test('links from a decision or a commit reach the issue, pull request and review
   assert(!('linked' in (await run('memory', finding.id))))
 })
 
+test('memory shows what each linked record is and its first words', async () => {
+  const { run, thread, finding, decision, issue, say, share } = await lab()
+  const relations = async (id) => (await run('memory', id)).item.relations
+  const [home, cites] = await relations(decision.id)
+  assert.deepEqual(
+    [home.kind, home.id, home.record.kind, home.record.text],
+    ['thread', thread.id, 'thread', 'Greenhouse vents'],
+  )
+  assert.deepEqual([cites.kind, cites.status, cites.id], ['cites', 'linked', finding.id])
+  const { record } = cites
+  assert.deepEqual(
+    [record.kind, record.text, record.speaker, record.clipped],
+    ['exchange', 'Noon peaks at 41 degrees.', 'user', false],
+  )
+  assert.equal(record.sharedBy, writer)
+  assert.equal((await run('quote', record.citation)).resource.id, finding.id)
+  // From an app's record, and to a Git link.
+  const [context] = await relations(issue)
+  assert.equal(context.record.text, 'Open the vents at eleven.')
+  // An app's record has a title of its own beside the words that somebody wrote.
+  const { ref: target } = (await run('memory', issue)).item
+  const survey = await share(issues, 'ISSUE_3', { title: 'A survey', links: [{ target }] })
+  const [about] = await relations(survey)
+  assert.deepEqual(
+    [about.record.kind, about.record.title, about.record.text, about.record.authorId],
+    ['issue', 'Scorched seedlings', 'Half of a tray is lost.', 'U_rosa'],
+  )
+  const long = await say('long', 'answer', 'x'.repeat(500))
+  const later = await say('later', 'observation', 'See above.', { citations: [long.pin] })
+  const [, clipped] = await relations(later.id)
+  assert.equal(clipped.record.clipped, true)
+  assert.match(
+    clipped.record.text,
+    /^x{160}… \[cut off: open it before you rely on this\]$/,
+  )
+  // What readers can't see stays a bare link, and an old observation says so.
+  const lost = { ...target, cid: decision.pin.cid }
+  const stale = await share(issues, 'ISSUE_4', {
+    title: 'Stale',
+    links: [{ target: lost }],
+  })
+  const gone = { kind: 'context', status: 'unavailable-or-changed' }
+  assert.deepEqual(await relations(stale), [{ ...gone, changed: true, thereNow: issue }])
+  const old = { status: 'superseded', total: 2 }
+  const bare = {
+    source: 'app',
+    kind: 'issue',
+    title: 'T',
+    passages: [],
+    ref: { repo: app },
+  }
+  assert.deepEqual(glimpse({ ...bare, observation: old }), {
+    kind: 'issue',
+    title: 'T',
+    observation: old,
+  })
+})
+
 test('an app record leads back to the messages and to other records', async () => {
   const { run, decision, link, issue, pull } = await lab()
   const from = await run('related', issue)
@@ -235,27 +302,121 @@ test('an app record leads back to the messages and to other records', async () =
 test('why HEAD --space lists what apps share about the commit', async (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'droidspace-links-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const git = (...args) =>
-    execFileSync('git', args, { cwd, encoding: 'utf8', input: '' }).trim()
-  git('init', '--quiet', '--template=')
-  const user = ['-c', 'user.name=Tester', '-c', 'user.email=test@example.invalid']
-  const oid = git(...user, 'commit-tree', git('mktree'), '-m', 'Open the vents')
-  git('update-ref', 'HEAD', oid)
-  git('config', '--local', 'droidspace.repository', repository)
+  const oid = commitIn(cwd)
   const { run, issue, pull, decision } = await lab({ oid, cwd })
   const { history } = await run('why', 'HEAD', '--space')
   assert.equal(history.decisions[0].id, decision.id)
   assert.deepEqual(history.linked.items.map((r) => r.id).sort(), [issue, pull].sort())
 })
 
-test('a message says that its speaker is not a name', async () => {
-  const { run, finding, decision } = await lab()
-  const { item } = await run('read', finding.id)
-  assert.match(item.author, /Not recorded.*account in sharedBy/)
-  const [hit] = (await run('search', '41 degrees')).matches
-  assert.equal(hit.author, item.author)
-  // The account that records a decision is the one that makes it.
-  assert(!('author' in (await run('read', decision.id)).item))
+// Everything in an answer that quotes a message and gives only its speaker's role.
+const unnamed = (value) => {
+  if (!value || typeof value !== 'object') return []
+  const inside = Object.values(value).flatMap(unnamed)
+  const quoted = 'text' in value || 'quote' in value || 'passages' in value
+  if (!value.speaker || !quoted) return inside
+  const said = /^Not recorded\. speaker is only a role\b/.test(value.author)
+  return said ? inside : [value.kind + ' ' + value.speaker, ...inside]
+}
+const speakers = (value) =>
+  !value || typeof value !== 'object'
+    ? []
+    : [
+        ...(value.speaker && value.kind ? [value.kind] : []),
+        ...Object.values(value).flatMap(speakers),
+      ]
+
+test('every answer says of each kind of message that its speaker is not a name', async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'droidspace-links-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const oid = commitIn(cwd)
+  const { run, say, thread, finding, decision, link } = await lab({ oid, cwd })
+  const cites = { citations: [finding.pin] }
+  const kinds = { exchange: finding, decision }
+  for (const kind of ['alternative', 'observation'])
+    kinds[kind] = await say(kind, kind, `Vents by hand, as ${kind}.`, cites)
+  const to = [writer]
+  kinds.question = await say(
+    'ask',
+    'question',
+    'Which vents stick?',
+    { to, ...cites },
+    thread,
+    app,
+  )
+  const replyTo = kinds.question.pin
+  kinds.answer = await say('reply', 'answer', 'The north vents.', { to: [app], replyTo })
+  const found = {}
+  for (const [kind, { id }] of Object.entries(kinds)) {
+    const { item } = await run('read', id)
+    assert.match(
+      item.author,
+      /only a role.*account in sharedBy.*may not be who said it/,
+      kind,
+    )
+    const { passages } = (await run('memory', id)).item
+    const { passage } = await run('quote', passages[0].citation)
+    assert.equal(passage.author, item.author, kind)
+    found['read ' + kind] = item
+    found['quote ' + kind] = passage
+    found['memory ' + kind] = await run('memory', id)
+    found['conversation ' + kind] = await run('conversation', id)
+    found['related ' + kind] = await run('related', id)
+  }
+  for (const args of [
+    ['search', 'vents'],
+    ['search', 'vents', 'eleven', 'orchard'],
+    ['search', 'why', 'did', 'we', 'open', 'them', 'at', 'eleven', 'then'],
+    ['search', '--messages', 'vents'],
+    ['conversation', thread.id],
+    ['memory'],
+    ['brief'],
+    ['catchup'],
+    ['inbox'],
+    ['recall', 'vents eleven'],
+    ['prior', 'vents'],
+    ['related', link.id],
+    ['commits', thread.id],
+    ['threads-for', repository, oid],
+    ['why', 'HEAD', '--space'],
+  ])
+    found[args.join(' ')] = await run(...args)
+  for (const [name, answer] of Object.entries(found))
+    assert.deepEqual(unnamed(answer), [], name)
+  for (const name of ['conversation ' + thread.id, 'brief', 'catchup', 'prior vents'])
+    assert(speakers(found[name]).length > 2, name)
+  assert(speakers(found['inbox']).includes('question'))
+  assert(speakers(found['why HEAD --space']).includes('decision'))
+  // An app's record and a Git link have no speaker, so nothing is said about one.
+  assert(!('author' in (await run('read', link.id)).item))
+})
+
+test('whatever is not there for a reader asks them to say so', async () => {
+  const { run, decision, issue } = await lab()
+  const none = '0'.repeat(64)
+  const say = /\. If your text depends on it, say that you couldn't read it\.$/
+  for (const args of [
+    ['quote', 'dsc1_' + none],
+    ['memory', none],
+    ['memory', decision.id, '--cid', 'other'],
+    ['related', none],
+    ['conversation', none],
+  ])
+    await assert.rejects(run(...args), (error) => {
+      assert.match(explain(error), say, args[0])
+      assert.equal(exitCode(error), 2)
+      return true
+    })
+  // A slip in the request is no gap in the sources.
+  for (const args of [
+    ['quote', 'dsc1_12'],
+    ['memory', '--after', none],
+    ['conversation', decision.id, '--after', none],
+    // Another command opens this one.
+    ['read', issue],
+    ['conversation', issue],
+  ])
+    await assert.rejects(run(...args), (error) => !say.test(explain(error)))
 })
 
 test('help names one command to start with, on its first screen', () => {

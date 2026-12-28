@@ -14,7 +14,14 @@ import {
 import { join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { UsageError } from '../src/commands.mjs'
-import { dispatch, exitCode, explain, manual, statusOf } from '../src/dispatch.mjs'
+import {
+  dispatch,
+  exitCode,
+  explain,
+  helpFor,
+  refused,
+  statusOf,
+} from '../src/dispatch.mjs'
 import { loadLenses } from '../src/lenses.mjs'
 import { withProject } from '../test/trail-network.mjs'
 
@@ -46,11 +53,15 @@ async function read() {
 // never close it.
 let reply = await send({})
 if (reply.wants === 'input') reply = await send({ input: await read() })
-const { code, text, found } = reply
+const { code, text, found, reason } = reply
 // Results are JSON on one line. Only a person at a terminal needs it indented.
 const shown = !code && process.stdout.isTTY && /^[[{]/.test(text) ? JSON.stringify(JSON.parse(text), null, 2) : text
 if (!code) process.stdout.write(shown + '\\n')
-else { process.stderr.write(text + '\\n'); process.exitCode = code }
+else {
+  process.stderr.write(text + '\\n')
+  if (reason && !process.stdout.isTTY) process.stdout.write(JSON.stringify(reason) + '\\n')
+  process.exitCode = code
+}
 if (found) process.exitCode = found
 `
 
@@ -141,7 +152,8 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
       const flag = args.indexOf('--profile')
       const profile = flag === -1 ? (only ?? 'reader') : args.splice(flag, 2)[1]
       const [op, ...rest] = args
-      if (!op || ['help', '-h', '--help'].includes(op)) return manual
+      const help = helpFor(args)
+      if (help) return help
       if (only && profile !== only)
         throw new UsageError('Only the ' + only + ' profile is available here.')
       if (op === 'login') {
@@ -186,6 +198,7 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
             const at = new Date().toISOString()
             let code = 0
             let found
+            let reason
             let result
             const text = await run(request, only).then(
               (value) => {
@@ -197,6 +210,7 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
               (error) => {
                 if (error === wantsInput) return wantsInput
                 code = exitCode(error)
+                reason = refused(error)
                 return explain(error)
               },
             )
@@ -210,7 +224,7 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
               JSON.stringify({ at, desk: only ?? 'owner', args, ok: !code, ...result }) +
                 '\n',
             )
-            from.reply(request.name, { code, text, ...(found && { found }) })
+            from.reply(request.name, { code, text, ...(found && { found }), reason })
           }
         await sleep(20)
       }

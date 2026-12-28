@@ -548,8 +548,8 @@
                   box(line('Private notes', 'Local')) +
                   box(
                     '<b>Shared · Garden · 5f92a1</b>' +
-                      line('A stale view', 'Auto · reconnect') +
-                      line('↳ Reproduction steps', 'Inherited'),
+                      line('A stale view', 'Sharing · reconnect') +
+                      line('↳ Reproduction steps', 'Sharing · reconnect'),
                   ),
                 'Only these two threads will share. An unsectioned child follows its parent within this project.',
               ),
@@ -561,16 +561,16 @@
           'Who can see this reply?',
           'Alice asks her agent about polling. After the exchange is published, she checks what the header means and moves the investigation back to a local section.',
           'Expand the sharing indicator, then move the thread out. Compare future sharing with the existing published copy.',
-          'Open the Droidspace disclosure in a native bb thread. Unknown or unverified means sharing cannot be confirmed. Moving out to an explicit unshared section or stopping the project leaves earlier copies intact. A write already in progress may finish.',
+          'Open the Droidspace disclosure in a native bb thread. “We can’t tell right now” means that your next message may be shared. Moving the thread to a section that doesn’t share or stopping the project leaves earlier copies intact. A write already in progress may finish.',
           () =>
             line('A stale view', 'Garden') +
-            btn('▸ Auto · reconnect · Published', 'inspect') +
+            btn('▸ Your next message and the answer go to Bob. · Published', 'inspect') +
             box('<small>Alice</small>Should we poll every five seconds?') +
             box('<small>Assistant</small>' + evidence),
           {
             inspect: () =>
               show(
-                line('A stale view', 'Auto · Published') +
+                line('A stale view', 'Sharing · Published') +
                   box(
                     '<b>Current readers · reconnect</b>' +
                       alice +
@@ -583,7 +583,7 @@
               ),
             stop: () =>
               show(
-                line('A stale view', 'Local · Published') +
+                line('A stale view', 'Off · Published') +
                   box(
                     '<b>Future exchanges stay local</b><p>Earlier copy in reconnect</p><small>' +
                       evidence +

@@ -182,6 +182,23 @@ test('local bb keeps its one-use collection proof on the plugin server', async (
   await reset()
 })
 
+test('setup in a Space that has stopped ends with that reason, not with another try', async () => {
+  const p = pairing(
+    async () => true,
+    async () => assert.fail('nothing to connect'),
+    async () => ({
+      url: plan.service + '/authorize',
+      async poll() {
+        throw Object.assign(Error(), { reason: 'stopped' })
+      },
+      async cancel() {},
+    }),
+    async () => plan,
+  )
+  const { id } = await p.run({ action: 'claim', link })
+  await p.run({ action: 'begin', id })
+  assert.deepEqual(await p.run({ action: 'poll', id }), { stage: 'stopped' })
+})
 test('direct setup derives the authority locally, preserves retry and requires exact approval', async () => {
   const { service, secret, identifier, space } = plan
   for (const owner of [true, false]) {

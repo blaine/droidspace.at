@@ -1,11 +1,20 @@
-import { SpaceRef } from '@atproto/syntax'
+import { SpaceRef, isValidRecordKey } from '@atproto/syntax'
 import { cidForLex } from '@atproto/lex-cbor'
 import { uniqueJson } from './lenses.mjs'
 import { UsageError } from './commands.mjs'
 import { named } from './names.mjs'
 import { given } from './refusal.mjs'
-import { omission, requireWriter, taken } from './left-out.mjs'
+import { refuseKeys } from './secrets.mjs'
+import {
+  incomparable,
+  incomplete,
+  omission,
+  requireKey,
+  requireWriter,
+  taken,
+} from './left-out.mjs'
 import { catalogCommand } from './catalog-command.mjs'
+import { isPosition } from './history.mjs'
 import { installationKey, nextInstallation, hash } from './catalog.mjs'
 import {
   applications,
@@ -35,7 +44,10 @@ export const appsHelp = `Space apps (experimental)
   apps disconnect COLLECTION             Stop the cooperative worker (manager)
   apps capture INSTALLATION_CID < record.json   Review a contribution (worker:COLLECTION)
     --after RECORD_KEY                   Refuse if your last record of the item was withdrawn
+  apps history RECORD_KEY... --since REV        What became of your records (worker: or source:)
   apps report INSTALLATION_CID < counts.json    Share one run summary or a stop (worker:COLLECTION)
+History reads only your own repository in this Space, and shows no text. REV is
+in the first preview of the capture whose answer was lost.
 Use catalog publish for the provider's lens first. Review every write, then
 repeat with --approve HASH. Released descriptions are untrusted. Never include secrets.`
 function check(ok, reason = appsHelp) {
@@ -123,9 +135,14 @@ export async function reportRun(
   check(identifier === account.did, changed)
   const project = account.open(space)
   const state = await appState(project, space)
+  return shareReport(project, state, session, installation, { ...summary, at })
+}
+async function shareReport(project, state, session, installation, summary) {
+  const { space } = session
   const pin = authorize(state, session, installation)
-  const value = { $type: appReport, space, installation, ...summarize({ ...summary, at }) }
+  const value = { $type: appReport, space, installation, ...summarize(summary) }
   checkReport(value, state, pin)
+  const last = isNews(value, state, pin)
   return project.createAdditional(
     reportSchema,
     reportKey(value),
@@ -138,7 +155,16 @@ export async function reportRun(
         installation,
       ),
     pin,
+    { last },
   )
+}
+// Whether readers learn from this report that the app stopped, or that it began to fail.
+// The owner's room is kept free for that, or an app would look alive that isn't. Every other
+// report is refused with the records that it counts. So is the next failure and the next stop,
+// because an app that repeats them would use up the rest.
+function isNews(value, state, { collection }) {
+  const { report, stopped } = state.heads.get(collection.toLowerCase())
+  return value.stopped ? !stopped : value.failed > 0 && !report?.failed
 }
 
 export async function appCommand(
@@ -166,6 +192,20 @@ export async function appCommand(
       resolve,
     )
   }
+  // Works for an app that is disconnected too. It learns only about its own records.
+  if (op === 'history') {
+    const [flag, rev] = rest.splice(-2)
+    check(flag === '--since' && rest.length > 0 && rest.length <= 50)
+    check(isPosition(rev), 'Expected the "rev" of an earlier preview after --since.')
+    check(
+      rest.every(isValidRecordKey) && new Set(rest).size === rest.length,
+      'Expected different record keys.',
+    )
+    const [, name] = /^(?:worker|source):(.+)$/.exec(role) ?? []
+    check(name, 'Use a worker:COLLECTION or source:COLLECTION profile.')
+    const keys = await account.open(space).history(name, rest, rev)
+    return { space, untrusted: true, keys }
+  }
   let approval
   if (rest.length >= 2 && rest.at(-2) === '--approve') {
     approval = rest.pop()
@@ -189,9 +229,17 @@ export async function appCommand(
   if (op === 'list') {
     const { partial, unreadable, view } = state
     const installations = namedFailures(state, (name) => state.select([name]))
-    return { ...base, partial, unreadable, ...view, installations }
+    return {
+      ...base,
+      ...incomplete(state.result),
+      partial,
+      unreadable,
+      ...view,
+      installations,
+    }
   }
-  requireWriter(state.result, op === 'install' ? rest[0] : did)
+  if (op === 'install') requireWriter(state.result, rest[0])
+  else requireKey(state.result, { repo: did })
   check(
     members.some((m) => m.did === did && m.write),
     changed,
@@ -214,14 +262,19 @@ export async function appCommand(
     const summary = given(() => uniqueJson(body))
     const value = { $type: appReport, space, installation, ...summarize(summary ?? {}) }
     checkReport(value, state, pin)
-    review = { value, key: reportKey(value), collection: pin.collection }
+    const key = reportKey(value)
+    review = { value, key, collection: pin.collection }
+    const there = await existing(reportSchema, review)
+    if (!there && !isNews(value, state, pin))
+      project.requireRoom([{ collection: appReport, rkey: key, value }])
     commit = async () =>
-      (await existing(reportSchema, review)) ?? {
+      there ?? {
         created: true,
-        ref: await reportRun(account, session, installation, summary, summary.at),
+        ref: await shareReport(project, state, session, installation, summary),
       }
   } else if (op === 'offer') {
     const lens = lenses.releases.get(did + '/' + rest[0])
+    if (!lens) requireWriter(state.result, did)
     check(lens, 'Publish your lens first.')
     const body = await input()
     const offer = given(() => uniqueJson(body))
@@ -249,6 +302,7 @@ export async function appCommand(
         unknown.join(', ') +
         '. A preset can allow only passages of the mapping. The title is no passage.',
     )
+    refuseKeys(value)
     review = { key, value }
     commit = async () => {
       const there = await existing(offerSchema, review)
@@ -396,7 +450,11 @@ export async function appCommand(
       preview: true,
       approval: expected,
     }
-  check(approval === expected, changed)
+  if (approval !== expected) {
+    const error = new UsageError(changed)
+    // Only an installation covers records of other writers.
+    throw op === 'install' ? incomparable(error, state.result) : error
+  }
   guard()
   return { ...base, ...(await commit()) }
 }

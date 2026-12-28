@@ -6,7 +6,14 @@ import {
   MenuContainer,
 } from './bb-menu.tsx'
 import { experimental_Icon as Icon, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app'
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react'
 import { panel, route } from './history.tsx'
 import { projectCollections } from './conversation.tsx'
 import {
@@ -20,6 +27,8 @@ import {
   type FilterPolicy,
 } from './filter-policy.ts'
 import { skipNote } from './skip-reason.ts'
+import { date, own, ownStop, turnedOn } from './notice.tsx'
+import { because, few, lastChecked, others } from './says.ts'
 import type { State, contract } from './server.ts'
 
 export const settingsStyles = `
@@ -75,7 +84,6 @@ export const settingsStyles = `
 .ds-hub button.ds-danger{color:var(--destructive,var(--foreground))}
 .ds-review{display:flex;align-items:baseline;gap:8px}
 .ds-review input{flex:none;margin:0}
-.ds-filter{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px}
 .ds-item{padding:10px 0;border-bottom:1px solid var(--border)}
 @container ds-panel (max-width:800px){
  .ds-hub .ds-page{margin:14px;padding:24px}
@@ -101,16 +109,28 @@ export const settingsStyles = `
 }
 `
 
+// A panel only for reading also closes on a click beside it, and ends with a button to close
+// it. All others do neither, so that a slip loses nothing that somebody wrote or chose.
 export function Dialog({
   title,
   close,
+  reading,
   children,
 }: {
   title: string
   close: () => void
+  reading?: boolean
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const pressed = useRef(false)
+  // A browser names the panel itself also for its padding, its scrollbar and a click that
+  // went down in one place and up in another, so the place decides.
+  const beside = (event: MouseEvent<HTMLDialogElement>) => {
+    const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
+    const { target, currentTarget, clientX: x, clientY: y } = event
+    return target === currentTarget && (x < left || x > right || y < top || y > bottom)
+  }
   const [container, setContainer] = useState<HTMLDialogElement | null>(null)
   const id = useId()
   useLayoutEffect(() => {
@@ -127,6 +147,12 @@ export function Dialog({
         event.preventDefault()
         close()
       }}
+      onPointerDown={(event) => {
+        pressed.current = beside(event)
+      }}
+      onClick={(event) => {
+        if (reading && pressed.current && beside(event)) close()
+      }}
     >
       <div className="ds-dialog-head">
         <h2 id={id}>{title}</h2>
@@ -135,7 +161,14 @@ export function Dialog({
         </button>
       </div>
       <MenuContainer.Provider value={container}>
-        <div className="ds-stack">{children}</div>
+        <div className="ds-stack">
+          {children}
+          {reading && (
+            <div className="ds-actions">
+              <button onClick={close}>Close</button>
+            </div>
+          )}
+        </div>
       </MenuContainer.Provider>
     </dialog>
   )
@@ -159,17 +192,17 @@ function Row({
   )
 }
 
-function handle(state: State, id: string) {
+export function handle(state: State, id: string) {
   const value = state.handles?.[id]
   return value && !/did:/i.test(value) ? value : undefined
 }
 function name(state: State, id: string) {
-  return handle(state, id) ?? 'Handle unavailable'
+  return handle(state, id) ?? id
 }
 function readers(state: State) {
   return state.account?.readers.map((id) => name(state, id)) ?? []
 }
-function spaceName(space: string) {
+export function spaceName(space: string) {
   return space.split('/').at(-1) ?? ''
 }
 
@@ -315,7 +348,7 @@ export function SpaceHeading({
   )
 }
 
-export function owns(state: State, group: State['groups'][number]) {
+export function owns(state: State, group: Pick<State['groups'][number], 'space' | 'did'>) {
   const account = state.target ?? state.account
   return !group.space || (account?.space === group.space && account.did === group.did)
 }
@@ -549,12 +582,12 @@ export function SpaceAccess({ state }: { state: State }) {
           >
             {roster.length} verified {roster.length === 1 ? 'reader' : 'readers'}
             <small>
-              {roster.slice(0, 3).join(', ')}
-              {roster.length > 3 ? '…' : ''}
+              {few(account.readers, (id) => handle(state, id), 3).join(', ')}
+              {roster.length > 3 && ' and ' + others(roster.length - 3)}
             </small>
           </Row>
           {view === 'readers' && (
-            <Dialog title="Space readers" close={close}>
+            <Dialog title="Space readers" close={close} reading>
               <div>
                 {account.readers.map((id, i) => (
                   <div key={id} className="ds-item">
@@ -574,9 +607,12 @@ export function SpaceAccess({ state }: { state: State }) {
         </>
       ) : (
         <Row field="Account" action={manage}>
-          <strong role="status">Cannot verify Space access.</strong>
+          <strong role="status">
+            {state.problem ? 'This Space has stopped.' : 'Cannot verify Space access.'}
+          </strong>
           <small>
-            Check your account and membership. Sharing may resume when access returns.
+            {state.problem ??
+              'Check your account and membership. Sharing may resume when access returns.'}
           </small>
         </Row>
       )}
@@ -599,19 +635,19 @@ function Activity({
   const account = state.account
   if (!account) return null
   return (
-    <Dialog title="Recent activity" close={close}>
+    <Dialog title="Recent activity" close={close} reading>
       <strong>
         {spaceName(account.space)} · {group.name}
       </strong>
       {group.note && <p role="status">{group.note}</p>}
-      {group.recent?.map(({ turnKey, state: result, updatedAt, reason, removed }) => (
+      {group.recent?.map(({ turnKey, state: result, updatedAt, reason, more, removed }) => (
         <div className="ds-line ds-item" key={turnKey}>
           <span>
             {new Date(updatedAt).toLocaleString()} · {result}
             {removed?.length ? <small> Removed: {listKinds(removed)}.</small> : null}
           </span>
           {result === 'skipped' ? (
-            <small>{skipNote(reason)}</small>
+            <small>{skipNote(reason, more)}</small>
           ) : (
             <button
               className="ds-action"
@@ -655,7 +691,8 @@ function FilterReview({
   close: () => void
 }) {
   const rpc = useRpc<typeof contract>()
-  const [policy, change] = useState(() => readPolicy(group.policy))
+  const [chosen, choose] = useState<Partial<FilterPolicy>>({})
+  const policy = { ...readPolicy(group.policy), ...chosen }
   const [busy, saving] = useState(false)
   const [message, report] = useState('')
   const account = state.account
@@ -663,13 +700,14 @@ function FilterReview({
     if (busy || !account?.writer || !group.enabled) return
     saving(true)
     try {
-      const ok = await rpc.call('filter', {
-        ...account,
-        projectId,
-        sectionId: group.sectionId,
-        policy,
-        consent: true,
-      })
+      const { sectionId } = group
+      // Only what was chosen here. Saving the others too could make one looser that
+      // somebody made stricter meanwhile. A choice that looks unchanged is sent too,
+      // because the stored filter can be another one by now.
+      const change = { policy: chosen, consent: true as const }
+      const ok = await own(() =>
+        rpc.call('filter', { ...account, projectId, sectionId, ...change }),
+      )
       if (ok) close()
       else report('Could not save. Check the account, readers and connection.')
     } catch {
@@ -688,12 +726,12 @@ function FilterReview({
         filter misses some secrets, so it is no substitute for care.
       </p>
       {filterKinds.map((kind) => (
-        <label className="ds-filter" key={kind}>
+        <label key={kind}>
           <span>{kindLabels[kind][0].toUpperCase() + kindLabels[kind].slice(1)}</span>
           <select
             value={policy[kind]}
             disabled={busy}
-            onChange={(e) => change({ ...policy, [kind]: e.target.value } as FilterPolicy)}
+            onChange={(e) => choose({ ...chosen, [kind]: e.target.value })}
           >
             {modesFor(kind).map((mode) => (
               <option key={mode} value={mode}>
@@ -713,7 +751,11 @@ function FilterReview({
         <button disabled={busy} onClick={close}>
           Cancel
         </button>
-        <button className="ds-primary" disabled={busy} onClick={save}>
+        <button
+          className="ds-primary"
+          disabled={busy || !Object.keys(chosen).length}
+          onClick={save}
+        >
           Save filter
         </button>
       </div>
@@ -764,22 +806,28 @@ function SharingReview({
       const ok =
         change === 'stop'
           ? group &&
-            (await rpc.call('stop', {
-              projectId,
-              ...(group.space && { sectionId: group.sectionId }),
-            }))
+            (await ownStop(group.sectionId, () =>
+              rpc.call('stop', {
+                projectId,
+                ...(group.space && { sectionId: group.sectionId }),
+              }),
+            ))
           : account?.writer &&
             (change === 'enable'
               ? !group &&
-                (await rpc.call('enable', { ...account, projectId, consent: true }))
+                (await own(() =>
+                  rpc.call('enable', { ...account, projectId, consent: true }),
+                ))
               : group?.enabled &&
-                (await rpc.call('scope', {
-                  ...account,
-                  projectId,
-                  sectionId: group.sectionId,
-                  anyProject: !group.anyProject,
-                  consent: true,
-                })))
+                (await own(() =>
+                  rpc.call('scope', {
+                    ...account,
+                    projectId,
+                    sectionId: group.sectionId,
+                    anyProject: !group.anyProject,
+                    consent: true,
+                  }),
+                )))
       if (ok) close()
       else report('Could not save. Check the account, readers and connection.')
     } catch {
@@ -870,13 +918,14 @@ function SharingRows({
   const [view, open] = useState<Change | 'activity' | 'filter' | null>(null)
   const close = () => open(null)
   const account = state.account
+  const paused = group?.paused ?? (state.problem ? 'stopped' : undefined)
   const latest = group?.recent?.[0]
   const activity =
     group?.note && !group.note.startsWith('Last exchange published.')
       ? group.note
       : latest
         ? latest.state === 'skipped'
-          ? skipNote(latest.reason)
+          ? skipNote(latest.reason, latest.more)
           : 'Last exchange ' + latest.state
         : group?.note
   if (group && state.target && !owns(state, group))
@@ -908,12 +957,26 @@ function SharingRows({
             field="Status"
             action={group.enabled && <span className="ds-pill ds-success">On</span>}
           >
-            <strong>{group.enabled ? 'Automatic sharing on' : 'Sharing unverified'}</strong>
+            <strong>
+              {group.enabled
+                ? 'Automatic sharing on'
+                : paused === 'section-deleted'
+                  ? 'Nothing is shared'
+                  : paused
+                    ? 'Sharing paused' +
+                      (lastChecked(paused) ? ' when we last checked' : '')
+                    : 'Can’t tell whether this is shared'}
+            </strong>
             <small>
               {group.enabled
                 ? 'New eligible exchanges in ' + group.name + ' and inheriting children.'
-                : 'Check the account, current readers and section name. If the audience changed, stop sharing and create a new section.'}
+                : paused === 'section-deleted'
+                  ? 'The section was deleted. To share again, stop sharing and create a new shared section.'
+                  : paused
+                    ? because(paused, group.name)
+                    : 'Check the account and the connection to the Space.'}
             </small>
+            <small>{turnedOn(group.since)}</small>
           </Row>
           <Row
             field="Destination"
@@ -929,7 +992,10 @@ function SharingRows({
             {spaceName(group.space || account?.space || '') || 'Space unavailable'} ·{' '}
             {group.name}
             <small>
-              {group.anyProject ? 'Any project in this section' : 'Selected project only'}
+              {group.anyProject
+                ? 'Any project in this section' +
+                  (group.opened ? ' · since ' + date(group.opened.at) : '')
+                : 'Selected project only'}
             </small>
           </Row>
           <Row
@@ -963,9 +1029,7 @@ function SharingRows({
               <small>
                 {activity
                   ? 'View publication attempts and their status'
-                  : group.enabled
-                    ? 'Send a new prompt after the thread header shows Auto.'
-                    : 'Verify access before sending a new exchange.'}
+                  : 'The line at the top of a thread says whether your next message is shared, and with whom.'}
               </small>
             </Row>
           )}
@@ -1050,7 +1114,7 @@ function LookupReview({
         writers,
         consent: true as const,
       }
-      if (await rpc.call('lookups', input)) close()
+      if (await own(() => rpc.call('lookups', input))) close()
       else report('Could not save. Check the connection and who can write, then try again.')
     } catch {
       report('Unable to reach bb. Try again.')
@@ -1178,6 +1242,7 @@ function LookupRow({
           on.connectionId === target?.connectionId &&
           ` ${writers.length} ${writers.length === 1 ? 'account' : 'accounts'} can write to it: ${writers.map((id) => name(state, id)).join(', ')}.`}
       </small>
+      <small>{turnedOn(on.since)}</small>
       {failed && <small role="alert">Could not turn lookups off. Try again.</small>}
     </Row>
   )

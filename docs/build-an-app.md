@@ -82,7 +82,9 @@ reader. If `limit` is `null`, only the app keeps to the choice.
 
 `connect` is the only consent that Bob gives. Its preview names the source, the
 preset and every person in the project, as DID, may read, may write. `practice.json`
-says who is who. After that, `sync` shares without asking again.
+says who is who. After that, `sync` shares without asking again. `reports` in the preview
+says what every report will tell readers: that the app shares automatically, for how long
+that holds, and the name of the source if the preset allows that.
 
 ```sh
 node bin.mjs --profile worker connect tasks.json "$INSTALLATION"
@@ -169,6 +171,11 @@ Droidspace can't hold the limit, and the owner is told so before they install.
 
 See [what a choice limits](interfaces.md#10-a-choice-limits-what-anyone-is-shown).
 
+**`namesSource: true`** lets reports give readers the `name` that `open` returns. Both
+presets of the example have it, because their offer names the source anyway. If a preset
+must not tell readers what the source is called, leave it out there, and leave the name out
+of the offer too.
+
 **`lens.json`** selects the title, the revision and the passages that people can cite.
 One passage has the field `source`, and its anchor is the `id` from `list`. See
 [how to write a lens](lenses.md#write-a-lens). **`lexicon.json`** is the schema.
@@ -213,8 +220,9 @@ These follow the [interface decisions](interfaces.md).
   changed offer stops the run before a write. If `apps list` no longer says
   `installed`, the owner installs the app again first. Then use `disconnect` and
   `connect` with the new `cid`. That stop can't be reported if the readers changed.
-- It saves a record before it sends it. After an interruption it sends the same one
-  again, which Droidspace doesn't duplicate.
+- It saves the key of a record before it sends it, and [never sends a saved record
+  again](#if-the-answer-to-a-write-is-lost). After an interruption it first finds out what became
+  of it, and then reads the item again.
 - A failed item is counted and tried again later. It doesn't stop the others.
 - If another writer can't be read, the sync goes on and names them in `unreadable`.
   `null` there means that the manager couldn't be asked or is too old to say whose
@@ -223,7 +231,19 @@ These follow the [interface decisions](interfaces.md).
   lose its link, so it is `held`: not written, tried again by every sync, and counted
   as `remaining` and not as failed. The reason names the writer. `share` refuses the
   item in the same way. If the app's own records or its offer can't be read, the run
-  stops, keeps the consent and says to try again later.
+  stops, keeps the consent and says what helps, mostly to try again later. It checks this for
+  each page that it reads, because a server can refuse one request and answer the next.
+  Without that, it would take what it shared itself for withdrawn. For the same reason, it
+  leaves out a broken link only if the read that shows it broken lacks nobody.
+- If records are `too-large`, waiting doesn't help, and the app says so. Whoever shared them
+  can [list what takes the room](interfaces.md#if-your-records-are-too-large) and withdraw what
+  nobody needs.
+- If its own account is `unlisted`, the app says how to get it listed again, because it can't
+  do that itself. If waiting doesn't help, the operator signs in as `writer` with the same
+  account and shares a new exchange with `droidspace share`. An existing conversation will do.
+  The next sync then goes on with the same consent.
+- If a newer manager gives a reason that the app doesn't know, the app names it and says to
+  try again later, and to update the app if that doesn't help.
 - If content changed and the source's time did not, it uses its own time and sets
   `revisionBasis` to `observed`.
 - After lost state, `connect` again. The next sync finds the last revision of each
@@ -232,6 +252,19 @@ These follow the [interface decisions](interfaces.md).
   readers have, so the owner sees which one it is. A report names up to 20. An item that
   was never shared is only counted, because its name could tell readers something that the
   owner didn't choose. Reasons stay in `status`, on Bob's computer.
+- Each report of a sync also says that the app shares by itself, and until when readers
+  should hear from it again: 48 hours after the sync, or two intervals if that is longer.
+  A sync that changes nothing says so again after about a day, so a quiet app doesn't look
+  dead. `status` shows the time as `nextReportBy`. If no sync runs, readers see after that
+  time that nobody knows whether the app still works. `share` and `disconnect` don't
+  promise anything.
+- If the owner's account runs the app, new records and most reports are refused once that
+  account [has shared nearly as much as readers can load](interfaces.md#if-the-owners-records-are-too-large).
+  So better give an app its own account with write access.
+- Reports add up. One every five minutes makes 288 a day, and an account reaches the limit of
+  50,000 records after about 173 days. Whoever runs the app can
+  [take back the old ones](interfaces.md#old-reports-of-an-app) with `droidspace withdraw reports`
+  before that. It needs a sign-in of its own and a review, so never give an app that sign-in.
 - An item that disappears is `unavailable` in `status` and counts as failed for as
   long as a shared copy exists, also after `disconnect` and `connect`. The app can't
   tell why it is gone, and says nothing about it in the Space. If the app's state was
@@ -243,15 +276,68 @@ These follow the [interface decisions](interfaces.md).
   newer one, and Droidspace refuses if that record is gone. `status` lists the item under
   `withdrawn`. It doesn't count as failed.
 
-If the very first record of an item gets no answer, the app looks at once whether it is
-there. If it isn't, the next sync tries again. If the app can't look either and finds
-no record later, nobody can tell a withdrawal from a record that never arrived. Then the
-item is under `withdrawn` too, and its reason says so.
+When somebody edits words out of an item at the source, the older version in the Space keeps them.
+Only the writer can take it back. Your app can tell its operator so: after it has shared something,
+`droidspace withdraw list --edited FIELDS` names
+[each item with such words](interfaces.md#take-back-only-words-that-were-edited-out), and the app's own
+sign-in can run it. Name the fields that hold what people write, not a state or a time. Show the item
+and the command, never the words. An empty list isn't proof that nothing is left: `unordered`,
+`notCompared` and `unidentified` say what could not be compared. An older Droidspace doesn't know the
+option and exits with 2.
 
-If a new version was shared at the moment of the withdrawal, it is still there. `sync` then
-exits with 1, and its `warning` has the command that the writer runs to take it back too.
+If a new version was shared at the moment of the withdrawal, it is still there. The app then can't
+tell whether somebody withdrew the item or only its older version, so it lists the item under
+`undecided`. `sync` exits with 1, and its `warning` has the command that the writer runs to take the
+new version back too.
 
-To bring a withdrawn item back, use `share` with that item. Nothing else does:
+### If the answer to a write is lost
+
+The connection can drop while the app sends a record. "It isn't there" then proves nothing: the
+request can still arrive, or somebody can have withdrawn the record since. If the app sent it
+again, a withdrawn item would come back by itself. So `src/lost.mjs` asks the log of the
+account's own server. Copy that file unchanged. A sync calls it before anything else about the
+item, and once more right before a write.
+
+If you write an app without the starter, keep these for each item, and save them before you send
+anything:
+
+| Keep                                                                  | Why                                                                         |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| The key of the last record that you know arrived                      | The next version names it, and if it is gone, somebody withdrew the item    |
+| The keys of records without an answer, and when you sent the last one | It can still arrive for ten minutes                                         |
+| `rev` from the preview of the first of them                           | Only a position from before the first write shows every withdrawal after it |
+| That the item was withdrawn, or that nobody can tell                  | No trace of that stays in the Space                                         |
+
+What the answers mean is in the table under [After a capture without an
+answer](interfaces.md#after-a-capture-without-an-answer). The starter follows it, and is simpler
+in two places. Where the table compares two times, the starter asks a person. And once a write is
+confirmed, it no longer asks about earlier ones of that item. If one of those arrives after all,
+more than ten minutes late, and after somebody withdrew the item, no run says so.
+
+- **It arrived:** the next sync goes on from it.
+- **It isn't there:** the item is `held` and counted as `remaining` for ten minutes, because the
+  request can still arrive. Until then the app decides nothing, also if the older version is gone.
+- **It never arrived in that time:** the next sync reads the item again and shares what the source
+  says now. Nobody has to do anything.
+- **Somebody withdrew it:** the item stays away, under `withdrawn`.
+- **Nobody can tell:** the item stays away, under `undecided`, and counted as `remaining`, also if the
+  source no longer lists it, so readers see that something waits. This happens if the server no longer has
+  that part of its log, or if an older version was withdrawn and the new one is there. The reason
+  has the command for a version that is, or can be, still there. If somebody withdrew the item, run
+  that command, and the next sync that finds this in the log lists the item under `withdrawn`. If
+  nobody did, `share` it by hand as below.
+
+With Droidspace 0.10.0-preview.17 or older, which has no `apps history`, every lost answer ends
+like the last case. So update Droidspace for the app's account first.
+
+Two things here are assumed, not proven. A server loses only the old end of its log: one that was
+restored from a backup can say that a withdrawn record never arrived. And no request arrives more
+than ten minutes after it was sent. If one brings back a withdrawn item within a day, the app
+still notices and says so, unless it had shared the item again in between.
+
+### Bring a withdrawn item back
+
+Use `share` with that item. Nothing else does:
 
 ```sh
 node bin.mjs --profile worker share tasks.json "$INSTALLATION" task-1
@@ -262,9 +348,12 @@ What was withdrawn is only in the app's state, because no trace of it stays in t
 Keep that file. If it is lost or damaged, the next `connect` and `sync` share every
 item in scope, also those that were withdrawn.
 
+### Run it
+
 One sync shares up to 20 items and exits with 1 if anything failed. Schedule it
-yourself. `sync --full` reads every item again, whatever its `stamp`. One profile
-follows one source.
+yourself. If two syncs are more than a day apart, give `connect` the hours between them,
+for example `--every 72`. It takes up to 168. `sync --full` reads every item again,
+whatever its `stamp`. One profile follows one source.
 
 To review a single item instead, use `share` with the source, the installation and the
 item's ID, without `connect`. Add `--message` and the ID of a project message to link

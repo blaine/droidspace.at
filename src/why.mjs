@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { recordId } from './collaboration.mjs'
+import { recordId, roleOnly } from './collaboration.mjs'
+import { formerWriters, incomplete } from './left-out.mjs'
 import { linkedToCommit } from './links.mjs'
 import { memoryAndState } from './memory.mjs'
 import { identity, reconstruct, ref } from './model.mjs'
@@ -118,7 +119,8 @@ function mapping(git) {
   return value
 }
 
-function history({ snapshot, revisions, omitted }, space, repository, oid) {
+function history(state, space, repository, oid) {
+  const { snapshot, revisions, omitted } = state
   const [thread, message, gitLink] = collectionsFor(space)
   if (snapshot.space !== space) throw Error('Unexpected Space.')
   const { records } = reconstruct(snapshot)
@@ -161,13 +163,16 @@ function history({ snapshot, revisions, omitted }, space, repository, oid) {
     const incomplete = !threadId || citationIds.includes(null) || replyToId === null
     const edges = { threadId, citationIds, replyToId, incomplete }
     if (row.collection === gitLink) return { ...base, ...edges, kind: 'gitLink', oid }
-    return { ...base, ...edges, kind: v.kind, speaker: v.speaker, text: v.text }
+    const { kind, speaker, text } = v
+    return { ...base, ...edges, kind, speaker, author: roleOnly, text }
   }
 
   return {
     space,
     repository,
     ...(omitted ? { omitted } : {}),
+    ...incomplete(state),
+    ...formerWriters(state),
     status: links.length ? 'linked' : 'no-exact-link',
     links: links.map(present),
     threads: records.filter((row) => linked.has(id(row))).map(present),
@@ -204,12 +209,12 @@ export async function why(args, account, config, { cwd, lenses } = {}) {
   // Transport snapshot checks current read access and verifies pinned edges.
   const project = account.open(space)
   // Without lenses, as from archaeology, this reads the conversations alone.
-  const { view, state } = lenses
+  const { view, state, cited } = lenses
     ? await memoryAndState(project, space, await lenses())
     : { state: await project.snapshot() }
   if (account.did !== did || config.space !== space || config.identifier !== identifier)
     throw Error('Project changed.')
   const found = history(state, space, repository, commit.oid)
-  const linked = view && linkedToCommit(view, repository, commit.oid)
+  const linked = view && linkedToCommit(view, repository, commit.oid, cited())
   return { ...result, history: { ...found, ...(linked && { linked }) } }
 }

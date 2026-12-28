@@ -3,6 +3,7 @@ import { fromAgent } from './transport.mjs'
 import { isValidDid } from '@atproto/syntax'
 import { SpaceManager } from '@atproto/lex-space'
 import { namespace } from './namespace.mjs'
+import { SpaceStopped } from './room.mjs'
 import {
   ProfileError,
   stagePair,
@@ -197,6 +198,8 @@ export async function beginRemote(
       } catch (error) {
         active()
         if (error instanceof ProfileError) throw error
+        // Another try gets the same answer, and the membership is not the reason.
+        if (error instanceof SpaceStopped) throw failure('stopped', error.message)
         if (invited && ['SpaceNotFound', 'Forbidden', 'NotMember'].includes(error?.error))
           throw failure(
             'membership',

@@ -75,6 +75,7 @@ async function mount(t, options = {}) {
       snapshot: { space, records },
       revisions: new Map([thread, target].map((r) => [identity(r), 'revision1'])),
     }),
+    requireRoom() {},
     publish: async (rows) => published.push(...rows),
   }
   async function run(r) {
@@ -104,6 +105,12 @@ async function mount(t, options = {}) {
 test('ask cites the selection, edits invalidate review, only approval writes', async (t) => {
   const { calls, published } = await mount(t)
   assert.equal(calls.length, 0)
+  const labels = [...document.querySelectorAll('fieldset label')]
+  assert.deepEqual(
+    labels.map((label) => label.firstChild.textContent),
+    ['Action', 'Recipient', 'Message'],
+  )
+  for (const label of labels) assert.equal(label.parentElement.className, 'ds-stack')
   await edit('select:has(option[value^="did:"])', repo)
   await edit('textarea', 'why?')
   await click('Preview')
@@ -118,6 +125,15 @@ test('ask cites the selection, edits invalidate review, only approval writes', a
   assert.equal(published[0].value.text, ' why now? ')
   assert.deepEqual(published[0].value.citations, [{ ...target, cid: 'revision1' }])
   assert.match(document.body.textContent, /Published/)
+})
+test('a reader without a name can be chosen by the whole account ID', async (t) => {
+  await mount(t, { handles: { [repo]: '', [me]: '' } })
+  const option = query(`option[value="${repo}"]`)
+  assert.equal(option.textContent, 'Unresolved account · ' + repo)
+  assert.match(
+    document.body.textContent,
+    new RegExp('Posting as Unresolved account · ' + me),
+  )
 })
 test('reply binds the question and suppresses mismatched previews', async (t) => {
   const { run, render, published } = await mount(t)
@@ -189,4 +205,17 @@ test('an uncertain publication consumes the preview and hides raw errors', async
   assert.equal(button('Approve'), undefined)
   assert.doesNotMatch(document.body.textContent, /sensitive details/)
   assert.match(document.body.textContent, /unconfirmed/)
+})
+test('a refusal by the owner’s limit gives its reason instead', async (t) => {
+  const { render } = await mount(t)
+  const reason = 'Nothing was shared. This account owns the Space.'
+  await render({
+    run: async () => {
+      throw new compiled.Refused(reason)
+    },
+  })
+  await edit('textarea', 'What changed?')
+  await click('Preview')
+  assert(document.body.textContent.includes(reason))
+  assert.doesNotMatch(document.body.textContent, /try again/)
 })

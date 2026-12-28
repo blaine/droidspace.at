@@ -64,9 +64,7 @@ author. The `when` condition identifies the source record format.
           "authorId": "by"
         }
       ],
-      "relations": [
-        { "each": "links", "kind": "cites", "target": "ref" }
-      ]
+      "relations": [{ "each": "links", "kind": "cites", "target": "ref" }]
     }
   ]
 }
@@ -121,13 +119,17 @@ checkout root. Substitute IDs and citations from your own results.
 ```sh
 bin/droidspace memory
 bin/droidspace memory --after "$NEXT"
+bin/droidspace memory --all
 bin/droidspace evidence reconnect
 bin/droidspace memory "$ID" --cid "$CID"
 bin/droidspace quote "$CITATION"
 ```
 
 - Browse pages contain up to 50 resources. Use `next` when present. Each
-  page is a new read, so restart browsing if the project changes.
+  page is a new read, so restart browsing to see what was added meanwhile. An item
+  that gets a newer copy between two pages keeps its place in the list.
+- The list leaves out [superseded copies](memory.md#tell-old-observations-from-new-ones)
+  and says how many. Add `--all` to list them too, on every page.
 - Evidence searches locally in the authorized projection. It normalizes
   case and Unicode, matches all terms in one passage and favors exact
   identifiers. It returns up to 20 excerpts and an `outcome` that separates
@@ -202,10 +204,27 @@ The existing bb conversation reader and its recall ranking remain separate.
   The remaining paths start at each array element. Omit `each` for a single
   mapping relative to the root, such as
   `{"field":"summary","anchor":"uuid","text":"summary"}`.
-  Passage order follows the mapping list and then the source array.
+  Passage order follows the mapping list, then the times below if a mapping names them, and
+  then the source array.
 - Select a durable source ID as `anchor`. Every `(field, anchor)` pair must
   be unique within a record. Passage text is preserved verbatim. Optional
   `authorId` records a source attribution for that passage.
+- Optional `createdAt` and `updatedAt` select when a passage was written and when it last
+  changed, such as `"updatedAt": "editedAt"`. Readers see them beside the words. The rows of
+  one passage mapping then stand in the order in which they were written, or last changed if
+  you don't name `createdAt`. Every row needs a UTC date and time there. If the source has
+  only one time for the whole item, leave these out and use `revision`. A Droidspace from
+  before these two properties refuses the whole mapping, so update every reader first.
+- To share names of writers, give them passages of their own, so that a choice can hold them
+  back. **Never put a name into `authorId`**, which no choice holds back. Two field names have
+  a meaning for this in every lens, and readers show them beside the words of the writer:
+  - `authorName`, with the writer's `authorId` as its `anchor`. To name the writer of one
+    passage only, use the anchor of that passage.
+  - `authorLabel`, for the label of an app, with the anchor and the `authorId` of the
+    passage that it belongs to.
+
+  A search for words leaves both out.
+
 - Each relation `target` selects an object containing exactly `space`,
   `repo`, `collection`, `rkey` and `cid` strings in AT Protocol format.
   The application supplies the complete reference. A relationship can
@@ -214,7 +233,9 @@ The existing bb conversation reader and its recall ranking remain separate.
   mismatch leaves the edge unresolved. A claim that two records are related
   remains the writer's claim.
 - State what the view loses in `losses`, including excluded fields and
-  missing semantics. Unselected data stays in the original record. Anyone
+  missing semantics. An opened record says that something is left out, and
+  [its mapping lists it](memory.md#see-what-a-mapping-leaves-out).
+  Unselected data stays in the original record. Anyone
   able to read that record may have access to those fields through another
   client. A lens provides no field-level access control.
 
@@ -229,16 +250,16 @@ A missing, malformed, duplicate or oversized selection omits the whole
 record. The reader continues with other records. The envelope and selected
 fields are checked independently of the publisher's full Lexicon.
 
-| Item | Limit |
-| --- | --- |
-| Lenses per document | 32 |
-| Path or format string | 512 UTF-8 bytes |
-| Loss descriptions | 1–8 strings, up to 256 UTF-8 bytes each |
-| Passage and relation mappings per lens | 1–16 and 0–8 respectively |
-| Passages and relations per record | 1–256 and 0–64 respectively |
-| Title | 1,024 UTF-8 bytes |
-| Anchor, actor, revision and author ID | 512 UTF-8 bytes each |
-| Selected record strings combined | 64 KiB, including text and pinned target fields |
+| Item                                   | Limit                                           |
+| -------------------------------------- | ----------------------------------------------- |
+| Lenses per document                    | 32                                              |
+| Path or format string                  | 512 UTF-8 bytes                                 |
+| Loss descriptions                      | 1–8 strings, up to 256 UTF-8 bytes each         |
+| Passage and relation mappings per lens | 1–16 and 0–8 respectively                       |
+| Passages and relations per record      | 1–256 and 0–64 respectively                     |
+| Title                                  | 1,024 UTF-8 bytes                               |
+| Anchor, actor, revision and author ID  | 512 UTF-8 bytes each                            |
+| Selected record strings combined       | 64 KiB, including text and pinned target fields |
 
 Selected strings must be well-formed Unicode and contain at least one
 non-whitespace character. Bump the lens version when changing interpretation.

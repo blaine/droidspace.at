@@ -1,7 +1,6 @@
-import { createIdentityResolver } from '@atproto-labs/identity-resolver'
-import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
 import { NodeOAuthClient } from '@atproto/oauth-client-node'
 import { bounded } from '../src/bounded.mjs'
+import { identityLookup } from '../src/identities.mjs'
 import { loginTarget, targetSpace, verifyGrant } from '../src/profile.mjs'
 import { isIP } from 'node:net'
 import { isValidHandle, isValidDid } from '@atproto/syntax'
@@ -131,22 +130,17 @@ export function createOAuth(origin, testing = {}) {
   )
     throw Error('Expected local test directory')
   const safe = createSafeFetch({ ssrfProtection: !local, responseMaxSize: 2 * 1024 * 1024 })
-  const limited = bounded(safe)
-  async function guarded(input, init) {
+  const guard = (fetch) => async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input)
     if (!local && (!publicOrigin(url.origin) || url.username || url.password || url.hash))
       throw Error('Invalid discovery URL')
-    const response = await limited(input, { ...init, redirect: 'error' })
+    const response = await fetch(input, { ...init, redirect: 'error' })
     if (!local && response.ok && url.pathname === '/.well-known/oauth-authorization-server')
       checkEndpoints(await response.clone().json(), url.origin)
     return response
   }
-  const resolver = createIdentityResolver({
-    fetch: guarded,
-    handleResolver: createHandleResolverNode({ fetch: guarded }),
-  })
-  const resolve = (identifier) =>
-    resolver.resolve(identifier, { signal: AbortSignal.timeout(3500) })
+  const guarded = guard(bounded(safe))
+  const resolve = identityLookup({ limit: 3500, wrap: guard, local })
   function metadata(url) {
     if (url.origin !== origin || !url.pathname.startsWith(prefix) || url.href.length > 6000)
       return null

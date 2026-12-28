@@ -48,6 +48,28 @@ export function readPolicy(value?: unknown): FilterPolicy {
   }
 }
 
+const strictness: Record<FilterMode, number> = { share: 0, redact: 1, skip: 2 }
+/** The kinds that `to` lets more of through than `from`, each with its mode in `from`. */
+export function looserThan(from: Partial<FilterPolicy>, to: FilterPolicy) {
+  const kinds = filterKinds.filter(
+    (kind) => from[kind] && strictness[from[kind]] > strictness[to[kind]],
+  )
+  return Object.fromEntries(
+    kinds.map((kind) => [kind, from[kind]]),
+  ) as Partial<FilterPolicy>
+}
+/** For each kind the strictest mode that one of these has. */
+export function strictest(policies: Partial<FilterPolicy>[]) {
+  const all: Partial<Record<FilterKind, FilterMode>> = {}
+  for (const policy of policies)
+    for (const kind of filterKinds) {
+      const mode = policy[kind]
+      const now = all[kind]
+      if (mode && (!now || strictness[mode] > strictness[now])) all[kind] = mode
+    }
+  return all as Partial<FilterPolicy>
+}
+
 export const listKinds = (kinds: readonly unknown[]) =>
   filterKinds
     .filter((kind) => kinds.includes(kind))

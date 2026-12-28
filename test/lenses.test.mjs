@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compileLenses, loadLenses } from '../src/lenses.mjs'
+import { compileLenses, faultOf, loadLenses } from '../src/lenses.mjs'
 
 const spec = {
   collection: 'org.example.lab.report',
@@ -66,6 +66,52 @@ test('snapshot envelope gates on $type and projection preserves source anchors a
   result.relations[0].target.rkey = 'tampered'
   assert.deepEqual(project(report).losses, ['Attachments omitted'])
   assert.equal(target.rkey, 'outage')
+})
+
+test('a record that a mapping cannot read names the field, and never what is in it', () => {
+  const lens = compile()
+  const fault = (change) => {
+    const row = structuredClone(report)
+    change(row)
+    assert.equal(lens.project(row), null)
+    return faultOf(lens, JSON.stringify(row))
+  }
+  const secret = 'Private words '
+  for (const [change, expected] of [
+    [(r) => (r.$type = 'org.example.other'), '$type must be org.example.lab.report'],
+    [(r) => (r.format = secret), 'format must be "report/1"'],
+    [(r) => delete r.format, 'format is missing'],
+    [(r) => delete r.meta, 'meta.title is missing'],
+    [(r) => (r.meta.title = ' '), 'meta.title is empty'],
+    [(r) => (r.meta.title = secret.repeat(99)), 'meta.title is longer than 1024 bytes'],
+    [(r) => (r.meta.by = 7), 'meta.by is not text'],
+    [(r) => (r.sections = { a: secret }), 'sections is not a list'],
+    [(r) => delete r.sections[1].body, 'sections[1].body is missing'],
+    [(r) => (r.sections[1].by = null), 'sections[1].by is not text'],
+    [(r) => (r.sections[1] = secret), 'sections[1].id is missing'],
+    [
+      (r) => (r.sections[1].id = 'first'),
+      'sections[1].id is the same as in an earlier entry',
+    ],
+    [(r) => (r.sections = []), 'none of the parts that readers see is there: sections'],
+    [(r) => delete r.links[0].ref.cid, 'links[0].ref is not a whole reference'],
+    [(r) => (r.links[0].ref.cid = secret), 'links[0].ref is not a whole reference'],
+    [
+      (r) => (r.sections = Array(300).fill(r.sections[0])),
+      'sections has more than 256 entries',
+    ],
+    [
+      (r) =>
+        (r.sections = ['a', 'b'].map((id) => ({ id, body: 'x'.repeat(40000), by: 'y' }))),
+      'sections[1].body takes the text over 64 KiB',
+    ],
+  ])
+    assert.equal(fault(change), expected)
+  assert.equal(faultOf(lens, JSON.stringify(report)), null)
+  const twice = JSON.stringify(report).replace('{', '{"format":"report/1",')
+  assert.equal(faultOf(lens, twice), 'a property is there twice')
+  for (const json of ['null', '[]', '"text"'])
+    assert.equal(faultOf(lens, json), 'it is not a JSON object')
 })
 
 test('a minimal mapping handles singleton fields, exact integer guards and independent anchors per field', () => {
@@ -300,6 +346,7 @@ test('the documented lens and sample work through the offline CLI without creden
     const bad = cli(input)
     assert.equal(bad.status, 2)
     assert.match(bad.stderr, /No matching projection/)
-    assert.equal(bad.stdout, '')
+    // Only the reason for programs, nothing from the sample.
+    assert.deepEqual(JSON.parse(bad.stdout), { refused: bad.stderr.trim() })
   }
 })

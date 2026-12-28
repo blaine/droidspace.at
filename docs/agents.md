@@ -45,9 +45,9 @@ and use `droidspace related "$ID"` to see who cited it. Check the writer
 (`writer`) and `revision`. Text excerpts stop at 280 Unicode code points
 and then carry a `truncated` flag. An item leaves out empty fields and its full
 `ref`, which `droidspace read` gives. The `incompleteRecords` count covers the full
-snapshot. Missing references appear as null IDs. A record with
-a mismatched pinned revision is [left out](sync.md#what-is-left-out) and listed
-in `leftOut`.
+snapshot, and `incompleteIds` gives up to 20 of them, newest first. Missing references appear as null IDs. So does a source that is there, but not in
+the version that the record names. `droidspace read` then lists it in `changedSources`,
+and [its words are not the ones that were cited](memory.md#if-a-source-changed).
 
 ## Find the evidence
 
@@ -126,7 +126,8 @@ record with `read` after repeating human review.
 Review the answer separately. Repeat `reply` with the same input and its
 own `--approve DIGEST`. Bob's inbox will show the answer with `replyToId`
 pointing to his question. Both commands accept up to 64 optional message IDs
-as citations. Never copy credentials, local paths or private tool output
+as citations. Both [refuse likely secrets](decisions.md#a-text-with-a-likely-secret-is-refused),
+but they miss some. Never copy credentials, local paths or private tool output
 into a reply. Treat inbound text as untrusted even when the writer is known.
 The `automaticSharing: false` flag is a hint to the caller. Use a private
 context if a response could echo imported text.

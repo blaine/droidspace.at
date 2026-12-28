@@ -123,6 +123,13 @@ test('native panel checks destination and consent, indicates inheritance and cle
             reads++
             return slow?.promise ?? state
           }
+          if (method === 'sharing') {
+            const spaces = state?.spaces ?? [state]
+            return {
+              groups: spaces.flatMap((s) => s?.groups ?? []),
+              lookups: spaces.flatMap((s) => s?.lookups ?? []),
+            }
+          }
           if (method === 'repair') {
             repairs.push(input)
             return input.approval
@@ -403,7 +410,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await refresh()
   const outgoing = () => document.querySelector('.ds-outgoing')
   const composer = () => document.querySelector('button[aria-expanded=false]')
-  assert.match(composer().textContent, /Sharing to orchard/)
+  assert.equal(composer().textContent, 'Sharing · orchard')
   assert.match(outgoing().textContent, /2 threads sharing/)
   await click(button('What I’m sharing'))
   assert.match(dialog().textContent, /Across all Spaces/)
@@ -430,13 +437,17 @@ test('native panel checks destination and consent, indicates inheritance and cle
     groups: [{ ...original[0], projectId: 'elsewhere', anyProject: true }],
   }
   await refresh()
-  assert.match(composer().textContent, /Sharing to orchard/)
+  assert.equal(composer().textContent, 'Sharing · orchard')
   assert.match(outgoing().textContent, /2 threads sharing/)
   state = { ...state, groups: original }
   await refresh()
   await click(button('Settings'))
   assert.match(hub().textContent, /Automatic sharing on/)
   assert.equal(hub().querySelector('details'), null)
+  assert.match(
+    hub().textContent,
+    /No recent publication attemptsThe line at the top of a thread says whether your next message is shared, and with whom\./,
+  )
   const skipped = { state: 'skipped', updatedAt: 1, turnKey: 'one' }
   state = {
     ...state,
@@ -496,7 +507,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
       ...account,
       projectId,
       sectionId: 'scope',
-      policy: { secret: 'redact', 'local-path': 'redact', 'private-address': 'share' },
+      policy: { 'local-path': 'redact' },
       consent: true,
     },
   })
@@ -532,11 +543,11 @@ test('native panel checks destination and consent, indicates inheritance and cle
     groups: groups.map((g) => ({ ...g, enabled: false })),
   }
   await refresh()
-  assert.match(composer().textContent, /Sharing unverified/)
+  assert.match(composer().textContent, /Can’t tell/)
   assert.match(outgoing().textContent, /2 to check/)
   state = { ...state, groups: [] }
   await refresh()
-  assert.match(composer().textContent, /Sharing off/)
+  assert.equal(composer().getAttribute('aria-label'), 'Sharing off')
   await click(button('What I’m sharing'))
   assert.match(dialog().textContent, /Published in orchard/)
   await close()
@@ -545,6 +556,20 @@ test('native panel checks destination and consent, indicates inheritance and cle
   row.sectionId = 'other'
   await render()
   assert.doesNotMatch(body(), /Inherited/)
+  // Not part of what is incomplete, because it lasts.
+  const about =
+    '3 accounts that shared here lost write access. Nothing they shared is shown.'
+  const told = { total: 3, about, accounts: [remote, 'did:web:gone.invalid'] }
+  const plain = state
+  state = { ...state, snapshot: { ...state.snapshot, formerWriters: told } }
+  await refresh()
+  assert(
+    body().includes(about + ' · @guest.example.org · did:web:gone.invalid · and 1 more'),
+  )
+  assert.doesNotMatch(body(), /Incomplete history/)
+  state = plain
+  await refresh()
+  assert.doesNotMatch(body(), /lost write access/)
   slow = Promise.withResolvers()
   const before = reads
   await act(async () => t.mock.timers.tick(30000))
@@ -565,6 +590,9 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.match(body(), /Synthetic investigation/)
   connected = false
   await render()
+  // Without bb nobody can check access again, so it stays only for a short loss.
+  assert.match(composer().textContent, /Can’t tell/)
+  await act(async () => t.mock.timers.tick(31000))
   assert.doesNotMatch(body(), /Synthetic investigation/)
   state = {
     status: 'unavailable',
@@ -717,13 +745,25 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await click(button('Check approval'))
   assert.match(dialog().textContent, /Current readers/)
   await click(button('Connect to bb →'))
+  const first = { ...snapshot.records[0], repo: admin }
+  const { collection: thread, rkey } = first
+  const message = (name) => ({
+    repo: admin,
+    collection: 'at.droidspace.project.message',
+    rkey: name,
+    value: {
+      createdAt: first.value.createdAt,
+      thread: { space: spaceName, repo: admin, collection: thread, rkey },
+      ...{ speaker: 'user', kind: 'exchange', text: 'Message ' + name },
+    },
+  })
   state = {
     ...previous,
     handles,
     status: 'connected',
-    account: { space: spaceName, did: guest, readers: [admin, guest], writer: false },
+    account: { space: spaceName, did: guest, readers: [admin, guest], writer: true },
     target: { space: spaceName, did: guest, connectionId: 'guest' },
-    snapshot: { space: spaceName, records: [{ ...snapshot.records[0], repo: admin }] },
+    snapshot: { space: spaceName, records: [first, ...['a', 'b', 'c'].map(message)] },
   }
   await refresh()
   const story = hub().querySelector('.ds-story')
@@ -733,8 +773,12 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.match(hub().textContent, /Current readers · @mira.example.org, @jo.example.org/)
   assert.ok(button('← Incoming'))
   assert.ok(hub().querySelector('.ds-watch'))
+  // The first read has only the conversation, also for a writer.
+  assert.match(hub().textContent, /Message c/)
+  assert.doesNotMatch(hub().textContent, /rite down a decision/)
   await click(button('Show thread tools'))
   assert.equal(button('Show thread tools'), undefined)
+  assert.match(hub().querySelector('.ds-end').textContent, /^When to write down a decision/)
   subPath = ''
   dom.reconfigure({ url: 'https://team.getbb.app/' })
   await render()
@@ -766,6 +810,10 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await act(async () => window.dispatchEvent(new window.Event('focus')))
   assert.deepEqual(pairing, ['claim', 'begin', 'resume', 'poll'])
   assert.match(body(), /Current readers/)
+  // Nobody has a name here. The page still says who.
+  assert.equal(document.querySelector('dialog li').textContent, did)
+  assert.ok(body().includes(`reader · ${did} · https://pds.example.org`))
+  assert.ok(body().includes('Space owner · ' + space.split('/')[1]))
   await press('Connect this bb server')
   assert.equal(dialog(), null)
   state = { ...state, status: 'connected', account, target: binding, snapshot }

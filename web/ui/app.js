@@ -1,7 +1,8 @@
 import { sourcePanel } from './sources.js'
 import { renderExplorer } from './explorer.js'
-import { renderHistory } from './history.js'
+import { messagesOf, renderHistory } from './history.js'
 import { landscape } from './landscape.js'
+import { hiding, renderHides, showRest } from './removal.js'
 
 document.head.append(
   Object.assign(document.createElement('link'), {
@@ -77,9 +78,17 @@ function alertUser(text) {
   $('#alerts').textContent = text
   if (text) $('#alerts').scrollIntoView({ block: 'nearest' })
 }
+// A button is disabled while it works, and so it loses the focus. If it opened a dialog, it
+// gets the focus back after that.
+let opener
+dialog.addEventListener('close', () => {
+  const now = document.activeElement
+  if (!now || now === document.body || dialog.contains(now)) opener?.focus()
+})
 async function run(fn) {
   if (busy) return
   busy = true
+  opener = document.activeElement
   const controls = [...document.querySelectorAll('button:enabled')]
   controls.forEach((b) => (b.disabled = true))
   alertUser('')
@@ -99,6 +108,30 @@ async function run(fn) {
     controls.forEach((b) => (b.disabled = false))
   }
 }
+// An answer in two lines. The first is what a page needs at once. `rest` is a promise of
+// the second.
+async function inTwo(response) {
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  async function more() {
+    const { done, value } = await reader.read()
+    text += decoder.decode(value, { stream: !done })
+    return !done
+  }
+  let end
+  while ((end = text.indexOf('\n')) < 0)
+    if (!(await more())) throw Error('Incomplete answer')
+  const first = JSON.parse(text.slice(0, end))
+  const rest = (async () => {
+    text = text.slice(end + 1)
+    while (await more());
+    return JSON.parse(text)
+  })()
+  // Whoever needs only the first line leaves this one alone.
+  rest.catch(() => {})
+  return { ...first, rest }
+}
 async function api(path, body, signal) {
   const session = state
   if (['switch', 'logout', 'confirm'].includes(path)) {
@@ -117,7 +150,8 @@ async function api(path, body, signal) {
         }
       : {}),
   })
-  const result = await response.json()
+  const result =
+    path === 'history' && response.ok ? await inTwo(response) : await response.json()
   if (signal?.aborted || session !== state) throw Error('Session changed')
   if (
     response.status === 401 ||
@@ -127,7 +161,13 @@ async function api(path, body, signal) {
     expire()
   }
   if (!response.ok)
-    throw { publicMessage: result.error || 'Request failed. Refresh to verify access.' }
+    throw {
+      publicMessage: result.error || 'Request failed. Refresh to verify access.',
+      // The server takes no more requests for now, or the Space has stopped until its owner
+      // makes room. That says nothing about access.
+      wait: response.status === 503,
+      review: response.status === 409,
+    }
   return result
 }
 function copy(label, text, cls = '') {
@@ -154,24 +194,27 @@ function showDialog(title, ...children) {
   dialog.replaceChildren(stack(heading, ...children))
   dialog.showModal()
 }
-function review(title, fn, ...children) {
+// `action` names the button if it says more than the title.
+function review(title, fn, children, action = title) {
   const cancel = button('Cancel', () => dialog.close())
-  showDialog(
-    title,
-    ...children,
-    line(
-      cancel,
-      button(
-        title,
-        () => {
-          dialog.close()
-          run(fn)
-        },
-        'primary',
-      ),
+  const actions = el(
+    'div',
+    'line review-actions',
+    cancel,
+    button(
+      action,
+      () => {
+        dialog.close()
+        run(fn)
+      },
+      'primary',
     ),
   )
-  cancel.focus()
+  showDialog(title, ...children, actions)
+  cancel.focus({ preventScroll: true })
+  // Opening it scrolls to whatever can be focused first. A long review begins at its top.
+  dialog.scrollTop = 0
+  showRest(dialog, actions, { el })
 }
 // A link may suggest a short project key. Never take the account, service,
 // permissions or consent from it. Mixed fragments retain normal invitation handling.
@@ -684,7 +727,7 @@ function login(initial = 0, webOnly = false) {
       small(
         entry.role === 'reader'
           ? 'You can read shared history.'
-          : 'Read history here and contribute in bb. Your own threads stay private until you choose to share.',
+          : 'Read history here and contribute in bb. Your own threads stay private until sharing is turned on for them.',
       ),
     )
     try {
@@ -724,7 +767,7 @@ function login(initial = 0, webOnly = false) {
       : i === 2 && pairingChoice
         ? 'Review in bb setup →'
         : 'Continue to your PDS →'
-    dynamic.replaceChildren(
+    const parts = [
       ...(pairingChoice && i === 2
         ? []
         : [demo ? field('Demo account', service) : service.area]),
@@ -748,7 +791,8 @@ function login(initial = 0, webOnly = false) {
                 : 'For earlier previews, use the full Space URI. Otherwise use the project key.',
             ),
           ]),
-    )
+    ]
+    dynamic.replaceChildren(...parts.filter((part) => part != null))
   }
   service.onchange = () => switchTo(mode)
   switchTo(invitation ? 2 : initial)
@@ -841,8 +885,10 @@ async function preview(member, access) {
   const did = result.change.member
   const current = result.roster.find((m) => m.did === did)
   const before = current ? (current.write ? 'writer' : 'reader') : 'no access'
+  const title =
+    access === 'none' ? 'Remove member' : result.hides ? 'Make reader' : 'Confirm access'
   review(
-    access === 'none' ? 'Remove member' : 'Confirm access',
+    title,
     async () => {
       await mutate('confirm', { approval: result.approval }, 'Membership updated')
       if (access === 'none' || state.account?.space !== result.space) return
@@ -862,11 +908,15 @@ async function preview(member, access) {
         button('Done', () => dialog.close()),
       )
     },
-    el('strong', '', result.handle || accountName(did)),
-    code(did),
-    el('strong', '', before + ' → ' + (access === 'none' ? 'no access' : access)),
-    small(spaceName(result.space)),
-    note(result.notice),
+    [
+      el('strong', '', result.handle || accountName(did)),
+      code(did),
+      el('strong', '', before + ' → ' + (access === 'none' ? 'no access' : access)),
+      small(spaceName(result.space)),
+      ...renderHides(result.hides, { el, small, accountName }),
+      note(result.notice),
+    ],
+    title + hiding(result.hides),
   )
 }
 function memberRow(m) {
@@ -975,7 +1025,7 @@ function setup() {
       el('summary', '', 'Set up with an agent'),
       stack(
         small(
-          'Paste into a private agent thread on your bb server. Includes account and Space details. You approve installation and sign in separately.',
+          'Paste into a private agent thread on your bb server. Includes account and Space details. Installation and sign-in each ask for a confirmation of their own.',
         ),
         copy('Copy agent instructions', prompt, state.setupLink ? '' : 'primary'),
         el(
@@ -1025,34 +1075,25 @@ let openRecord = () => {}
 function historyPanel() {
   const session = state
   const body = stack()
-  const heading = el('h2', '', 'Project history')
-  const panel = card(heading, body)
+  const panel = card(el('h2', '', 'Search this Space'), body)
   panel.classList.add('ds-history')
-  let controller, checkTimer
+  let controller, checkTimer, checkAt
   function clear(reason = 'Project view closed.') {
     clearTimeout(checkTimer)
     controller?.abort()
-    body.replaceChildren(
-      small(reason),
-      line(
-        button('Open history', () => load('history')),
-        button('Explore project memory', () => load('memory')),
-      ),
-    )
+    body.replaceChildren(small(reason), line(button('Open again', () => load())))
   }
   clearHistory = clear
   openRecord = (id) => {
     panel.scrollIntoView?.()
-    return load('memory', '', '', id)
+    return load(id)
   }
-  async function load(mode = 'history', query = '', kind = '', record) {
+  async function load(record) {
     if (document.hidden || session !== state) return
     clear()
     controller = new AbortController()
     const { signal } = controller
-    const exploring = mode === 'memory'
-    heading.textContent = exploring ? 'Project memory' : 'Project history'
-    body.replaceChildren(small('Checking access and loading ' + mode + '…'))
+    body.replaceChildren(small('Checking access and loading what was shared here…'))
     const roster = (members) =>
       JSON.stringify(members.map((m) => [m.did, m.read, m.write]).sort())
     async function read(path, body = {}) {
@@ -1069,58 +1110,76 @@ function historyPanel() {
         throw Error('Access changed')
       return data
     }
+    function schedule(wait = Math.max(0, checkAt - performance.now())) {
+      clearTimeout(checkTimer)
+      checkTimer = setTimeout(check, wait)
+    }
+    function checkLater() {
+      checkAt = performance.now() + 30000
+      schedule(30000)
+    }
     async function check() {
+      // Until this one ends, no other is due.
+      checkAt = undefined
       try {
         await read('access')
-        if (!signal.aborted) checkTimer = setTimeout(check, 30000)
-      } catch {
-        if (!signal.aborted) expire()
+        if (!signal.aborted) checkLater()
+      } catch (error) {
+        if (signal.aborted) return
+        // Without a check, nothing stays on the page.
+        if (error.wait) clear(error.publicMessage)
+        else expire()
       }
     }
-    // Only one read runs at a time, so the access check waits for this one,
-    // which checks the same things.
+    // Only one read runs at a time, so an access check that is due waits for this one.
+    // Nothing else moves it, or repeating this could put it off for as long as someone
+    // likes.
     async function ask(citation) {
       clearTimeout(checkTimer)
       try {
-        return (await read('quote', { citation })).found
+        const { found, incomplete } = await read('quote', { citation })
+        return found ?? (incomplete && { incomplete })
+      } catch (error) {
+        if (!signal.aborted && error.wait) clear(error.publicMessage)
+        throw error
       } finally {
-        if (!signal.aborted) checkTimer = setTimeout(check, 5000)
+        if (!signal.aborted && checkAt !== undefined) schedule()
       }
     }
     try {
-      const data = await read(mode)
+      const data = await read('history')
       if (signal.aborted || document.hidden || session !== state) return
       body.replaceChildren(
+        renderExplorer({
+          ...data.memory,
+          resources: messagesOf(data),
+          rest: data.rest,
+          record,
+          ask,
+          accountName,
+          unread: data.shared === null,
+          browse: (page) =>
+            renderHistory(data, { el, button, small, stack, accountName, ...page }),
+        }),
         el(
           'div',
           'tools',
-          exploring
-            ? button('Back to history', () => load('history'))
-            : button('Explore project memory', () => load('memory')),
-          button('Reload ' + mode, () => load(mode)),
-          button('Close ' + mode, () => clear()),
+          button('Reload', () => load()),
+          button('Close', () => clear()),
         ),
-        exploring
-          ? renderExplorer({ ...data, initial: query, kind, record, ask })
-          : renderHistory(data, {
-              el,
-              button,
-              small,
-              stack,
-              input,
-              field,
-              accountName,
-              explore: (text, kind) => load('memory', text, kind),
-            }),
       )
       if (record) {
         panel.scrollIntoView?.()
         body.querySelector('.mx-reader h3')?.focus({ preventScroll: true })
       }
-      checkTimer = setTimeout(check, 30000)
-    } catch {
+      checkLater()
+    } catch (error) {
       if (!signal.aborted)
-        clear('Could not load ' + mode + '. Refresh the project to check access.')
+        clear(
+          error.wait || error.review
+            ? error.publicMessage
+            : 'Could not load this Space. Refresh the project to check access.',
+        )
     }
   }
   clear()
@@ -1253,11 +1312,13 @@ function project() {
                   review(
                     'Create Space',
                     () => mutate('create', { space: account.space }, 'Space created'),
-                    small(
-                      'You’ll be the owner. Verify the account and key before creating this private project.',
-                    ),
-                    small(accountName(account.identifier)),
-                    small(spaceName(account.space)),
+                    [
+                      small(
+                        'You’ll be the owner. Verify the account and key before creating this private project.',
+                      ),
+                      small(accountName(account.identifier)),
+                      small(spaceName(account.space)),
+                    ],
                   ),
                 'primary',
               )
@@ -1320,6 +1381,7 @@ function project() {
   view.replaceChildren(
     stack(
       title,
+      historyPanel(),
       actual === 'reader'
         ? note(
             'You have read-only access. Ask the owner to grant write access before sharing from bb.',
@@ -1329,7 +1391,6 @@ function project() {
               'Your invitation requested read-only access. The roster allows writing, but setup will use reader permissions.',
             )
           : null,
-      historyPanel(),
       sources?.panel,
       el(
         'div',

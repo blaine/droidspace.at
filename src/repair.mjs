@@ -4,9 +4,8 @@ import {
   NodeOAuthClient,
   buildAtprotoLoopbackClientMetadata,
 } from '@atproto/oauth-client-node'
-import { createIdentityResolver } from '@atproto-labs/identity-resolver'
-import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
 import { extractPdsUrl } from '@atproto/did'
+import { identityLookup } from './identities.mjs'
 import { remoteFetch } from './profile.mjs'
 
 const lxm = 'com.atproto.space.notifyRepoUpdate'
@@ -27,11 +26,7 @@ function memory() {
 }
 
 async function authorityUrl(owner, signal) {
-  const resolver = createIdentityResolver({
-    fetch: remoteFetch,
-    handleResolver: createHandleResolverNode({ fetch: remoteFetch }),
-  })
-  const info = await resolver.resolve(owner, { signal, noCache: true })
+  const info = await identityLookup({ limit: 10000 })(owner, { signal, noCache: true })
   if (info.did !== owner) throw Error()
   const url = new URL(extractPdsUrl(info.didDoc))
   if (url.protocol !== 'https:' || url.username || url.password) throw Error()

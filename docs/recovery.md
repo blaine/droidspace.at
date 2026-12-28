@@ -80,7 +80,10 @@ revision pins. Missing threads, replies and citations appear as gaps.
 The reader strips pins after online validation. For missing replies or
 citations their original pins cannot be recovered, so source CIDs that
 cannot be recomputed are counted in uncheckedCids and listed by reconstruct.
-The `omitted` field counts records excluded by the reader during validation. A zero
+The `omitted` field counts records excluded by the reader during validation, writers
+who could not be read, and records that name a version of a message that isn't there,
+because nobody could verify those offline. If writers are missing, the preview of an export says why in `incomplete`,
+so export again later. The archive itself keeps only the count. A zero
 count and no gaps cannot establish completeness. Discovery may lag, and
 unreferenced missing records, earlier versions, Git objects and deleted
 or inaccessible repositories are outside the snapshot.

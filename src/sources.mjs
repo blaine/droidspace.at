@@ -5,9 +5,18 @@ import { l } from '@atproto/lex-schema'
 import { identity, ref } from './model.mjs'
 import { collections } from './wire.mjs'
 import { recordId } from './collaboration.mjs'
-import { UsageError } from './commands.mjs'
-import { unproven, retryable } from './refusal.mjs'
-import { absent, omission, taken } from './left-out.mjs'
+import { open, search } from './signpost.mjs'
+import { unproven, UsageError } from './refusal.mjs'
+import { refuseKeys } from './secrets.mjs'
+import {
+  absent,
+  incomplete,
+  formerWriters,
+  inconclusive,
+  omission,
+  outOfReach,
+  taken,
+} from './left-out.mjs'
 
 const id = /^[a-f0-9]{64}$/
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -103,6 +112,19 @@ export async function visitSources(
   return { result, omitted, byTarget, members, foreign }
 }
 
+// A connector's list has nothing that an app shared, which readers can't see from an empty
+// or short one.
+function beyond(name, total, selector) {
+  const how =
+    selector === undefined
+      ? 'with: droidspace memory'
+      : id.test(selector)
+        ? open(selector)
+        : search(selector)
+  const none = total ? '' : ', and nothing there matches'
+  return `This list has only what the built-in ${name} connector shared${none}. An app can have shared the same item in its own form. Look for that ${how}`
+}
+
 // A record is an importer's statement. A second writer may describe the same
 // source differently. Never coalesce writers or choose a winner by arrival time.
 export function connector({
@@ -121,7 +143,7 @@ export function connector({
   async function list(project, space, selector) {
     const items = []
     let total = 0
-    const { omitted } = await visitSources(
+    const { result, omitted } = await visitSources(
       project,
       space,
       [adapter],
@@ -131,14 +153,18 @@ export function connector({
         if (items.length < 20) items.push(item)
       },
     )
-    const note = `No record from the ${name} connector matches. An app may have shared the same item in its own form, so search with evidence too.`
+    const lacking = incomplete(result)
+    const about = beyond(name, total, selector)
+    const note = total ? about : inconclusive(lacking, about)
     return {
       ...envelope(space),
+      ...lacking,
+      ...formerWriters(result),
       items,
       total,
       omitted,
       truncated: total > items.length,
-      ...(!total && { note }),
+      ...((!total || !selector) && { note }),
     }
   }
 
@@ -158,11 +184,10 @@ export function connector({
     const project = account.open(space)
     if (op === 'list' && args.length <= 2) return list(project, space, selector)
     if (op === 'resolve' && args.length === 2 && id.test(selector)) {
-      const { items, omitted } = await list(project, space, selector)
-      const item = items.find((x) => x.id === selector)
-      if (!item && omitted)
-        throw retryable(new UsageError('Shared source record unavailable.'))
-      check(item, 'Shared source record unavailable.')
+      const found = await list(project, space, selector)
+      const item = found.items.find((x) => x.id === selector)
+      if (!item)
+        throw outOfReach(new UsageError('Shared source record unavailable.'), found)
       const live = await unproven(() => resolve(item, options))
       return { ...envelope(space), live, linkId: selector }
     }
@@ -185,9 +210,7 @@ export function connector({
     )
     const reason = !row && absent(result, { id: message })
     if (reason) throw reason
-    if (!row && result.omitted)
-      throw retryable(new UsageError('Shared message unavailable.'))
-    check(row, 'Shared message unavailable.')
+    if (!row) throw outOfReach(new UsageError('Shared message unavailable.'), result)
     const target = ref(space, row)
     target.cid = result.revisions.get(identity(target))
     const value = {
@@ -203,6 +226,11 @@ export function connector({
     const rkey = hash(cid)
     const review = { space, did, audience: audience(members), value }
     const approval = hash(review)
+    const existing = additional.find((x) => x.ref.repo === did && x.ref.rkey === rkey)
+    if (!existing) {
+      refuseKeys(value)
+      project.requireRoom([{ collection: schema.$type, rkey, value }])
+    }
     if (!flags.length)
       return {
         ...envelope(space),
@@ -215,7 +243,6 @@ export function connector({
           'All Space readers can retain this record, including readers who join later.',
       }
     check(flags[1] === approval, 'Review the changed source, audience or message again.')
-    const existing = additional.find((x) => x.ref.repo === did && x.ref.rkey === rkey)
     if (existing && existing.ref.cid !== cid) throw taken(existing.ref)
     const location =
       existing?.ref ??

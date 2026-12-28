@@ -82,6 +82,9 @@ bin/droidspace --profile project notion quote "$LINK_ID" "$BLOCK_ID"
 bin/droidspace --profile project notion resolve "$LINK_ID"
 ```
 
+The list has only what this connector shared. Find a page that an app shared in its own
+form with `droidspace search`.
+
 List also accepts a page or block UUID, link ID or no filter. It returns
 up to 20 observations with up to 10 Git links each. Use the observation's
 `id` as `LINK_ID` and one of its `capture.blocks[].anchor` values as

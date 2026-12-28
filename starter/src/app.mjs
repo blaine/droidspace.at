@@ -1,4 +1,5 @@
-import { check, InputError, isHash } from './check.mjs'
+import { check, Held, InputError, isHash } from './check.mjs'
+import { settle } from './lost.mjs'
 import {
   authorize,
   deliver,
@@ -9,35 +10,50 @@ import {
   message,
   review,
 } from './manager.mjs'
-import { observe, open, published } from './observe.mjs'
+import { advance, observe, open, published } from './observe.mjs'
 import { offer } from './record.mjs'
-import { block, connect, disconnect, remember, status, sync } from './sync.mjs'
+import { block, connect, disconnect, load, remember, status, sync } from './sync.mjs'
 
 // One reviewed item, without standing consent. Only this brings back an item that
 // its writer withdrew.
 async function share([selector, installation, id, , link], approval, context) {
-  const { call, source, store } = context
-  const state = store.load()
-  check(!state.items?.[id]?.pending, 'This item has an unconfirmed write. Run sync first.')
+  const { call, source, store, now } = context
+  const state = load(store)
   const opened = await open(source, selector)
   const consented = () => authorize(call, opened, installation)
   const pins = await consented()
+  const scope = { source: opened, ...pins }
+  const row = remember(state, scope, id)
+  const again = ' To share this item again, repeat the command.'
+  const save = () => store.save(state)
+  if (row.sent) {
+    // First, what became of the write whose answer was lost.
+    const { arrived, wait, gone, unsure } = await settle(call, pins, row, now())
+    // The next sync looks up what is there now.
+    if (arrived) delete state.known
+    const news = gone && !row.withdrawn
+    if (gone) block(state, scope, id, gone, unsure)
+    save()
+    check(!wait, wait, Held)
+    check(!news, gone + again)
+  }
   const known = (await history(call, pins, consented))[id]
   const linked = link && (await message(call, link, pins.space))
   // Without a new link, the item keeps the one that readers already have.
   const kept = !linked && known ? await linksOf(call, known.resource, pins.space) : []
   const links = linked ? [{ target: linked.target }] : kept
-  const record = await observe(source, opened, id, pins.preset, links)
-  const scope = { source: opened, ...pins }
-  const row = remember(state, scope, id)
-  const after = row.withdrawn ? undefined : (known?.rkey ?? row.rkey ?? row.sent)
+  let record = await observe(source, opened, id, pins.preset, links)
+  // A withdrawn item can have a version that is still there, and this one goes on from it.
+  const after = row.withdrawn ? known?.rkey : (row.rkey ?? known?.rkey)
   const unlessWithdrawn = (e) => {
     if (!e.withdrawn) throw e
-    const reason = block(state, scope, id, e.message)
-    store.save(state)
-    throw new InputError(reason + ' To share this item again, repeat the command.')
+    block(state, scope, id, e.message, e.left)
+    save()
+    throw new InputError(e.message + again)
   }
   const same = known && (await published(call, pins, id, record, known))
+  // Sync would give it a time, but it leaves a withdrawn item alone.
+  if (!same && row.withdrawn) record = advance(record, known, known?.revision)
   const later = !known || Date.parse(record.revision) > Date.parse(known.revision)
   const unclear =
     'This item changed, but its source gives no later time. Use connect and sync, which can record when it was seen.'
@@ -49,8 +65,8 @@ async function share([selector, installation, id, , link], approval, context) {
   check(approval === preview.approval, 'The item or project changed. Start a fresh review.')
   // The next sync looks up this observation and its link first.
   delete state.known
-  const save = () => store.save(state)
-  const sent = deliver(call, pins, value, preview, row, after, save)
+  delete state.items?.[id]?.stamp
+  const sent = deliver(call, pins, value, preview, row, after, save, now)
   return sent.catch(unlessWithdrawn)
 }
 
@@ -73,7 +89,9 @@ export async function run([op, ...rest], context) {
   }
   if (op === 'status' && !count) return status(context)
   const commands = {
-    connect: count === 2 && (() => connect(rest, approval, context)),
+    connect:
+      (count === 2 || (count === 4 && rest[2] === '--every')) &&
+      (() => connect(rest, approval, context)),
     sync: (!count || (count === 1 && rest[0] === '--full')) && (() => sync(count, context)),
     disconnect: !count && (() => disconnect(context)),
     share:

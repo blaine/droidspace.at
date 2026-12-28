@@ -9,8 +9,9 @@ import {
 } from '@get-bb/plugin-sdk/app'
 import { useState, useEffect, useRef } from 'react'
 import { historyReader } from './reader.ts'
-import { panel, route, Reader } from './history.tsx'
-import type { ConversationResult } from './conversation.tsx'
+import { keeping, useForget, useKept, useShown } from './kept.ts'
+import { panel, route, Reader, type Drafts } from './history.tsx'
+import { Refused, type ConversationResult } from './conversation.tsx'
 import {
   Dialog,
   SpaceAccess,
@@ -20,6 +21,15 @@ import {
   settingsStyles,
 } from './settings.tsx'
 import type { State, contract } from './server.ts'
+import {
+  Changes,
+  newsLabel,
+  noticeStyles,
+  useNews,
+  useNotices,
+  useOpened,
+} from './notice.tsx'
+import { heard, labels, people, says, type Cause, type Mode as Sharing } from './says.ts'
 import {
   Invitation,
   useInvitation,
@@ -39,8 +49,11 @@ const styles = `
 .ds-hub :is(p,h2,h3){margin:0}
 .ds-hub h2{font-size:19px;line-height:1.24;letter-spacing:-.025em;font-weight:650}
 .ds-hub small,.ds-preview{font-size:12px;color:var(--muted-foreground)}
-.ds-hub :where(button,select,input:not([type=checkbox])){font:inherit;border:1px solid var(--border);border-radius:8px;padding:6px 10px;max-width:100%;background:transparent;color:inherit}
-.ds-hub input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:10px 12px}
+.ds-hub :where(button,select,textarea,input:not([type=checkbox])){font:inherit;border:1px solid var(--border);border-radius:8px;padding:6px 10px;max-width:100%;background:transparent;color:inherit}
+.ds-hub :is(textarea,input:not([type=checkbox])){box-sizing:border-box;width:100%;padding:10px 12px}
+.ds-hub fieldset{min-width:0}
+.ds-hub :where(label){display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.ds-hub :is(select,textarea,input:not([type=checkbox])){border-color:color-mix(in oklab,var(--foreground) 40%,var(--muted-foreground));background:var(--background)}
 .ds-hub :is(button,summary){cursor:pointer;font-size:13px;font-weight:550}
 .ds-hub :is(button:hover,button[aria-pressed=true]){background:var(--muted)}
 .ds-hub button:disabled{cursor:default;opacity:.5}
@@ -76,17 +89,35 @@ const styles = `
 .ds-record{display:grid;gap:9px;grid-template-columns:minmax(0,1fr);padding:14px 2px}
 .ds-record.user,.ds-record.git{background:var(--muted);border-radius:12px;padding:14px}
 .ds-record time{font-variant-numeric:tabular-nums}
+.ds-hub .ds-said:empty{position:absolute}
+.ds-words{white-space:pre-wrap;max-height:15em;overflow:auto}
+.ds-more{display:flex;justify-content:center;align-items:center;gap:8px;border-top:2px solid var(--muted-foreground);padding-top:2px;visibility:hidden}
+.ds-more[data-more=true]{visibility:visible}
+.ds-more::after{content:'';box-sizing:border-box;width:8px;height:8px;margin-top:-4px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.ds-end{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--border);padding:14px 2px;font-size:13px;color:var(--muted-foreground)}
+.ds-end :is(h3,b,button){color:var(--foreground)}
+.ds-end h3{font-size:13px;font-weight:650}
 .ds-hub .ds-outgoing{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:0 8px;margin-left:auto}
 .ds-hub .ds-outgoing-list{max-height:42vh;overflow:auto}
 .ds-hub .ds-outgoing-list button{display:grid;gap:3px;text-align:left;border:0;border-radius:0;border-top:1px solid var(--border);width:100%;padding:10px 4px;overflow-wrap:anywhere}
 .ds-hub .ds-outgoing-list button:hover{text-decoration:underline}
 ${settingsStyles}
+${noticeStyles}
 ${onboardingStyles}
 `
 // Tab storage holds a short-lived transfer proof or an opaque server pairing ID.
 // The setup link, sign-in URL, identity and roster never go into storage.
 const pairingKey = 'droidspace.pair.v1'
 let volatileId = ''
+// Only the owner's read names the accounts, and only the first few.
+function former(
+  { total, about, accounts }: { total: number; about: string; accounts?: string[] },
+  names: Record<string, string | null | undefined>,
+) {
+  const more =
+    accounts && total > accounts.length ? [`and ${total - accounts.length} more`] : []
+  return [about, ...(accounts ?? []).map((did) => names[did] || did), ...more].join(' · ')
+}
 function pendingPair() {
   try {
     return window.sessionStorage.getItem(pairingKey) || volatileId
@@ -191,15 +222,13 @@ function SavedSignIn({
       {review ? (
         <>
           <p>
-            {review.handles[entry.identifier] || 'Handle unavailable'} ·{' '}
+            {review.handles[entry.identifier] || entry.identifier} ·{' '}
             {review.manage ? 'Owner' : review.writer ? 'Writer' : 'Reader'} · Owned by{' '}
-            {review.handles[entry.space.split('/')[1]] || 'Unknown owner'}
+            {review.handles[entry.space.split('/')[1]] || entry.space.split('/')[1]}
           </p>
           <p>
             Current readers ·{' '}
-            {review.readers
-              .map((id) => review.handles[id] || 'Handle unavailable')
-              .join(', ')}
+            {review.readers.map((id) => review.handles[id] || id).join(', ')}
           </p>
           <small>
             Everyone on this bb server may gain access.{' '}
@@ -249,6 +278,8 @@ const setupProblems: Record<string, string> = {
     'That account doesn’t match. Check the handle and select the right account at sign-in.',
   membership:
     'This account can’t access the Space with that role. Check the handle or ask the owner for an updated invitation.',
+  stopped:
+    'Nobody can read this Space now, because its owner shared too much. Only its owner can change that, with droidspace withdraw list. Connect again after that.',
   conflict: 'Check existing Spaces or finish the other setup on this server.',
   expired: 'Setup timed out. Continue again when you’re ready.',
   denied:
@@ -257,6 +288,15 @@ const setupProblems: Record<string, string> = {
     'Creation may have completed. Retry with the same name to check the Space before connecting.',
   error: 'Couldn’t connect. Check the account and your connection, then try again.',
 }
+// The names of what somebody fills in here.
+const pairing = {
+  way: 'pair way',
+  key: 'pair key',
+  handle: 'pair handle',
+  invitation: 'pair invitation',
+  link: 'pair link',
+  manual: 'pair manual',
+}
 function PairDevice({
   onConnected,
   saved,
@@ -264,16 +304,16 @@ function PairDevice({
   project = '',
   incoming = '',
 }: PairProps) {
-  const [way, choose] = useState<Way>(initial)
-  const [key, setKey] = useState(() =>
+  const [way, choose] = useKept<Way>(pairing.way, initial)
+  const [key, setKey] = useKept(pairing.key, () =>
     project
       .trim()
       .replace(/[^a-zA-Z0-9_-]+/g, '-')
       .replace(/^[-_]+|[-_]+$/g, '')
       .slice(0, 63),
   )
-  const [handle, setHandle] = useState('')
-  const [invitation, setInvitation] = useState(incoming)
+  const [handle, setHandle] = useKept(pairing.handle, '')
+  const [invitation, setInvitation] = useKept(pairing.invitation, incoming)
   const entry = parseInvitation(invitation.trim())
   const creating = way === 'create'
   const valid = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(key)
@@ -293,8 +333,8 @@ function PairDevice({
       live = false
     }
   }, [entry?.space, way])
-  const [link, setLink] = useState('')
-  const [manual, setManual] = useState(false)
+  const [link, setLink] = useKept(pairing.link, '')
+  const [manual, setManual] = useKept(pairing.manual, false)
   const [transfer, setTransfer] = useState(pendingTransfer)
   // Undefined is still loading. Only offer the fallback form once setup fails
   // or the user explicitly selects it.
@@ -328,7 +368,9 @@ function PairDevice({
     void prepare()
       .catch(() => null)
       .then((result) => {
-        if (live) setLaunch(result)
+        if (!live) return
+        setLaunch(result)
+        if (!result) setManual(true)
       })
     return () => {
       live = false
@@ -429,6 +471,7 @@ function PairDevice({
           'error',
           'expired',
           'membership',
+          'stopped',
           'declined',
           'mismatch',
           'denied',
@@ -570,6 +613,7 @@ function PairDevice({
               <label>
                 Space name
                 <input
+                  data-field="space"
                   value={key}
                   required
                   maxLength={63}
@@ -612,6 +656,7 @@ function PairDevice({
                   required
                   maxLength={4096}
                   disabled={busy}
+                  data-field="invitation"
                   value={invitation}
                   onChange={(e) => setInvitation(e.target.value)}
                   placeholder="Paste a Droidspace invitation"
@@ -627,6 +672,7 @@ function PairDevice({
                 spellCheck={false}
                 maxLength={254}
                 required
+                data-field="handle"
                 value={handle}
                 disabled={busy}
                 placeholder="@you.example.org"
@@ -708,7 +754,7 @@ function PairDevice({
             <>
               <p>
                 Read your team’s conversations and decisions here. Sharing your threads
-                stays off until you enable it for a project.
+                stays off until it is turned on for a project.
               </p>
               <div className="ds-box">
                 <small>Pairing code for {window.location.hostname}</small>
@@ -753,7 +799,7 @@ function PairDevice({
           )
         )}
         {!transfer &&
-          launch !== undefined &&
+          (launch !== undefined || manual) &&
           (launch && !manual ? (
             <button className="ds-action" onClick={() => setManual(true)}>
               Use a private setup link
@@ -774,6 +820,7 @@ function PairDevice({
                 <input
                   type="password"
                   autoComplete="off"
+                  data-field="link"
                   value={link}
                   onChange={(e) => setLink(e.target.value)}
                 />
@@ -889,11 +936,12 @@ function PairDevice({
     <>
       <h2>{details?.space.split('/').at(-1)}</h2>
       <p>
-        {details?.role} · {names[details?.identifier ?? ''] || 'Handle unavailable'} ·{' '}
+        {details?.role} · {names[details?.identifier ?? ''] || details?.identifier} ·{' '}
         {details?.service}
       </p>
       <p>
-        Space owner · {names[details?.space.split('/')[1] ?? ''] || 'Handle unavailable'}
+        Space owner ·{' '}
+        {names[details?.space.split('/')[1] ?? ''] || details?.space.split('/')[1]}
       </p>
       <p>
         Everyone on this bb server may gain access. Connecting does not enable sharing.
@@ -925,7 +973,7 @@ function PairDevice({
           <p>Current readers</p>
           <ul>
             {readers.map((reader) => (
-              <li key={reader}>{names[reader] || 'Handle unavailable'}</li>
+              <li key={reader}>{names[reader] || reader}</li>
             ))}
           </ul>
           <button disabled={busy} onClick={() => send('approve')}>
@@ -941,16 +989,23 @@ function PairDevice({
 }
 
 export default definePluginApp((app) => {
-  const useStateView = historyReader()
+  const useReader = historyReader()
+  type Reader = ReturnType<typeof useReader>
   function useData(input?: Pick<Sidebar, 'threads'>) {
-    const views = useStateView()
+    const read = useReader()
     const { threads } = experimental_useSidebarThreads()
-    return visibility(views, input ? input.threads : threads)
+    return visibility(read, input ? input.threads : threads, useOpened())
   }
   type Sidebar = ReturnType<typeof experimental_useSidebarThreads>
-  function visibility(views: ReturnType<typeof useStateView>, threads: Sidebar['threads']) {
+  // Two sources: what is turned on, which bb knows itself, and what the Spaces answer
+  // about access. Where nothing is turned on, no Space has to answer.
+  function visibility(
+    { views, wait, on, stale }: Reader,
+    threads: Sidebar['threads'],
+    opened?: ReturnType<typeof useOpened>,
+  ) {
     const all = new Map(threads.map((t) => [t.id, t]))
-    const groups = views?.flatMap((v) => v.groups)
+    const groups = on && !stale ? on.groups : views?.flatMap((v) => v.groups)
     return (id: string, projectId: string) => {
       const mirror = resolveMirror(views, id, projectId)
       const isMirror = !!mirror || all.get(id)?.providerId === 'droidspace-mirror'
@@ -970,73 +1025,90 @@ export default definePluginApp((app) => {
         ancestor?.projectId === projectId && ancestor.sectionId
           ? groups?.find((g) => g.sectionId === ancestor?.sectionId)
           : undefined
-      const binding = placement ?? groups?.find((g) => g.projectId === projectId)
-      const state = binding
-        ? views?.find((v) => owns(v, binding))
+      const section = placement ?? groups?.find((g) => g.projectId === projectId)
+      const state = section
+        ? views?.find((v) => owns(v, section))
         : (views?.find((v) => v.history?.forThread({ id, projectId })) ?? views?.[0])
       const account = state?.status === 'connected' ? state.account : null
-      const handle = (did: string) => {
+      const nameOf = (did: string) => {
         const name = state?.handles?.[did]
-        return name && !/did:/i.test(name) ? name : 'Handle unavailable'
+        return name && !/did:/i.test(name) ? name : undefined
       }
+      const handle = (did: string) => nameOf(did) ?? did
       const audience = account?.readers.map(handle).join(', ')
       const history =
         account && state?.history?.space === account.space ? state.history : null
       const shared = history?.forThread({ id, projectId })
-      const section = state?.groups.find((g) => g.projectId === binding?.projectId)
-      function sharing() {
-        if (all.get(id)?.isArchived) return 'Local'
-        if (!state || state.status === 'unavailable' || (!account && section))
-          return 'Unknown'
+      // What only the Space can say about a thread that is in the shared section.
+      function access(inherited: boolean): [Sharing, Cause?] {
+        const live = state?.groups.find((g) => g.sectionId === section?.sectionId)
+        const paused = live?.paused ?? section?.paused
+        if (paused) return ['Paused', paused]
+        if (state?.problem) return ['Paused', 'stopped']
+        if (wait === 'reading') return ['Checking']
+        if (wait) return ['Unknown', wait]
+        if (!account) return ['Unknown', 'space']
+        if (!account.writer) return ['Paused', 'writer']
+        if (!live?.enabled) return ['Unknown', 'changing']
+        return [inherited ? 'Inherited' : 'Auto']
+      }
+      function sharing(): [Sharing, Cause?] {
+        if (all.get(id)?.isArchived) return ['Local']
+        if (!groups) return wait === 'reading' || !wait ? ['Checking'] : ['Unknown', wait]
         if (!section)
-          return groups?.some((g) => g.anyProject) &&
-            (!ancestor || visited.has(ancestor.id))
-            ? 'Unknown'
-            : 'Local'
-        if (section.projectId !== projectId && !section.anyProject) return 'Mismatch'
+          return groups.some((g) => g.anyProject) && (!ancestor || visited.has(ancestor.id))
+            ? ['Unknown', 'parent']
+            : ['Local']
+        if (section.projectId !== projectId && !section.anyProject) return ['Mismatch']
         // The sidebar can omit ancestors. Only a known root or explicit
         // section resolves inheritance within this project.
         const seen = new Set<string>()
         let t = all.get(id)
         while (t && !seen.has(t.id)) {
-          if (t.isArchived || t.providerId === 'droidspace-mirror') return 'Local'
-          if (t.projectId !== projectId) return t.id === id ? 'Unknown' : 'Local'
-          if (t.sectionId) {
-            if (t.sectionId !== section.sectionId) return 'Local'
-            if (!section.enabled || !account?.writer) return 'Unverified'
-            return t.id === id ? 'Auto' : 'Inherited'
-          }
-          if (t.parentThreadId === null) return 'Local'
+          if (t.isArchived || t.providerId === 'droidspace-mirror') return ['Local']
+          if (t.projectId !== projectId)
+            return t.id === id ? ['Unknown', 'parent'] : ['Local']
+          if (t.sectionId)
+            return t.sectionId === section.sectionId ? access(t.id !== id) : ['Local']
+          // bb takes the threads out of a section that is deleted.
+          if (t.parentThreadId === null)
+            return section.paused === 'section-deleted' && shared
+              ? ['Local', 'section-deleted']
+              : ['Local']
           seen.add(t.id)
           t = all.get(t.parentThreadId)
         }
-        return 'Unknown'
+        return ['Unknown', 'parent']
       }
-      const mode = sharing()
+      const [mode, cause] = sharing()
       const active = mode === 'Auto' || mode === 'Inherited'
-      const label =
-        mode === 'Mismatch'
-          ? 'Not sharing · Wrong project'
-          : shared && !active
-            ? mode === 'Local'
-              ? 'Published'
-              : 'Published · Unverified'
-            : mode
       const scope = account?.space.split('/').at(-1)
+      // Only these threads began to share without anybody touching them.
+      const since =
+        active && section && section.projectId !== projectId ? opened?.(section) : undefined
       return {
-        destination: binding?.space ?? account?.space,
+        since,
+        destination: section?.space ?? account?.space,
         configured: !!placement,
         shared,
         mirror,
         isMirror,
-        audience: binding || shared || views?.length === 1 ? audience : undefined,
+        audience: section || shared || views?.length === 1 ? audience : undefined,
         mode,
-        label,
+        heard: heard(mode, cause),
+        says: says({
+          mode,
+          cause,
+          section: section?.name,
+          since,
+          others: people(account?.readers.filter((d) => d !== account.did) ?? [], nameOf),
+        }),
         active,
         scope: scope && !/did:/i.test(scope) ? scope : 'Check access',
         owner: account && handle(account.space.split('/')[1]),
         count: account?.readers.length,
-        historyAvailable: !!history && (!!binding || views?.length === 1),
+        historyAvailable: !!history && (!!section || views?.length === 1),
+        place: section?.space?.split('/').at(-1) || 'Droidspace',
         settingsProject: section?.projectId ?? projectId,
         section: section && !/did:/i.test(section.name) ? section.name : undefined,
       }
@@ -1044,20 +1116,22 @@ export default definePluginApp((app) => {
   }
   function Outgoing({
     views,
+    read,
     sidebar,
   }: {
-    views: NonNullable<ReturnType<typeof useStateView>>
+    views: NonNullable<Reader['views']>
+    read: Reader
     sidebar: Sidebar
   }) {
     const navigate = useBbNavigate()
-    const [search, filter] = useState('')
-    const [open, setOpen] = useState(false)
+    const [search, filter] = useKept('outgoing search', '')
+    const [open, setOpen] = useKept('outgoing open', false)
     function close() {
       setOpen(false)
       filter('')
     }
     const { threads, projects, status } = sidebar
-    const lookup = visibility(views, threads)
+    const lookup = visibility(read, threads)
     const rows = threads
       .flatMap((t) => {
         const item = lookup(t.id, t.projectId)
@@ -1073,7 +1147,7 @@ export default definePluginApp((app) => {
         const review =
           !item.active &&
           item.mode !== 'Local' &&
-          (item.configured || item.mode === 'Unknown')
+          (item.configured || item.mode === 'Unknown' || item.mode === 'Checking')
         if (!item.active && !review && !copies.length) return []
         const title = t.displayTitle || t.title || 'Untitled thread'
         const project =
@@ -1084,7 +1158,7 @@ export default definePluginApp((app) => {
           : review
             ? item.mode === 'Mismatch'
               ? 'Off · Wrong project'
-              : 'Check sharing' + (item.configured && space ? ' · ' + space : '')
+              : labels[item.mode][0] + (item.configured && space ? ' · ' + space : '')
             : 'Sharing off'
         return [
           {
@@ -1138,7 +1212,7 @@ export default definePluginApp((app) => {
           )}
         </div>
         {open && (
-          <Dialog title="What I’m sharing" close={close}>
+          <Dialog title="What I’m sharing" close={close} reading>
             <small>
               Across all Spaces on this bb server, for threads in the sidebar. Sharing sends
               new eligible prompts and final replies. Published copies can remain after
@@ -1152,6 +1226,7 @@ export default definePluginApp((app) => {
             {!!rows.length && (
               <input
                 type="text"
+                data-field="outgoing"
                 aria-label="Filter outgoing threads"
                 placeholder="Find a thread, project, Space or reader"
                 value={search}
@@ -1197,8 +1272,17 @@ export default definePluginApp((app) => {
     path: panel,
     title: 'Droidspace',
     icon: 'Layers',
-    component: function Hub({ subPath }) {
-      const views = useStateView()
+    // The same read as the thread list uses, so this asks for nothing more.
+    experimental_useBadge: function useBadge() {
+      const { shown, on } = useReader()
+      const news = useNews(shown, on)
+      const { projects } = experimental_useSidebarThreads()
+      return news.length ? { label: newsLabel(news, projects) } : null
+    },
+    component: keeping(function Hub({ subPath }: { subPath: string }) {
+      const read = useReader()
+      const { shown: views, wait, on } = read
+      const notices = useNotices(views, on)
       const rpc = useRpc<typeof contract>()
       const [viewId, switchTo] = useState('')
 
@@ -1220,6 +1304,7 @@ export default definePluginApp((app) => {
       const draft = useInvitation()
       const { connection: inviting, invite } = draft
       const [welcome, greet] = useState('')
+      const [drafts, keep] = useState<Drafts>({ words: {}, cites: {} })
       const [reading, readStory] = useState<{ connection: string; path: string }>()
       function add(next: Way = 'picker', link = '') {
         setMode(next)
@@ -1283,12 +1368,33 @@ export default definePluginApp((app) => {
         requested ||
         projectView ||
         views?.[0]
-      if (!views) return null
+      useShown(state ? 1 + Number(!!state.account) + Number(!!state.history) : 0)
+      useForget(Object.values(pairing), !adding)
+      if (!views) {
+        // A short wait shows nothing, or the panel would flash after each change.
+        const slow = wait === 'slow'
+        if (!slow && !notices.news.length && !notices.done.length) return null
+        return (
+          <div className="ds-hub">
+            <style>{styles}</style>
+            <div className="ds-page ds-stack">
+              <Changes {...notices} projects={projects} />
+              {slow && (
+                <p role="status">
+                  Still reading your Spaces. This has taken more than 30 seconds. They
+                  appear here when it’s done.
+                </p>
+              )}
+            </div>
+          </div>
+        )
+      }
       if (!state)
         return (
           <div className="ds-hub">
             <style>{styles}</style>
-            <div className="ds-page">
+            <div className="ds-page ds-stack">
+              <Changes {...notices} projects={projects} />
               <p role="alert">
                 Could not check Space access. Sharing status is unknown. Check your
                 connection. We’ll try again automatically.
@@ -1340,6 +1446,7 @@ export default definePluginApp((app) => {
               switchTo={switchSpace}
               add={() => add()}
             />
+            <Changes {...notices} projects={projects} />
             {adding && (
               <Dialog title="Add a Space" close={() => setAdding(false)}>
                 <PairDevice
@@ -1412,7 +1519,7 @@ export default definePluginApp((app) => {
                 ))}
               </nav>
               {views.some((v) => v.account || v.groups.length > 0) && (
-                <Outgoing views={views} sidebar={sidebar} />
+                <Outgoing views={views} read={read} sidebar={sidebar} />
               )}
             </div>
             {tab === 'settings' && (
@@ -1427,7 +1534,7 @@ export default definePluginApp((app) => {
                     </h2>
                     <p>
                       Bring your conversations and decisions together. Sharing stays off
-                      until you enable it for a project.
+                      until it is turned on for a project.
                     </p>
                     <button className="ds-primary" onClick={() => add('create')}>
                       Create a Space →
@@ -1503,15 +1610,20 @@ export default definePluginApp((app) => {
                   </>
                 ) : (
                   <p role="status">
-                    Cannot verify Space access. Check your account and membership.
+                    {state.problem ??
+                      'Cannot verify Space access. Check your account and membership.'}
                   </p>
                 )}
               </section>
             )}
             {tab !== 'settings' && !!state.snapshot?.omitted && (
               <p role="status">
-                Incomplete history · {state.snapshot.omitted} unusable records or unavailable writers left out.
+                Incomplete history · {state.snapshot.omitted} unusable records or
+                unavailable writers left out.
               </p>
+            )}
+            {tab !== 'settings' && state.snapshot?.formerWriters && (
+              <p role="status">{former(state.snapshot.formerWriters, names)}</p>
             )}
             {tab !== 'settings' &&
               (state.history ? (
@@ -1520,6 +1632,8 @@ export default definePluginApp((app) => {
                     state.target?.connectionId ?? state.history.space,
                     tab,
                   ])}
+                  drafts={drafts}
+                  keep={keep}
                   incoming={tab === 'incoming'}
                   onOpen={() => setTab(tab)}
                   data={state.history}
@@ -1551,6 +1665,11 @@ export default definePluginApp((app) => {
                             request,
                           })
                           if (!result) throw Error()
+                          if (typeof result === 'object' && 'refused' in result)
+                            throw new Refused(
+                              String(result.refused),
+                              'reason' in result ? String(result.reason) : undefined,
+                            )
                           return result as ConversationResult
                         }
                       : undefined
@@ -1562,7 +1681,7 @@ export default definePluginApp((app) => {
           </div>
         </div>
       )
-    },
+    }),
   })
   app.slots.experimental_threadContextSegment?.({
     id: 'sharing',
@@ -1576,17 +1695,19 @@ export default definePluginApp((app) => {
       toggleRef,
     }) {
       const item = useData()(threadId, projectId)
-      const { status, warning } = sharingFacts(item)
-      const text = item.isMirror
-        ? 'Read only · ' + (item.mirror?.space ?? 'Check access')
-        : status
+      const [short] = labels[item.mode]
+      const place = item.active ? ' · ' + item.scope : ''
+      const readOnly = 'Read only · ' + (item.mirror?.space ?? 'Check access')
+      const text = item.isMirror ? readOnly : short + place
+      const label = item.isMirror ? readOnly : item.heard + place
       return (
         <button
           type="button"
           ref={toggleRef}
           aria-expanded={isExpanded}
           onClick={onToggle}
-          title={item.active ? text + ' · ' + item.audience : text}
+          aria-label={label}
+          title={item.active ? label + ' · ' + item.audience : label}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -1605,8 +1726,8 @@ export default definePluginApp((app) => {
               item.isMirror
                 ? 'Eye'
                 : item.active
-                  ? 'Users'
-                  : warning
+                  ? 'Sent'
+                  : item.mode === 'Unknown'
                     ? 'AlertTriangle'
                     : 'Pause'
             }
@@ -1630,19 +1751,9 @@ export default definePluginApp((app) => {
       if (!isExpanded) return null
       return (
         <div style={{ overflowWrap: 'anywhere', padding: 8 }}>
-          {item.isMirror ? (
-            'This is a read-only copy. Replies here stay local.'
-          ) : item.active ? (
-            <>
-              New eligible prompts and final replies go to <strong>{item.scope}</strong>
-              {item.mode === 'Inherited' ? ' through a parent thread' : ''}. Readers ·{' '}
-              {item.audience}
-            </>
-          ) : item.mode === 'Local' || item.mode === 'Mismatch' ? (
-            'New messages stay local. Previously published copies may remain.'
-          ) : (
-            'Sharing could not be verified. Check Droidspace before sending sensitive information.'
-          )}{' '}
+          {item.isMirror
+            ? 'This is a read-only copy. Replies here stay local.'
+            : item.says.join(' ')}{' '}
           <button
             ref={collapseRef}
             onClick={onToggle}
@@ -1661,36 +1772,37 @@ export default definePluginApp((app) => {
       const item = data?.(thread.id, thread.projectId)
       if (!item) return null
       const { isMirror, mirror, active, mode, shared, scope } = item
-      const { status, readers, warning } = sharingFacts(item)
-      const destination = isMirror ? (mirror?.space ?? 'Check access') : scope
+      const readers = readerCount(item)
+      const paused = mode === 'Paused'
+      const destination = isMirror
+        ? (mirror?.space ?? 'Check access')
+        : paused
+          ? item.place
+          : scope
       const icon = isMirror
         ? 'Eye'
-        : warning
+        : mode === 'Unknown'
           ? 'AlertTriangle'
           : active
-            ? 'Users'
+            ? 'Sent'
             : shared
               ? 'Archive'
               : 'Pause'
       // bb clips the metadata line. Lead with the distinction that must survive.
       const label = isMirror
         ? 'Read only'
-        : {
-            Auto: 'Sharing',
-            Inherited: 'Sharing · Inherited',
-            Local: shared ? 'Off · Published' : 'Off',
-            Unknown: 'Unknown',
-            Unverified: 'Unverified',
-            Mismatch: 'Off · Wrong project',
-          }[mode]
-      const showSpace = isMirror || active || shared || mode === 'Unverified'
+        : labels[mode][0] +
+          (mode === 'Mismatch' ? ' · Wrong project' : '') +
+          (shared && !active ? ' · Published' : '')
+      const showSpace = isMirror || active || shared || paused
       const description = isMirror
         ? `Read only mirror · ${destination}`
         : [
-            status,
+            item.heard + (mode === 'Mismatch' ? ' · Wrong project' : ''),
+            active && scope,
             mode === 'Inherited' && 'Inherited',
             shared && `Published in ${scope}`,
-            mode === 'Unverified' && !shared && scope,
+            paused && !shared && destination,
             readers,
             readers && item.audience,
           ]
@@ -1718,9 +1830,9 @@ export default definePluginApp((app) => {
             {label}
             {!isMirror &&
               !shared &&
-              (mode === 'Local' || mode === 'Unknown') &&
+              ['Local', 'Unknown', 'Checking'].includes(mode) &&
               ' · Droidspace'}
-            {shared && !isMirror && mode !== 'Local' && ' · Published'}
+            {shared && active && ' · Published'}
             {showSpace && (
               <>
                 {' '}
@@ -1733,23 +1845,10 @@ export default definePluginApp((app) => {
     },
   })
 
-  function sharingFacts(item: ReturnType<ReturnType<typeof useData>>) {
-    const { mode, count, scope, active, shared } = item
-    const status = {
-      Mismatch: 'Sharing off · Wrong project',
-      Auto: `Sharing to ${scope}`,
-      Inherited: `Sharing to ${scope}`,
-      Local: 'Sharing off',
-      Unknown: 'Sharing unknown',
-      Unverified: 'Sharing unverified',
-    }[mode]
-    const readers =
-      active || shared
-        ? count == null
-          ? 'Readers unknown'
-          : `${count} reader${count === 1 ? '' : 's'}`
-        : undefined
-    return { status, readers, warning: !active && mode !== 'Local' }
+  function readerCount({ count, active, shared }: ReturnType<ReturnType<typeof useData>>) {
+    if (!active && !shared) return
+    if (count == null) return 'Readers unknown'
+    return `${count} reader${count === 1 ? '' : 's'}`
   }
 
   app.slots.experimental_threadHeaderRow({
@@ -1759,12 +1858,12 @@ export default definePluginApp((app) => {
       const navigate = useBbNavigate()
       if (item.isMirror) return <MirrorHeader key={threadId} mirror={item.mirror} />
       const { shared, active, mode, scope, audience } = item
-      const { status, readers, warning } = sharingFacts(item)
+      const [sentence, more] = item.says
       return (
         <details
           key={JSON.stringify([projectId, threadId])}
           className="ds-visibility"
-          data-state={active ? 'active' : warning ? 'warning' : 'off'}
+          data-state={active ? 'active' : mode === 'Unknown' ? 'warning' : 'off'}
         >
           <style>{`
             .ds-visibility{min-width:0;width:100%;box-sizing:border-box;font-size:13px;line-height:1.4;color:var(--foreground);white-space:normal;overflow-wrap:anywhere;--ds-ink:var(--muted-foreground)}
@@ -1783,7 +1882,7 @@ export default definePluginApp((app) => {
             .ds-visibility .ds-status>span{display:inline-flex;color:var(--ds-ink);flex:none}
             .ds-visibility .ds-status>bdi{min-width:0}
             .ds-visibility .ds-tag{border:1px solid var(--border);border-radius:5px;padding:0 5px;font-weight:550}
-            .ds-visibility .ds-audience{flex:1 1 10em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted-foreground)}
+            .ds-visibility .ds-more{color:var(--muted-foreground)}
             .ds-visibility :focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
             .ds-visibility section{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px 12px;max-height:32vh;overflow:auto;border-top:1px solid var(--border)}
             .ds-visibility button{cursor:pointer;padding:6px 4px;font:inherit;font-weight:550;color:inherit;text-decoration:underline;text-underline-offset:3px;white-space:normal;overflow-wrap:anywhere;min-width:0}
@@ -1794,12 +1893,12 @@ export default definePluginApp((app) => {
                 <span aria-hidden="true">
                   <Icon
                     style={{ width: 15, height: 15 }}
-                    name={active ? 'Users' : warning ? 'AlertTriangle' : 'Pause'}
+                    name={active ? 'Sent' : mode === 'Unknown' ? 'AlertTriangle' : 'Pause'}
                   />
                 </span>
-                <bdi>{status}</bdi>
+                <bdi>{sentence}</bdi>
               </strong>
-              {mode === 'Inherited' && <span className="ds-tag"> Inherited</span>}
+              {more && <span className="ds-more"> {more}</span>}
               {shared && (
                 <span className="ds-tag">
                   {' '}
@@ -1812,13 +1911,6 @@ export default definePluginApp((app) => {
                   )}
                 </span>
               )}
-              {readers && <span> {readers}</span>}
-              {readers && audience && (
-                <bdi className="ds-audience" title={audience}>
-                  {' '}
-                  {audience}
-                </bdi>
-              )}
             </span>
           </summary>
           <section aria-label="Thread sharing" tabIndex={0}>
@@ -1826,35 +1918,31 @@ export default definePluginApp((app) => {
               <strong>
                 Droidspace ·{' '}
                 {active
-                  ? mode
-                  : mode === 'Unverified'
-                    ? 'Published · Unverified'
+                  ? 'Sharing'
+                  : mode === 'Paused'
+                    ? 'Published · Sharing paused'
                     : 'Published'}{' '}
                 · <bdi>{scope}</bdi>
               </strong>
             )}
-            <div>
-              {active ? (
-                <>
-                  New eligible prompts and final replies share automatically in {scope}
-                  {mode === 'Inherited'
-                    ? ' through a parent section'
-                    : ' through this section'}
-                  {item.section && <> · {item.section}</>}.
-                </>
-              ) : mode === 'Mismatch' ? (
-                <>
-                  This section only shares threads from another project. Open its settings
-                  and choose “Change scope” to allow any project.
-                </>
-              ) : mode === 'Local' ? (
-                'Automatic sharing is off for this thread. New exchanges stay local to bb.'
-              ) : mode === 'Unverified' ? (
-                'Automatic sharing is unverified. It may resume when the section and readers match again.'
-              ) : (
-                'Cannot verify access or thread ancestry. New exchanges may share automatically.'
-              )}
-            </div>
+            {active && item.section && <div>Shared section · {item.section}</div>}
+            {item.since && (
+              <div>
+                Since {item.since}, threads of other projects in this section share too.{' '}
+                <button
+                  type="button"
+                  onClick={() => navigate.toPluginPanel(panel, { subPath: '' })}
+                >
+                  Look at this change
+                </button>
+              </div>
+            )}
+            {mode === 'Mismatch' && (
+              <div>
+                To share this thread too, open the section’s settings and choose “Change
+                scope”.
+              </div>
+            )}
             {audience && (shared || mode !== 'Local') && (
               <div>
                 {!active && 'Current '}Space · {scope} · Owner · {item.owner}
@@ -1876,7 +1964,7 @@ export default definePluginApp((app) => {
             )}
             {mode !== 'Local' && mode !== 'Mismatch' && (
               <div>
-                To stop, move this thread to an explicit unshared section or choose “Stop
+                To stop, move this thread to a section that doesn’t share, or choose “Stop
                 sharing…” in Droidspace. A write in progress may finish.
               </div>
             )}

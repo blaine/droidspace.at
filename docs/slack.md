@@ -97,6 +97,9 @@ bin/droidspace --profile project slack list "$LINK_ID"
 bin/droidspace --profile project slack resolve "$LINK_ID"
 ```
 
+`slack list` has only what this connector shared. Find a message that an app shared in its
+own form with `droidspace search`.
+
 Use your issue key in place of the demo key. Only the last command
 contacts Slack. It uses the stored team and conversation IDs and your
 own token. List accepts an exact channel ID, Slack timestamp, target
@@ -113,7 +116,9 @@ terminal.
 - Check `matches` for up to 20 passages, `total` for the count before
   truncation and `omitted` for invalid or unavailable data. Search considers
   records beyond the first page of each source list. Excerpts keep up to
-  360 UTF-16 code units. Use `start` and `clipped` to recognize partial text.
+  360 UTF-16 code units of the source. If one is cut, `clipped` is `true` and its `text` says so
+  [in brackets](memory.md#see-what-was-said-about-a-message-later). `start` is where its words
+  begin in the source.
 - Cite the full `ref` including its CID, plus `field` and `anchor`. For
   Slack the anchor is the message timestamp. In Notion it can be a block
   UUID. Use the source's `list` command with the hit ID for the full capture.

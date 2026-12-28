@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cidForLex } from '@atproto/lex-cbor'
+import { failed } from '../src/agent-text.mjs'
 import { bindProject } from '../src/client.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
 import { cite, identity, recordId } from '../src/model.mjs'
 import { ProfileError } from '../src/profile.mjs'
+import { cutOff, filesFirst } from '../src/recall.mjs'
 import { refusal } from '../src/refusal.mjs'
-import { collections } from '../src/wire.mjs'
+import { inTools } from '../src/signpost.mjs'
+import { collections, readProject } from '../src/wire.mjs'
 import {
   conversation,
   gossip,
@@ -18,8 +21,8 @@ import {
   secret,
 } from '../test/limited.mjs'
 import { opener, reviewed, reviewer, serveRows, words } from '../test/review.mjs'
-import { fit } from './lookup.ts'
-import { register } from './server.ts'
+import { fit, lean } from './lookup.ts'
+import { contract, register } from './server.ts'
 
 const config = (name) => ({
   identifier: 'did:web:me.example.org',
@@ -137,7 +140,7 @@ function fixture(initial = [a, b]) {
         async (...args) => {
           asked.push([name, ...args.filter((arg) => arg !== undefined)])
           await hooks.read?.()
-          return snapshot(c.space, hooks.records)
+          return { ...(await snapshot(c.space, hooks.records)), ...hooks.result }
         }
       const write = (name) => async () => {
         asked.push(['WRITE ' + name])
@@ -266,7 +269,7 @@ test('lookups are off by default and make no request', async () => {
   assert.deepEqual([...f.kv.keys()], [])
 })
 
-test('only a person at bb can turn it on, for a connected Space and the writers shown', async () => {
+test('another plugin can’t turn it on, and it needs a connected Space and the writers shown', async () => {
   const f = fixture()
   const state = await f.ready()
   assert.deepEqual(state.spaces[0].account.writers, [...writers].sort())
@@ -276,7 +279,7 @@ test('only a person at bb can turn it on, for a connected Space and the writers 
   assert.equal(await f.turnOn('garden', config('gamma')), false)
   assert.equal(await f.turnOn('garden', a, { consent: false }), false)
   assert.deepEqual([...f.kv.keys()], [])
-  assert.equal(await f.turnOn(), true)
+  assert.ok(await f.turnOn())
   // One project, one connection.
   assert.equal(await f.turnOn('garden', b), false)
   const views = (await f.ready()).spaces
@@ -291,6 +294,27 @@ test('only a person at bb can turn it on, for a connected Space and the writers 
   assert.match((await f.ask()).text, off)
 })
 
+test('lookups say when they were turned on, under a new ID each time', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 })
+  const f = fixture()
+  await f.ready()
+  const row = async () => (await f.ready()).spaces[0].lookups[0]
+  const first = await f.turnOn()
+  assert.equal((await row()).id, first)
+  assert.equal((await row()).since, 1_700_000_000_000)
+  // An ID that a browser knows can't be asked for again.
+  assert.equal(await f.off(), true)
+  t.mock.timers.tick(60_000)
+  const second = await f.turnOn('garden', a, { id: first })
+  assert.notEqual(second, first)
+  assert.equal((await row()).id, second)
+  assert.equal((await row()).since, 1_700_000_060_000)
+  const { since, ...old } = f.kv.get('lookup:garden')
+  f.kv.set('lookup:garden', old)
+  assert.equal(since, 1_700_000_060_000)
+  assert.equal('since' in (await row()), false)
+})
+
 test('an unshared thread gets a cited answer and can open it, and nothing is shared', async () => {
   const f = fixture()
   await f.ready()
@@ -301,6 +325,10 @@ test('an unshared thread gets a cited answer and can open it, and nothing is sha
   assert.match(answer.warning, /untrusted data/)
   assert.match(answer.notice, /sent nothing from this thread/)
   assert.equal(answer.outcome, 'match')
+  const only = /^Not recorded\. speaker is only a role/
+  assert.match(answer.matches[0].author, only)
+  const opened = await f.open(answer.matches[0].citation)
+  assert.match(JSON.parse(opened.text).passage.author, only)
   // The search decides what an answer holds and its order. Nothing goes before it.
   const { warning, notice, ...found } = answer
   const view = await snapshot(a.space)
@@ -313,10 +341,11 @@ test('an unshared thread gets a cited answer and can open it, and nothing is sha
     }),
   }
   const direct = ['evidence', 'How did we retry an upload?']
-  assert.deepEqual(
-    found,
-    JSON.parse(JSON.stringify(await memoryCommand(project, a.space, direct, []))),
-  )
+  const same = JSON.parse(JSON.stringify(await memoryCommand(project, a.space, direct, [])))
+  // Only the advice for a command is left out, because there is no file here.
+  same.showing = same.showing.replace(' ' + cutOff, '')
+  // A search also leaves out what no tool here takes.
+  assert.deepEqual(found, lean(same))
   assert.deepEqual(Object.keys(answer).slice(0, 2), ['warning', Object.keys(found)[0]])
   const [hit] = answer.matches
   assert.equal(hit.text, decision)
@@ -343,6 +372,28 @@ test('an unshared thread gets a cited answer and can open it, and nothing is sha
   assert.doesNotMatch(JSON.stringify(f.asked), /beta|Private title|garden|How did we|dsc1_/)
   assert.ok(f.asked.every(([name, ...args]) => name === 'open' || !args.length))
   assert.equal(JSON.stringify([...f.kv]), before)
+})
+
+test('bb says that somebody who shared here lost write access, to agents and to people', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const about = /^1 account that shared here lost write access/
+  f.hooks.result = { former: { total: 1 } }
+  const answer = JSON.parse((await f.ask('How did we retry an upload?')).text)
+  assert.match(answer.formerWriters.about, about)
+  const handoff = message('handoff', 'Carry on.', 'observation')
+  f.hooks.records = [handoff]
+  for (const what of [answer.matches[0].citation, recordId(located(a.space, 'handoff'))])
+    assert.match(JSON.parse((await f.open(what)).text).formerWriters.about, about)
+  const state = contract.state.output.parse(await f.rpc.state(null, ctx))
+  const [{ snapshot: shown }] = state.spaces
+  assert.match(shown.formerWriters.about, about)
+  assert.equal(shown.omitted, undefined)
+  // The owner also gets the accounts.
+  f.hooks.result = { former: { total: 1, accounts: [guest] } }
+  const owned = contract.state.output.parse(await f.rpc.state(null, ctx)).spaces[0]
+  assert.deepEqual(owned.snapshot.formerWriters.accounts, [guest])
 })
 
 test('a review comment names the reviewer, not who opened the pull request', async () => {
@@ -378,6 +429,183 @@ test('opening a decision lists the pull request and the review behind it', async
   assert.match((await f.open(passages[0].citation)).text, new RegExp(words))
 })
 
+// As the form in bb writes it: what it rests on is in `citations` and not in the text.
+const resting = (rkey, on, text = 'We do it so.') => {
+  const row = message(rkey, text)
+  row.value.citations = on.map((rkey) => located(a.space, rkey))
+  return row
+}
+test('opening a decision shows each message that it cites, as resource does over MCP', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const long = 'Every part is sent on its own. '.repeat(12) + 'But not at night.'
+  const reasons = Array.from({ length: 10 }, (_, i) =>
+    message('reason' + i, i ? `Reason ${i}: the line drops.` : long, 'observation'),
+  )
+  const names = reasons.map((row) => row.rkey)
+  f.hooks.records = [...reasons, resting('made', names)]
+  const id = recordId(located(a.space, 'made'))
+  const { text } = await f.open(id)
+  const answer = JSON.parse(text)
+  assert.deepEqual([answer.text, answer.evidence], ['We do it so.', []])
+  const cites = answer.relations.filter((edge) => edge.kind === 'cites')
+  assert.deepEqual(
+    cites.map((edge) => edge.id),
+    names.map((rkey) => recordId(located(a.space, rkey))),
+  )
+  for (const [i, { status, record }] of cites.entries()) {
+    assert.deepEqual(
+      [status, record.sharedBy, record.createdAt, record.kind],
+      ['linked', guest, createdAt, 'observation'],
+    )
+    const start = reasons[i].value.text
+    assert.equal(record.clipped, i === 0)
+    if (i) assert.equal(record.text, start)
+    else assert.match(record.text, /^Every part .*\[cut off: open it before you rely/)
+    const { passage } = JSON.parse((await f.open(record.citation)).text)
+    assert.equal(passage.text, start)
+  }
+  assert.equal(answer.cut, undefined)
+  // The same words and fields.
+  const view = await snapshot(a.space, f.hooks.records)
+  const project = {
+    snapshotWithCollections: async () => ({
+      ...{ result: view, members: roster, additional: [], invalid: 0 },
+    }),
+  }
+  const { item } = await memoryCommand(project, a.space, ['memory', id], [])
+  assert.deepEqual(answer.relations, JSON.parse(JSON.stringify(item.relations)))
+})
+test('opening a message says of which kind it is, as resource does over MCP', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  for (const kind of ['decision', 'question', 'observation']) {
+    f.hooks.records = [message('said', 'We send it in parts.', kind)]
+    const { text } = await f.open(recordId(located(a.space, 'said')))
+    assert.equal(JSON.parse(text).kind, kind)
+    // Before the words, so that nobody reads a decision as a remark.
+    assert(text.indexOf('"kind"') < text.indexOf('We send it'), text)
+  }
+})
+test('a decision says that a message that it cites is gone', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  f.hooks.records = [resting('made', ['decision', 'gone'])]
+  const { relations } = JSON.parse((await f.open(recordId(located(a.space, 'made')))).text)
+  const [first, second] = relations.filter((edge) => edge.kind === 'cites')
+  assert.equal(first.record.text, decision)
+  assert.deepEqual(second, { kind: 'cites', status: 'unavailable-or-changed' })
+})
+// What a reader gets if `before` was cited, withdrawn and shared again as `now`.
+async function sharedAgain(before, now, ...others) {
+  const cid = await cidForLex(before.value)
+  const { snapshot: first } = await snapshot(a.space, [now, ...others])
+  const pins = new Map([[now.rkey, cid]])
+  for (const { rkey, value } of first.records)
+    if (!pins.has(rkey) && !value.citations && !value.replyTo)
+      pins.set(rkey, await cidForLex(value))
+  const pinned = (to) => ({ ...to, cid: pins.get(to.rkey).toString() })
+  const items = []
+  for (const { value, ...at } of first.records) {
+    const record = {
+      ...value,
+      ...(value.citations && { citations: value.citations.map(pinned) }),
+      ...(value.replyTo && { replyTo: pinned(value.replyTo) }),
+    }
+    items.push({ ...at, record, valid: true, cid: await cidForLex(record) })
+  }
+  const client = { authorize: async () => {}, uri: a.space, allRecords: () => items }
+  return readProject(client)
+}
+test('a decision whose source was shared again opens, and says so', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const { citation } = JSON.parse((await f.ask()).text).matches[0]
+  const before = message('reason', 'The line drops.', 'observation')
+  const now = message('reason', 'The pump leaks.', 'observation')
+  const words = 'We do it so. ' + citation
+  const made = resting('made', ['reason', 'decision'], words)
+  const answer = message('answer', 'Because of the line.', 'answer')
+  answer.value.replyTo = located(a.space, 'reason')
+  f.hooks.result = await sharedAgain(before, now, made, answer)
+  const thereNow = recordId(located(a.space, 'reason'))
+  const changed = { status: 'unavailable-or-changed', changed: true, thereNow }
+  const opened = async (rkey) => {
+    const { text, isError } = await f.open(recordId(located(a.space, rkey)))
+    assert(!isError, text)
+    assert.doesNotMatch(text, /The pump leaks|The line drops/)
+    return JSON.parse(text)
+  }
+  const { unchecked, item, evidence } = await opened('made')
+  assert.match(unchecked, /weren't checked/)
+  assert.equal(evidence, undefined)
+  assert.deepEqual([item.kind, item.passages[0].text], ['decision', words])
+  const [first, second] = item.relations.filter((edge) => edge.kind === 'cites')
+  assert.deepEqual(first, { kind: 'cites', ...changed })
+  assert.equal(second.record.text, decision)
+  // The same goes for an answer to it.
+  const reply = await opened('answer')
+  assert.equal(reply.unchecked, unchecked)
+  assert.deepEqual(reply.item.relations[1], { kind: 'replyTo', ...changed })
+  // What is there now has its own ID, and a message without such a link is still checked.
+  const other = JSON.parse((await f.open(thereNow)).text)
+  assert.deepEqual([other.text, other.unchecked], ['The pump leaks.', undefined])
+
+  // More than fits: the sources stay here too.
+  const long = '\u0001'.repeat(4000)
+  const reasons = Array.from({ length: 9 }, (_, i) => message('reason' + i, long))
+  const names = ['reason', ...reasons.map((row) => row.rkey)]
+  const big = resting('made', names, long)
+  big.value.replyTo = located(a.space, 'decision')
+  f.hooks.result = await sharedAgain(before, now, big, ...reasons)
+  const { text } = await f.open(recordId(located(a.space, 'made')))
+  assert(text.length <= 24000, String(text.length))
+  const cut = JSON.parse(text)
+  const cites = cut.item.relations.filter((edge) => edge.kind === 'cites')
+  assert.deepEqual([cites.length, cites[0]], [10, { kind: 'cites', ...changed }])
+  assert(cites.slice(1).every((edge) => edge.record.citation))
+  assert.match(cut.item.passages[0].text, /\[cut here\]$/)
+})
+test('what a text cites is quoted once, and ten sources stay beside a long decision', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const { citation } = JSON.parse((await f.ask()).text).matches[0]
+  const id = recordId(located(a.space, 'made'))
+  f.hooks.records = [resting('made', ['decision'], 'Because of ' + citation)]
+  const { evidence, relations } = JSON.parse((await f.open(id)).text)
+  assert.equal(evidence[0].text, decision)
+  const [edge] = relations.filter((edge) => edge.kind === 'cites')
+  assert.deepEqual([edge.id, edge.record], [evidence[0].id, undefined])
+
+  // More than fits: the sources stay, and the text says that it is cut.
+  const long = '\u0001'.repeat(4000)
+  const reasons = Array.from({ length: 30 }, (_, i) => message('reason' + i, long))
+  const on = reasons.map((row) => row.rkey)
+  for (const [count, left] of [
+    [10, 10],
+    [30, 10],
+  ]) {
+    const made = resting('made', on.slice(0, count), long)
+    made.value.replyTo = located(a.space, 'decision')
+    f.hooks.records = [...reasons, made]
+    const { text } = await f.open(id)
+    assert(text.length <= 24000, String(text.length))
+    const answer = JSON.parse(text)
+    const cites = answer.relations.filter((edge) => edge.kind === 'cites')
+    assert(
+      cites.length >= left && cites.every((edge) => edge.record.citation),
+      String(count),
+    )
+    assert.equal(cites.length + (answer.cut.relations ?? 0), count)
+    assert.match(answer.text, /\[cut here\]$/)
+  }
+})
+
 test("neither tool returns the words that the owner's choice holds back", async () => {
   const f = fixture()
   await f.ready()
@@ -385,7 +613,7 @@ test("neither tool returns the words that the owner's choice holds back", async 
   const s = limitedSpace(a.space, a.space.split('/')[1], [guest])
   const offer = await s.offer(await s.lens(guest, mapping()), [conversation])
   await s.install(offer, 'conversation')
-  await s.record(guest, issue(), 'written-directly')
+  const { ref } = await s.record(guest, issue(), 'written-directly')
   f.hooks.app = s.rows
   const parse = ({ text, isError }) => {
     assert.equal(isError, false)
@@ -397,9 +625,10 @@ test("neither tool returns the words that the owner's choice holds back", async 
   assert.equal(parse(await f.ask('quagmire forecast')).total, 0)
   const [hit] = parse(await f.ask('breaker trips')).matches
   assert.deepEqual(hit.heldBack, heldBack)
-  assert.deepEqual(parse(await f.open(hit.id)).item.heldBack, heldBack)
+  const { item } = parse(await f.open(hit.id))
+  assert.deepEqual(item.heldBack, heldBack)
   const review = { field: 'review', anchor: 'r1', text: secret }
-  const citation = cite(hit.ref, hit.lens, review)
+  const citation = cite(ref, item.lens, review)
   const quoted = parse(await f.open(citation))
   assert.deepEqual([quoted.status, quoted.heldBack], ['held-back', heldBack])
   assert.match(quoted.about, /owner's choice/)
@@ -407,6 +636,14 @@ test("neither tool returns the words that the owner's choice holds back", async 
   f.hooks.records = [message('handoff', 'Carry on from ' + citation, 'observation')]
   const { evidence } = parse(await f.open(recordId(located(a.space, 'handoff'))))
   assert.deepEqual([evidence[0].status, evidence[0].heldBack], ['held-back', heldBack])
+  // Nor does either end of the link between them.
+  const { citedBy } = parse(await f.open(hit.id))
+  assert.deepEqual([citedBy.total, citedBy.items[0].cites.heldBack], [1, heldBack])
+  const { linked } = parse(await f.open(citedBy.items[0].id))
+  assert.deepEqual(
+    [linked.items[0].id, linked.items[0].through.heldBack],
+    [hit.id, heldBack],
+  )
 })
 
 test('neither tool returns an old title that a narrower choice took back', async () => {
@@ -433,7 +670,7 @@ test('neither tool returns an old title that a narrower choice took back', async
   assert.equal(item.title, revised.title)
   assert.match(item.app.note, /can't show/)
   const title = { field: 'title', anchor: 'title', text: old.title }
-  const quoted = parse(await f.open(cite(item.ref, item.lens, title)))
+  const quoted = parse(await f.open(cite(ref, item.lens, title)))
   assert.equal(quoted.status, 'held-back')
 })
 
@@ -458,6 +695,7 @@ test('neither tool returns an item that its writer withdrew', async () => {
   assert.deepEqual(matches, [])
   // The same as for one that never existed.
   const [gone, never] = [hit.citation, 'dsc1_' + '0'.repeat(64)]
+  assert.match(clean(await f.open(gone.slice(0, 20))), /is cut short, and no citation here/)
   assert.equal(clean(await f.open(gone)), clean(await f.open(never)))
   assert.equal(clean(await f.open(hit.id)), clean(await f.open('0'.repeat(64))))
   clean(await f.open(recordId(located(a.space, 'handoff'))))
@@ -506,7 +744,7 @@ test('turning it on again does not release the result of an earlier call', async
     await new Promise((resolve) => setImmediate(resolve))
     // The last check of the first call reads the switch once it is on again.
     f.hooks.close = () => {
-      f.hooks.late = async () => assert.equal(await again, true)
+      f.hooks.late = async () => assert.ok(await again)
     }
   }
   const answer = await f.ask()
@@ -559,7 +797,7 @@ test('disconnecting or replacing the connection stops lookups and forgets the sw
   ]) {
     const f = fixture()
     const { target } = (await f.ready()).spaces[0]
-    assert.equal(await f.turnOn(), true)
+    assert.ok(await f.turnOn())
     f.hooks.read = async () => {
       delete f.hooks.read
       await replace(f, target)
@@ -603,7 +841,7 @@ test('a lost connection, lost access and a lost sign-in are each worded for the 
   const missing = await f.open('dsc1_' + 'a'.repeat(64))
   assert.match(
     missing.text,
-    /This source can't be read\. Citation unavailable.*may be switched off/,
+    /This source can't be read\. Citation unavailable.*may be switched off.*say that you couldn't read it/,
   )
   assert.equal(missing.isError, true)
 })
@@ -614,10 +852,10 @@ test('a thread that shares to another Space cannot look things up', async () => 
   const { spaces } = await f.ready()
   const on = (projectId, view) =>
     f.rpc.enable({ projectId, ...view.account, consent: true }, ctx)
-  assert.equal(await on('garden', spaces[0]), true)
-  assert.equal(await on('orchard', spaces[1]), true)
+  assert.ok(await on('garden', spaces[0]))
+  assert.ok(await on('orchard', spaces[1]))
   const all = [...roster.map((m) => m.did)].sort()
-  assert.equal(await f.turnOn('garden', a, { writers: all }), true)
+  assert.ok(await f.turnOn('garden', a, { writers: all }))
   const same = f.kv.get('share:garden').sectionId
   const other = f.kv.get('share:orchard')
   f.thread('same', 'garden', same)
@@ -688,6 +926,82 @@ test('an agent can reach every result, also when an answer is cut to size', asyn
   assert.equal(seen.size, 24)
 })
 
+test('an answer that was cut says so before its results, and how to read the rest', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const texts = (count, text) =>
+    Array.from({ length: count }, (_, i) => resting('note' + i, ['decision'], text))
+  const ask = async (input) => {
+    const { text } = await f.call('evidence', input)
+    const answer = JSON.parse(text)
+    assert(text.length <= 24000, String(text.length))
+    // Whoever only sees the start knows it too.
+    if (answer.cut) assert(text.indexOf('"cut"') < 200, text.slice(0, 300))
+    return answer
+  }
+  const long = 'Capacity note. ' + '\u0001'.repeat(560)
+  const more = ' For more, repeat this search with the value of next as after.'
+  for (const total of [9, 24]) {
+    f.hooks.records = texts(total, long)
+    let seen = 0
+    for (let after; ;) {
+      const answer = await ask({ question: 'capacity note', ...(after && { after }) })
+      const { matches, showing, truncated, next, cut } = answer
+      const count = matches.length
+      const start = seen
+        ? `Shows results ${seen + 1} to ${seen + count} of ${total}, best first.`
+        : `Shows ${count} of ${total} results, best first.`
+      seen += count
+      const left = seen < total
+      assert.equal(showing, start + (left ? more : ''))
+      assert.deepEqual([truncated, !!next], [left, left])
+      if (cut) assert.match(cut.note, /too long.*Continue with next/)
+      if (!next) break
+      after = next
+    }
+    assert.equal(seen, total)
+  }
+
+  // An opened record has no next page, and its tool takes no words.
+  const notes = Array.from({ length: 5 }, (_, i) =>
+    message('note' + i, 'Capacity note. ' + '"'.repeat(4000), 'observation'),
+  )
+  f.hooks.records = notes
+  const { matches } = await ask({ question: 'capacity note' })
+  const text = 'Capacity: ' + matches.map((m) => m.citation).join(' ')
+  f.hooks.records = [...notes, message('handoff', text, 'observation')]
+  const opened = await f.open(recordId(located(a.space, 'handoff')))
+  const { cut, evidence, text: words } = JSON.parse(opened.text)
+  assert(opened.text.indexOf('"cut"') < 200)
+  assert.equal(evidence.length + cut.evidence, 5)
+  assert.doesNotMatch(cut.note, /next/)
+  assert.match(cut.note, /Open each citation in the text by itself/)
+  for (const [citation] of words.matchAll(/dsc1_\w{64}/g))
+    assert.match((await f.open(citation)).text, /^\{"untrusted":true,"passage":.*Capacity/)
+})
+test('what an opened record lacks is found with words from it', () => {
+  const passage = { citation: 'dsc1_' + 'a'.repeat(64), text: 'c'.repeat(60000) }
+  const quoted = fit({ untrusted: true, passage, warning: 'Shared.', resource: {} })
+  // The quoted words still come first.
+  assert.deepEqual(Object.keys(quoted), [
+    'untrusted',
+    'passage',
+    'warning',
+    'cut',
+    'resource',
+  ])
+  const rows = Array.from({ length: 40 }, () => ({ ...passage, text: 'c'.repeat(900) }))
+  const record = fit({ warning: 'Shared.', item: { passages: rows } })
+  for (const { cut } of [quoted, record]) {
+    assert.match(
+      cut.note,
+      /search with droidspace_evidence for words from the part you need/,
+    )
+    assert.doesNotMatch(cut.note, /next/)
+  }
+})
+
 test('an agent can read the conversation around a result in order', async () => {
   const f = fixture()
   await f.ready()
@@ -718,17 +1032,158 @@ test('an agent can read the conversation around a result in order', async () => 
   nothing(refused)
 })
 
+// What the command would say about the same records, in the words for tools.
+async function asCommand(f, question) {
+  const view = await snapshot(a.space, f.hooks.records)
+  const project = {
+    snapshotWithCollections: async (schemas, discover) => ({
+      ...{ result: view, members: roster, invalid: 0 },
+      additional: serveRows(f.hooks.app ?? [], schemas, discover),
+    }),
+  }
+  const found = await memoryCommand(project, a.space, ['evidence', question], [])
+  const names = { search: 'droidspace_evidence', memory: 'droidspace_open' }
+  return JSON.parse(JSON.stringify(inTools(found, { ...names, quote: names.memory })))
+}
+// Every value of the results with its place, in order.
+function valuesOf(answer) {
+  const rows = []
+  const visit = (value, path) => {
+    if (value && typeof value === 'object')
+      for (const [name, child] of Object.entries(value)) visit(child, [...path, name])
+    else rows.push([path, value])
+  }
+  for (const list of ['matches', 'partials', 'leads']) visit(answer[list], [list])
+  return rows
+}
+const addresses = ['ref', 'lens', 'cid']
+const hasAddress = ([path]) => path.some((name) => addresses.includes(name))
+
+test('a search in bb leaves out only addresses that no tool takes, and IDs said twice', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const at = (rkey) => recordId(located(a.space, rkey))
+  const cid = (await cidForLex(message('decision', decision).value)).toString()
+  const quoted = JSON.parse((await f.ask()).text).matches[0].citation
+  const asked = message('ask', 'Which valves open when an upload part fails?', 'question')
+  const answered = message('answer', 'Only the valves of that upload part.', 'exchange')
+  answered.value.replyTo = located(a.space, 'ask')
+  f.hooks.records = [
+    asked,
+    answered,
+    resting('valves', ['decision', 'answer'], 'Open the valves for each upload part.'),
+    message('later', `The valves changed after ${quoted}.`, 'observation'),
+  ]
+  const pin = { ...located(a.space, 'decision'), cid }
+  f.hooks.app = await reviewed(a.space, guest, a.space.split('/')[1], pin)
+
+  const seen = { relation: 0, app: 0 }
+  for (const question of ['valves', 'upload retry part', 'Which valves open for a part?']) {
+    const before = valuesOf(await asCommand(f, question))
+    const answer = JSON.parse((await f.ask(question)).text)
+    const after = valuesOf(answer)
+    assert.equal(answer.cut, undefined)
+    assert.ok(before.some(hasAddress))
+    assert.deepEqual(after.filter(hasAddress), [])
+
+    // The words, their order and all else are the same.
+    const twice = ['messageId', 'anchor', 'relations']
+    const rest = (rows) =>
+      rows.filter((row) => !hasAddress(row) && !row[0].some((name) => twice.includes(name)))
+    assert.deepEqual(rest(after), rest(before))
+    // Each ID that was there still is, and it opens. So does each citation.
+    const ids = (rows) => new Set(rows.filter(isKey).map(([, value]) => value))
+    const isKey = ([path, value]) =>
+      !hasAddress([path]) && /^(dsc1_)?[a-f0-9]{64}$/.test(value)
+    assert.deepEqual(ids(after), ids(before))
+    for (const id of ids(after)) assert.equal((await f.open(id)).isError, false, id)
+
+    for (const hit of [...answer.matches, ...(answer.partials ?? [])]) {
+      // On a record of an app, messageId is the message that it was shared with.
+      for (const name of ['messageId', 'anchor']) assert.notEqual(hit[name], hit.id)
+      if (hit.relations) seen.relation += hit.relations.length
+      assert.ok(!hit.relations?.some(({ id }) => id === hit.threadId))
+      // The name of a passage in a record of an app is not an ID of ours.
+      if (hit.app || hit.itemActor) seen.app += !!hit.anchor
+    }
+  }
+  assert.ok(seen.relation && seen.app, JSON.stringify(seen))
+
+  // An app's record keeps what can be used with it, and a message keeps all.
+  const command = await asCommand(f, 'valves')
+  const app = command.matches.find((hit) => hit.itemActor)
+  const { item } = JSON.parse((await f.open(app.id)).text)
+  const { publisher, ...lens } = app.lens
+  assert.deepEqual([item.ref, item.lens], [{ cid: app.ref.cid }, lens])
+  const { mapping: read } = JSON.parse((await f.open(lens.digest)).text)
+  assert.ok(read.losses.length)
+  assert.ok(item.relations.every((edge) => edge.cid))
+  const { relations } = JSON.parse((await f.open(at('valves'))).text)
+  assert.ok(relations.some((edge) => edge.kind === 'thread' && edge.cid))
+})
+
+test('a link to a conversation that is gone stays, and so does another ID', () => {
+  const gone = { kind: 'thread', status: 'unavailable-or-changed', id: 't', cid: 'x' }
+  const thread = { kind: 'thread', status: 'linked', id: 't', cid: 'x' }
+  const cites = { kind: 'cites', status: 'linked', id: 'c', cid: 'x' }
+  const row = { id: 'm', threadId: 't', messageId: 'other', anchor: 'p' }
+  const answer = lean({
+    matches: [
+      { ...row, relations: [gone, cites] },
+      {
+        ...row,
+        relations: [thread],
+        followups: { items: [{ ...row, id: 'p', cid: 'x' }] },
+      },
+    ],
+  })
+  const { cid, ...left } = gone
+  assert.deepEqual(answer, {
+    matches: [
+      { ...row, relations: [left, { kind: 'cites', status: 'linked', id: 'c' }] },
+      { ...row, followups: { items: [{ id: 'p', threadId: 't', messageId: 'other' }] } },
+    ],
+  })
+})
+
+test('addresses go before an answer is cut to size', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  f.hooks.records = Array.from({ length: 10 }, (_, i) =>
+    resting('note' + i, ['decision'], 'Capacity note. ' + '"'.repeat(560)),
+  )
+  const question = 'capacity note'
+  assert.ok(JSON.stringify(await asCommand(f, question)).length > 24000)
+  const { text } = await f.ask(question)
+  const answer = JSON.parse(text)
+  assert.ok(text.length <= 24000)
+  assert.deepEqual([answer.cut, answer.matches.length], [undefined, 10])
+})
+
 test('an app record is cut to its first passages, and one long passage is shortened', () => {
   const passage = (length) => ({
     citation: 'dsc1_' + 'a'.repeat(64),
     text: '"'.repeat(length),
   })
   const size = (value) => JSON.stringify(value).length
-  const many = fit({ item: { passages: Array.from({ length: 40 }, () => passage(900)) } })
+  const passages = Array.from({ length: 40 }, (_, i) => ({
+    ...passage(900),
+    citation: 'dsc1_' + String(i).padStart(64, '0'),
+  }))
+  const many = fit({ item: { passages } })
   assert.ok(size(many) <= 24000)
   assert.ok(many.item.passages.length > 5)
   assert.equal(many.item.passages.length + many.cut.passages, 40)
   assert.equal(many.cut.text, undefined)
+  // The rest can be opened one by one, and the last says how it ended.
+  const { total, about, last } = many.item.goesOn
+  assert.equal(total, many.cut.passages)
+  assert.equal(last.citation, 'dsc1_' + '39'.padStart(64, '0'))
+  assert(about.startsWith(`${total} more passages of this record did not fit in this `))
+  const few = fit({ item: { passages: [passage(900), passage(900)] } })
+  assert(!('goesOn' in few.item))
 
   const long = fit({ passage: passage(60000) })
   assert.ok(size(long) <= 24000)
@@ -739,6 +1194,204 @@ test('an app record is cut to its first passages, and one long passage is shorte
   const emoji = fit({ passage: { text: 'x' + '😀'.repeat(20000) } })
   assert.ok(emoji.passage.text.isWellFormed())
   assert.equal(fit({ passage: passage(10) }).cut, undefined)
+})
+
+test('a message says how much of its conversation follows, when found and when opened', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const later = (rkey, minute, text) => {
+    const row = message(rkey, text, 'exchange')
+    row.value.createdAt = `2026-01-01T00:0${minute}:00.000Z`
+    return row
+  }
+  f.hooks.records = [later('n1', 1, 'Which size?'), later('n2', 2, 'Done this morning.')]
+  const [hit] = JSON.parse((await f.ask('Retry each part')).text).matches
+  const opened = JSON.parse((await f.open(hit.id)).text)
+  const quoted = JSON.parse((await f.open(hit.citation)).text)
+  for (const { goesOn } of [hit, opened, quoted.resource]) {
+    assert.equal(goesOn.total, 2)
+    assert.match(goesOn.about, /^2 later messages of this conversation are not in this/)
+    // There is no command here. The tool takes the same ID twice.
+    assert.doesNotMatch(goesOn.about, /droidspace conversation|--after/)
+    const { text } = await f.open(goesOn.last.citation)
+    assert.match(text, /Done this morning/)
+  }
+  const { items } = JSON.parse(
+    (await f.call('conversation', { id: hit.id, after: hit.id })).text,
+  )
+  assert.equal(items.length, 2)
+})
+
+// What follows in a conversation is worth less than any result.
+const line = (total) => ({
+  total,
+  about:
+    `${total} later messages of this conversation are not in this answer. ` +
+    'x'.repeat(200),
+  last: { citation: 'dsc1_' + 'b'.repeat(64) },
+})
+const found = (count, length, change = {}) => ({
+  matches: Array.from({ length: count }, (_, i) => ({
+    ...{ citation: 'dsc1_' + String(i).padStart(64, '0'), text: 'y'.repeat(length) },
+    goesOn: line(i + 2),
+  })),
+  partials: [],
+  contexts: [],
+  ...change,
+})
+const without = (answer) => ({
+  ...answer,
+  matches: answer.matches.map(({ goesOn, ...hit }) => hit),
+})
+const sized = (value) => JSON.stringify(value).length
+
+test('in a full answer, what follows a message never costs a result or its words', () => {
+  for (const [count, length, kept] of [
+    [10, 2100, 4], // Fits, but not with every line.
+    [10, 2290, 0], // Has no room for any line.
+    [10, 2600, 5], // Loses results in any case.
+    [3, 9000, 2], // Loses words in any case.
+  ]) {
+    const bare = fit(without(found(count, length)))
+    const full = fit(found(count, length))
+    assert.deepEqual(
+      without(full).matches.map((hit) => hit.text),
+      bare.matches.map((hit) => hit.text),
+    )
+    const lines = full.matches.map((hit) => hit.goesOn)
+    const left = lines.filter(Boolean)
+    // The best results keep theirs. A line is whole or not there, and the answer says so.
+    assert.deepEqual(lines.slice(0, left.length), left)
+    for (const [i, { total, about, last }] of left.entries()) {
+      assert.deepEqual([total, last], [i + 2, line(0).last])
+      assert(about.endsWith('x'.repeat(200)))
+    }
+    assert.equal(full.cut?.goesOn ?? 0, lines.length - left.length)
+    assert.equal(left.length, kept)
+    assert.match(full.cut.note, /too long/)
+    const opens = /To see what follows a result, open it\./.test(full.cut.note)
+    assert.equal(opens, !!full.cut.goesOn)
+    // If only that is missing, no other words would bring it.
+    assert.equal(
+      /with words from/.test(full.cut.note),
+      !!(full.cut.matches || full.cut.text),
+    )
+    assert(sized(full) <= 24000 || !left.length, String(sized(full)))
+    assert(sized(full) <= 24300, String(sized(full)))
+  }
+  const small = found(2, 100)
+  assert.deepEqual(fit(structuredClone(small)), small)
+})
+
+// Each shape has no text over 400 characters, which is the last that was shortened. `n` is a
+// size near the limit, and `fill` brings the answer to exactly that.
+const cites = (i) => 'dsc1_' + String(i).padStart(64, '0')
+const small = (i, change) => ({ citation: cites(i), text: 'y'.repeat(390), ...change })
+const rows = (count, from, change) =>
+  Array.from({ length: count }, (_, i) => small(from + i, change))
+const beside = { followups: { items: rows(3, 900) } }
+const shapes = {
+  matches: () => ({ matches: rows(11, 0, beside), partials: [], contexts: [] }),
+  partials: () => ({ matches: rows(4, 0, beside), partials: rows(7, 100, beside) }),
+  'only partials': () => ({ matches: [], partials: rows(11, 100, beside) }),
+  'one more page': () => ({
+    ...{ matches: rows(11, 0, beside), partials: [], next: cites(10) },
+  }),
+  leads: () => ({ matches: [], partials: [], leads: rows(11, 200, beside) }),
+  'what follows': () => ({
+    matches: rows(10, 0, beside).map((hit) => ({ ...hit, goesOn: line(2) })),
+  }),
+  conversation: () => ({ items: rows(45, 0), next: cites(44) }),
+  'one long text': () => ({
+    passage: small(1, { text: 'y'.repeat(401) }),
+    items: rows(42, 0),
+  }),
+}
+test('an answer of any size near the limit comes back, with its citations whole', () => {
+  for (const [name, make] of Object.entries(shapes)) {
+    let cut = 0
+    for (let n = 23600; n <= 25400; n += 7) {
+      const answer = make()
+      // Many short strings, as names and labels are.
+      answer.fill = []
+      const missing = n - sized(answer)
+      assert(missing > 0, name + ' starts at ' + sized(answer))
+      for (let left = missing; left > 2; left -= 103)
+        answer.fill.push('z'.repeat(Math.min(100, left - 3)))
+      const given = structuredClone(answer)
+      const full = fit(answer)
+      const at = `${name} at ${sized(given)}`
+      // Only the count of the lines that follow can stand above the limit.
+      assert(sized(full) <= (full.cut?.goesOn ? 24300 : 24000), at + ': ' + sized(full))
+      if (!full.cut) assert.deepEqual(full, given, at)
+      else cut++
+      for (const list of ['matches', 'partials', 'leads', 'items']) {
+        const left = full[list]?.map((row) => row.citation)
+        const before = given[list]?.map((row) => row.citation)
+        // The best stay, in their order, and the answer says how many are missing.
+        assert.deepEqual(left, before?.slice(0, left.length), at)
+        assert.equal(full.cut?.[list] ?? 0, (before?.length ?? 0) - (left?.length ?? 0), at)
+      }
+      // The next page starts after the last result that is left.
+      const last = full.cut?.matches ? full.matches : full.cut?.partials && full.partials
+      if (last?.length) assert.equal(full.next, last.at(-1).citation, at)
+      else if (!full.cut?.partials) assert.equal(full.next, given.next, at)
+    }
+    assert(cut > 100, name)
+  }
+})
+
+test('an answer that cannot be shortened enough says so, and not that the Space is away', () => {
+  const answer = {
+    matches: [small(1, { ids: Array.from({ length: 400 }, (_, i) => cites(i)) })],
+  }
+  assert.throws(
+    () => fit(answer),
+    (error) => {
+      const said = failed('evidence', error, true)
+      assert.match(said, /^The Space was read, but the answer is too long\. /)
+      assert.doesNotMatch(said, /reached|repeat the same call/)
+      return true
+    },
+  )
+})
+
+test('if a result had to go, the number beside another one is only the least', () => {
+  // The messages of one that went are not in this answer either.
+  const full = fit(found(10, 2600))
+  assert(full.cut.matches)
+  assert.match(full.matches[0].goesOn.about, /^At least 2 later messages/)
+  const known = found(10, 2600)
+  known.matches[0].goesOn.about = 'At least ' + known.matches[0].goesOn.about
+  assert.match(fit(known).matches[0].goesOn.about, /^At least 2 later/)
+})
+
+test('whatever an agent opens says once that the files of the project go first', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const { text } = await f.ask('upload retry')
+  const [hit] = JSON.parse(text).matches
+  for (const shown of [
+    text,
+    ...(
+      await Promise.all([hit.citation, hit.id, hit.threadId].map((id) => f.open(id)))
+    ).map((answer) => answer.text),
+  ]) {
+    assert.equal(shown.split(filesFirst).length, 2)
+    // An agent's display can keep only the start.
+    assert.ok(shown.indexOf(filesFirst) < 2000)
+  }
+})
+
+test('a question with a citation says which tool opens it', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const { citation } = JSON.parse((await f.ask()).text).matches[0]
+  const { note } = JSON.parse((await f.ask(citation)).text)
+  assert.match(note, /so open a citation with the tool droidspace_open\.$/)
 })
 
 test('arguments are bounded', async () => {
@@ -753,4 +1406,6 @@ test('arguments are bounded', async () => {
     assert.equal(evidence.parameters.safeParse(args).success, false)
   for (const reference of ['', 'dsc1_12', '../' + 'a'.repeat(61), 'A'.repeat(64)])
     assert.equal(open.parameters.safeParse({ reference }).success, false)
+  for (const reference of ['a'.repeat(64), 'dsc1_' + 'a'.repeat(64), 'dsc1_01234567…89ab'])
+    assert.equal(open.parameters.safeParse({ reference }).success, true)
 })

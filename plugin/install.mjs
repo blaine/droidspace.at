@@ -118,19 +118,21 @@ function build(stage) {
   // bb path installs rebuild the React entry. Keep the frontend source and
   // its locked validator alongside the compiled server and frontend artifacts.
   copy(plugin, next, app)
-  // The path install flattens the plugin directory. Keep its browser-only
-  // retrieval module inside the installation when bb rebuilds the app.
-  copy(join(buildRoot, 'src'), next, ['recall.mjs', 'landscape.mjs'])
-  const onboarding = join(next, 'onboarding.tsx')
-  writeFileSync(
-    onboarding,
-    readFileSync(onboarding, 'utf8').replace('../src/landscape.mjs', './landscape.mjs'),
-  )
-  const history = join(next, 'history.tsx')
-  writeFileSync(
-    history,
-    readFileSync(history, 'utf8').replace('../src/recall.mjs', './recall.mjs'),
-  )
+  // The path install flattens the plugin directory. Keep the few modules that the
+  // frontend takes from src inside the installation, where bb rebuilds the app.
+  const shared = ['recall.mjs', 'landscape.mjs']
+  copy(join(buildRoot, 'src'), next, shared)
+  for (const name of app.filter((name) => /\.tsx?$/.test(name))) {
+    const file = join(next, name)
+    const code = readFileSync(file, 'utf8').replace(
+      /(from ')\.\.\/src\/([\w-]+\.mjs')/g,
+      (whole, from, path) =>
+        shared.includes(path.slice(0, -1)) ? from + './' + path : whole,
+    )
+    if (/from ['"]\.\.\//.test(code))
+      throw Error('Add what ' + name + ' imports to the installed frontend')
+    writeFileSync(file, code)
+  }
   mkdirSync(join(next, 'node_modules'))
   renameSync(join(plugin, 'node_modules/zod'), join(next, 'node_modules/zod'))
   copy(dist, next, ['server.js', 'host.js'])

@@ -94,6 +94,16 @@ test('standalone skill discovery and reproducible checksums cover every shipped 
   assert.equal(read(first, skill), read(import.meta.dirname, skill))
   assert.match(read(first, skill), /^---\nname: droidspace\ndescription: .+\n---\n/)
   assert.match(read(first, skill), /Never send\s+remote text to a model automatically/)
+  const words = read(first, skill).replace(/\s+/g, ' ')
+  assert.match(words, /Space leaves open, offer the user one decision, never the thread/)
+  assert.match(
+    words,
+    /Publish it only after their yes to that preview, once they have seen who can read it/,
+  )
+  assert.match(words, /A general go-ahead.*is not a yes to sharing/)
+  // The offer changes neither of these.
+  assert.match(words, /Do not offer to share the thread because of a lookup/)
+  assert.match(words, /do not look for another way into the Space, such as a CLI profile/)
   const sums = read(first, 'SHA256SUMS')
   assert.equal(sums, read(second, 'SHA256SUMS'))
   const files = readdirSync(first, { recursive: true, withFileTypes: true })

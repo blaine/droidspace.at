@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cidForLex } from '@atproto/lex'
 import { runAction, recordId } from '../src/collaboration.mjs'
-import { ref, identity } from '../src/model.mjs'
+import { builtinLens, cite, ref, identity } from '../src/model.mjs'
 import { collections, readProject } from '../src/wire.mjs'
 
 const [thread, message] = collections
@@ -65,6 +65,7 @@ function lab(t) {
         did,
         space,
         state: () => read(did),
+        requireRoom() {},
         publish: async (rows, allowed) => {
           const view = await read(did)
           assert.equal(await allowed(guards.latest(), view), true, 'Final review failed')
@@ -175,9 +176,10 @@ test('review expires after source revision, account change, deletion and access 
   records.at(-1).value.text = edited
   await assert.rejects(include(), /again/)
   records[2].value.text = 'Another change'
-  // The question cites words that have changed, so it is left out.
+  // The question cites words that have changed, so nobody is asked to answer it.
   const after = await run(alice, ['inbox'])
-  assert.deepEqual([after.items, after.omitted], [[], 1])
+  assert.deepEqual([after.items, after.omitted], [[], undefined])
+  await assert.rejects(include(), /again/)
   records.splice(2, 1)
   assert.deepEqual((await run(alice, ['inbox'])).items, [])
   assert.equal((await run(alice, ['read', item.id])).item.incomplete, true)
@@ -211,7 +213,7 @@ test('every contribution answers a repeat with the record that is there', async 
 
 for (const format of ['sha1', 'sha256'])
   test(format + ' local Git proof and exact bidirectional discovery', async (t) => {
-    const { run, send, origin, target, evidence, decision, stateDir } = lab(t)
+    const { run, send, records, origin, target, evidence, decision, stateDir } = lab(t)
     const env = {
       PATH: process.env.PATH,
       HOME: stateDir,
@@ -249,6 +251,12 @@ for (const format of ['sha1', 'sha256'])
     const a = await send(alice, link(oid, evidence))
     const again = await run(alice, link(oid, evidence))
     assert.deepEqual([again.id, again.created], [a.id, false])
+    // As project memory cites a Git link.
+    const { value } = records.at(-1)
+    const pinned = { ...a.ref, cid: (await cidForLex(value)).toString() }
+    const passage = { field: 'gitLink', anchor: a.id, text: url + ' ' + oid }
+    const citation = cite(pinned, builtinLens('droidspace'), passage)
+    assert.deepEqual([a.citation, again.citation], [citation, citation])
     const b = await send(bob, ['link', recordId(target), url, oid, recordId(decision)])
     assert.deepEqual(
       (await run(carol, ['commits', recordId(origin)])).items.map((i) => i.id),
@@ -327,6 +335,7 @@ test('brief connects evidence across writers and leaves no receipt or publicatio
   // One line per fact. read gives the rest of a record.
   const [choice] = result.decisions.items
   assert.deepEqual(Object.keys(choice).sort(), [
+    'author',
     'createdAt',
     'id',
     'kind',
@@ -362,13 +371,24 @@ test('brief connects evidence across writers and leaves no receipt or publicatio
   assert.equal(catchup.unansweredQuestions.total, 0)
   assert.equal(catchup.questionTracking.resolutionTracked, false)
   records[2].value.text = 'changed'
+  // What cited it stays, and is listed as incomplete.
   const changed = await run(carol, ['brief'])
-  const { leftOut } = changed
-  assert.equal(Object.keys(changed).at(-1), 'leftOut')
-  assert(leftOut.length && leftOut.every((r) => r.reason === 'revision'))
+  assert.deepEqual([changed.leftOut, changed.incompleteRecords], [undefined, 2])
+  assert.equal(changed.citations.total, 0)
+  records[2].value.text = ''
+  const broken = await run(carol, ['brief'])
+  assert.equal(Object.keys(broken).at(-1), 'leftOut')
+  assert.deepEqual(
+    broken.leftOut.map((r) => r.reason),
+    ['invalid'],
+  )
   records.splice(2, 1)
   const partial = await run(carol, ['brief'])
   assert.equal(partial.incompleteRecords, 2)
+  assert.equal(partial.incompleteIds.length, 2)
+  for (const gap of partial.incompleteIds)
+    assert.equal((await run(carol, ['read', gap])).item.incomplete, true)
+  assert(!('incompleteIds' in afterAnswer))
   assert.equal(partial.gitLinks.items[0].incomplete, true)
   assert.equal(partial.citations.total, 0)
   members.delete(carol)
@@ -480,7 +500,11 @@ test('brief shows the question that a handoff leaves open, and who cites the han
   assert.equal(unresolvedQuestions.total, 0)
   assert.equal(handoffQuestions.total, 2)
   const [long, open] = handoffQuestions.items
-  assert.equal(long.question, '😀'.repeat(160))
+  // What stands after the cut can turn the question round, so the text says that it is cut.
+  assert.equal(
+    long.question,
+    '😀'.repeat(80) + '… [cut off: open it before you rely on this]',
+  )
   assert.deepEqual([open.id, open.question], [left, 'is it right in warm weather?'])
   assert.deepEqual(open.citedBy, { total: 1, items: [answer] })
 })

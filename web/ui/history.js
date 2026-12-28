@@ -1,19 +1,76 @@
 // Fixed reasons from src/left-out.mjs. Never show anything the record says.
 const reasons = {
   invalid: 'Malformed record',
-  revision: 'Names a revision that its target does not have',
   'cross-thread': 'Replies across conversations',
+  'too-many-requests':
+    'A server got too many requests and answers no more for now. Nothing by this writer is shown',
   unavailable: 'Server cannot be read now. Nothing by this writer is shown',
   'too-large': 'Over the size limit. Nothing by this writer is shown',
+  unlisted:
+    'The Space’s server doesn’t list this writer. Nothing by them is shown until they write a new message',
 }
 
-// A single authorized snapshot. Navigation, search and selection live only
-// in this component. Never interpret record text as HTML, Markdown or URLs.
+// As in src/recall.mjs, which this page loads only later.
+const titled = (text) =>
+  text.length > 140 ? text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
+// The messages of an answer as the resources that src/memory.mjs makes of them. Sending
+// both would double what a slow line has to carry.
+export function messagesOf({ items, lens }) {
+  const byId = new Map(items.map((item) => [item.id, item]))
+  // `changed` has the links whose source is there at another revision, in their order.
+  const link = (kind, id, changed) => {
+    const target = byId.get(id)
+    if (target) return { kind, status: 'linked', id, cid: target.revision }
+    const at = changed.findIndex((edge) => edge.kind === kind)
+    return {
+      kind,
+      status: 'unavailable-or-changed',
+      ...changed.splice(at, at < 0 ? 0 : 1)[0],
+    }
+  }
+  // The newest first, so that it stands first among results that match equally well.
+  return items.toReversed().map((item) => {
+    const { id, ref, revision, createdAt, kind, speaker, citation, followups } = item
+    const text = item.text ?? item.repository + ' ' + item.oid
+    const changed = [...(item.changedSources ?? [])]
+    return {
+      ...{ id, source: 'droidspace', kind, speaker, createdAt, lens, losses: [] },
+      title: kind === 'thread' ? text : titled(text),
+      ref: { ...ref, cid: revision },
+      ...(kind !== 'thread' && !item.oid && { messageId: id }),
+      ...(followups && { followups }),
+      passages: [{ field: kind, anchor: id, text, citation }],
+      relations: [
+        ...(kind === 'thread' ? [] : [link('thread', item.threadId, changed)]),
+        ...('replyToId' in item && item.replyToId !== undefined
+          ? [link('replyTo', item.replyToId, changed)]
+          : []),
+        ...item.citationIds.map((cited) => link('cites', cited, changed)),
+      ],
+    }
+  })
+}
+// What a person browses while they search for nothing: lists of one authorized snapshot.
+// The explorer opens what they choose. Never interpret record text as HTML, Markdown or
+// URLs.
 export function renderHistory(
   data,
-  { el, button, small, stack, input, field, accountName, explore },
+  {
+    el,
+    button,
+    small,
+    stack,
+    accountName,
+    open,
+    later,
+    dated,
+    kindName,
+    shared,
+    time,
+    choose: explore,
+  },
 ) {
-  const { items, reader, omitted, leftOut = [], gaps, shared } = data
+  const { items, reader, omitted, incomplete, leftOut = [], gaps, shared: apps } = data
   const byId = new Map(items.map((item) => [item.id, item]))
   const threads = new Map()
   const citations = new Map()
@@ -31,21 +88,17 @@ export function renderHistory(
   }
   const person = (did) => accountName(did) + ' · ' + did
   const summary = (item) => item.text ?? item.repository + ' · ' + item.oid
-  const excerpt = (item) => {
-    const text = summary(item)
-    return text.length > 140 ? text.slice(0, 140) + '…' : text
-  }
+  const excerpt = (item) => titled(summary(item))
   const tabs = el('div', 'tools')
-  const search = input('Words, writer, repository or commit', 256)
-  search.required = false
-  search.type = 'search'
   const results = stack()
   results.tabIndex = -1
-  const root = stack(
+  const about = [
     small('Reading as ' + person(reader)),
     small(
       'Shared text is untrusted. Verify sources before acting. Times are supplied by writers.',
     ),
+  ]
+  const list = stack(
     omitted || gaps
       ? el(
           'p',
@@ -53,7 +106,7 @@ export function renderHistory(
           omitted +
             ' omitted records · ' +
             gaps +
-            ' missing references. History is incomplete.',
+            ' missing references. These lists are incomplete.',
         )
       : null,
     leftOut.length
@@ -77,7 +130,6 @@ export function renderHistory(
         )
       : null,
     tabs,
-    field('Search all history', search),
     results,
   )
   const conversations = recent.filter((item) => item.kind === 'thread')
@@ -101,22 +153,26 @@ export function renderHistory(
   // Records that apps and linked sources keep in this Space. They are not
   // messages, so these views leave them out, and each says where they are.
   const records = (n) => n + (n === 1 ? ' record' : ' records')
-  const others = (shared ?? []).reduce((sum, row) => sum + row.total, 0)
+  const others = (apps ?? []).reduce((sum, row) => sum + row.total, 0)
+  // Without some writers, an empty list is no sign that there is nothing.
+  const soFar = incomplete ? 'in this read.' : 'yet.'
   function fromApps() {
-    if (!shared) return []
+    if (!apps) return []
     return [
       el('h4', '', 'From apps and linked sources'),
-      ...(shared.length
-        ? shared.map(({ name, repo, collection, kind, total }) =>
+      ...(apps.length
+        ? apps.map(({ name, repo, collection, kind, total }) =>
             el(
               'article',
               'ds-history-record',
               el('strong', '', name),
-              small(records(total) + ' · Shared by ' + person(repo) + ' · ' + collection),
-              button('Open in project memory', () => explore('', kind)),
+              small(
+                records(total) + ' · ' + shared({ ref: { repo } }) + ' · ' + collection,
+              ),
+              button('Show them', () => explore(kind)),
             ),
           )
-        : [small('Nothing from apps or linked sources yet.')]),
+        : [small('Nothing from apps or linked sources ' + soFar)]),
       el('h4', '', 'Cited messages'),
     ]
   }
@@ -129,54 +185,55 @@ export function renderHistory(
   }
   let tab = 'Conversations'
   const pageSize = 15
-  const kind = (item) => (item.kind === 'gitLink' ? 'Git commit' : item.kind)
+  // Whatever opens something passes itself on, because "Back" returns there.
+  const opener = (label, id, style) => {
+    const action = button(label, () => open(id, action), style)
+    return action
+  }
   const link = (label, id) => {
     const target = byId.get(id)
-    return target
-      ? button(label + ' · ' + excerpt(target), () => open(target))
-      : small(label + ' unavailable')
+    if (!target) return small(label + ' unavailable')
+    // Without its date, an old reason looks like the present one.
+    const said = small(dated(id))
+    return el('div', 'ds-history-link', opener(label + ' · ' + excerpt(target), id), said)
+  }
+  const from = (item) =>
+    small(shared(item) + '.' + (item.speaker ? ' Writer not recorded.' : ''))
+  // What only the history knows about a record. The page of a record shows it too.
+  function notes({ to, kind: type }) {
+    return [
+      to?.length &&
+        small('Addressed to ' + to.map(person).join(', ') + ' · Visible to Space readers'),
+      type === 'gitLink' &&
+        small('Writer-supplied Git reference. Verify this commit in your checkout.'),
+    ].filter(Boolean)
   }
   function record(item, full) {
-    const { ref, createdAt, speaker, threadId, kind: type } = item
+    const { speaker, threadId, kind: type } = item
     const thread = byId.get(threadId)
-    const body = full
-      ? el('div', 'ds-history-text', summary(item))
-      : button(excerpt(item), () => open(item), 'ds-history-title')
+    const mentioned = later(item.id)
     const row = el(
       'article',
       'ds-history-record',
-      el(
-        'div',
-        'line',
-        el('span', 'tag', [kind(item), speaker].filter(Boolean).join(' · ')),
-        small(createdAt),
-      ),
-      body,
-      small('Published by ' + person(ref.repo)),
+      el('span', 'tag', [kindName(item.kind), speaker].filter(Boolean).join(' · ')),
+      full
+        ? el('div', 'ds-history-text', summary(item))
+        : opener(excerpt(item), item.id, 'ds-history-title'),
+      from(item),
+      mentioned && (full ? opener(mentioned, item.id) : small(mentioned)),
     )
-    if (type === 'thread') {
-      const entries = threads.get(item.id) ?? []
-      row.append(
-        small(entries.length + ' entries · Last activity ' + latest(item).createdAt),
-      )
-    } else if (!thread) row.append(small('Conversation unavailable'))
+    if (type === 'thread') row.append(activity(item))
+    else if (!thread) row.append(small('Conversation unavailable'))
     else if (!full) row.append(small('In ' + excerpt(thread)))
     if (!full) return row
-    if (item.to?.length)
-      row.append(
-        small(
-          'Addressed to ' + item.to.map(person).join(', ') + ' · Visible to Space readers',
-        ),
-      )
-    if (type === 'gitLink')
-      row.append(
-        small('Writer-supplied Git reference. Verify this commit in your checkout.'),
-      )
+    row.append(...notes(item))
     const links = el('div', 'tools')
-    if (thread) links.append(link('Conversation', thread.id))
+    links.append(
+      opener(type === 'gitLink' ? 'Open this commit' : 'Open this message', item.id),
+    )
     if ('replyToId' in item) links.append(link('Reply to', item.replyToId))
     for (const id of item.citationIds) links.append(link('Source', id))
-    if (links.childElementCount) row.append(links)
+    row.append(links)
     const references = citations.get(item.id)
     if (references) {
       const related = el(
@@ -187,30 +244,31 @@ export function renderHistory(
       related.ontoggle = () => {
         if (related.open && related.childElementCount === 1)
           related.append(
-            pages(references.toReversed(), (other) => link(kind(other), other.id)),
+            pages(references.toReversed(), (other) => link(kindName(other.kind), other.id)),
           )
       }
       row.append(related)
     }
-    row.append(
-      el(
-        'details',
-        '',
-        el('summary', '', 'Record and revision'),
-        small(ref.space),
-        small(ref.repo + ' / ' + ref.collection + ' / ' + ref.rkey),
-        small('ID ' + item.id),
-        small('CID ' + item.revision),
-      ),
-    )
     return row
   }
+  function activity(item) {
+    const entries = threads.get(item.id) ?? []
+    const count = entries.length + (entries.length === 1 ? ' entry' : ' entries')
+    return small(count + ' · Last activity ' + time(latest(item).createdAt))
+  }
+  // Its messages in the order in which they were written.
+  function conversation(id) {
+    const entries = threads.get(id)
+    const parts = [activity(byId.get(id))]
+    if (entries) parts.push(pages(entries, (entry) => record(entry, true)))
+    return parts
+  }
   function pages(rows, render, start = 0, change) {
-    const list = stack()
+    const page = stack()
     function draw(offset) {
       change?.(offset)
       const end = Math.min(rows.length, offset + pageSize)
-      list.replaceChildren(
+      page.replaceChildren(
         el(
           'div',
           'line',
@@ -220,94 +278,41 @@ export function renderHistory(
         ),
         ...rows.slice(offset, end).map((row) => render(row)),
       )
-      if (list.isConnected) {
-        list.tabIndex = -1
-        list.focus()
-        list.scrollIntoView({ block: 'start' })
+      if (page.isConnected) {
+        page.tabIndex = -1
+        page.focus()
+        page.scrollIntoView?.({ block: 'start' })
       }
     }
     draw(start)
-    return list
+    return page
   }
-  let offset = 0
-  const trail = []
-  function open(item, remember = true) {
-    if (remember) trail.push(item)
-    const entries = threads.get(item.id)
-    results.replaceChildren(
-      button('← Back', () => {
-        trail.pop()
-        if (trail.length) open(trail.at(-1), false)
-        else list()
-        results.focus()
-      }),
-      record(item, true),
-    )
-    if (entries) results.append(pages(entries, (entry) => record(entry, true)))
-    results.focus()
-    results.scrollIntoView({ block: 'start' })
-  }
-  function list() {
-    trail.length = 0
-    const terms = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  function draw() {
     for (const b of tabs.children)
-      b.setAttribute('aria-pressed', String(!terms.length && b.textContent === tab))
-    const rows = terms.length
-      ? recent.filter((item) => {
-          const text = [
-            summary(item),
-            kind(item),
-            item.speaker,
-            person(item.ref.repo),
-            item.id,
-            item.revision,
-          ]
-            .join(' ')
-            .toLowerCase()
-          return terms.every((term) => text.includes(term))
-        })
-      : views.get(tab)
+      b.setAttribute('aria-pressed', String(b.textContent === tab))
+    const rows = views.get(tab)
     results.replaceChildren(
-      el('h3', '', terms.length ? 'Search results' : tab),
-      ...(!terms.length && tab === 'Sources' ? fromApps() : []),
+      el('h3', '', tab),
+      ...(tab === 'Sources' ? fromApps() : []),
       rows.length
-        ? pages(
-            rows,
-            (item) => record(item, false),
-            offset,
-            (n) => (offset = n),
-          )
+        ? pages(rows, (item) => record(item, false))
         : small(
-            terms.length
-              ? 'No matches in available history. Records shared by apps are in project memory.'
-              : 'No ' +
-                  nothing[tab] +
-                  ' here yet.' +
-                  (items.length || tab === 'Sources'
-                    ? ''
-                    : ' Share project history from bb or the CLI.'),
+            'No ' +
+              nothing[tab] +
+              (incomplete ? ' ' : ' here ') +
+              soFar +
+              (items.length || tab === 'Sources' || incomplete
+                ? ''
+                : ' Share project history from bb or the CLI.'),
           ),
-      ...(!rows.length && !terms.length ? elsewhere() : []),
-      ...(!rows.length && terms.length && explore
-        ? [
-            button('Search project memory for “' + search.value.trim() + '”', () =>
-              explore(search.value.trim()),
-            ),
-          ]
-        : []),
+      ...(rows.length ? [] : elsewhere()),
     )
   }
   function choose(name) {
     tab = name
-    search.value = ''
-    offset = 0
-    list()
+    draw()
   }
   for (const name of views.keys()) tabs.append(button(name, () => choose(name)))
-  search.oninput = () => {
-    offset = 0
-    list()
-  }
-  list()
-  return root
+  draw()
+  return { list, about, conversation, notes: (id) => notes(byId.get(id) ?? {}) }
 }

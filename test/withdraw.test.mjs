@@ -10,11 +10,13 @@ import { recordId } from '../src/model.mjs'
 import {
   appReport,
   collectionsForType,
+  linearCollection,
   namespace,
   releaseCollection,
 } from '../src/namespace.mjs'
-import { collection, everything, issue, mapping, reference } from './limited.mjs'
-import { withProject } from './trail-network.mjs'
+import { collection, limitedSpace, mapping } from './limited.mjs'
+import { goesNotice, versionsOf, withdraw } from '../src/withdraw.mjs'
+import { version, withApp } from './app-space.mjs'
 
 const [threads, messages] = collectionsForType(namespace)
 const rejected = (code, text) => (error) => {
@@ -24,57 +26,6 @@ const rejected = (code, text) => (error) => {
 }
 const said = (value) => JSON.stringify(value)
 
-// A Space with an app of bob's that shares issues, and a sign-in for each purpose.
-const withApp = (run, document = mapping()) =>
-  withProject(async (lab) => {
-    const { space, people, settle } = lab
-    const as = async (person, role, wrap = undefined) => {
-      const account = await lab.signIn(person, role, wrap)
-      const session = { role, space, identifier: account.did, profile: 'test' }
-      const run = (args, input, by = account) =>
-        dispatch(args, by, session, {
-          input: async () => (typeof input === 'string' ? input : JSON.stringify(input)),
-          lenses: async () => [],
-        })
-      const approve = async (args, input, by = account) => {
-        const { approval } = await run(args, input)
-        const result = await run([...args, '--approve', approval], input, by)
-        await settle()
-        return result
-      }
-      return { account, run, approve }
-    }
-    const { alice, bob } = people
-    const provider = await as(bob, 'provider')
-    const manager = await as(alice, 'manager')
-    const names = { app: 'org.example.tracker.app', name: 'Tracker', summary: 'Issues.' }
-    const lens = (await provider.approve(['catalog', 'publish'], document)).ref
-    const choices = [everything, reference]
-    const offer = { ...names, version: 1, choices }
-    const { ref } = await provider.approve(['apps', 'offer', lens.rkey], offer)
-    const install = (choice) =>
-      manager.approve(['apps', 'install', bob.did, ref.rkey, choice])
-    await install('everything')
-    const worker = await as(bob, 'worker:' + collection)
-    const reader = await as(people.carol, 'reader')
-    const installation = async () =>
-      (await reader.run(['apps', 'list'])).installations[0].cid
-    const capture = async (record, by = undefined) =>
-      (await worker.approve(['apps', 'capture', await installation()], record, by)).ref
-    const taker = await as(bob, 'withdraw:' + collection)
-    const items = async () =>
-      (await reader.run(['memory'])).items.filter((i) => i.ref.collection === collection)
-    const parts = { lab, as, provider, manager, install, worker, reader, taker }
-    return await run({ ...parts, installation, capture, items })
-  })
-const version = (n, change = {}) =>
-  issue({
-    title: 'Marigold plan ' + n,
-    updatedAt: `2026-01-0${n}T00:00:00Z`,
-    reviews: [],
-    bodies: [{ id: 'b1', text: `Marigold budget draft ${n}.`, authorId: 'U_ada' }],
-    ...change,
-  })
 // The same account, with one of its steps on the Space done differently.
 const doing = ({ account }, change) => ({
   ...account,
@@ -102,6 +53,34 @@ test('only a withdraw sign-in can delete, and it can do nothing else', () => {
     assert.throws(() => profileTarget(space, 'withdraw:' + name))
 })
 
+test('the preview says no more about a version than its record does', () => {
+  const at = (rkey, collection) => ({
+    ...{ space: 'at:space/did:example:a/at.droidspace.project/lab', repo: 'did:example:a' },
+    ...{ collection, rkey, cid: 'cid-' + rkey },
+  })
+  const row = (rkey, revision) => ({
+    ref: at(rkey, collection),
+    value: { createdAt: 'whenever', text: 'Raw.' },
+    item: {
+      ...{ title: 'Plan ' + rkey, revision },
+      passages: [{ field: 'source', anchor: 'I', text: 'I' }],
+    },
+  })
+  // Two of the same time: readers can't tell which is current, so neither can this.
+  const day = '2026-01-02T00:00:00Z'
+  const tied = versionsOf([row('a', day), row('b', day)], { app: true, known: true })
+  assert.deepEqual(
+    tied.map((v) => v.status),
+    ['unordered', 'unordered'],
+  )
+  assert.match(goesNotice(tied, true), /^All 2 versions go, whichever .*is current/)
+  // No mapping reads it, so it has no title, time or place among versions.
+  const { item, ...bare } = row('c')
+  const [alone] = versionsOf([bare], { app: true, known: false })
+  assert.deepEqual(alone, { id: recordId(bare.ref) })
+  assert.equal(goesNotice([alone], true), '')
+})
+
 test('a writer withdraws every version of an item', { timeout: 180000 }, async () => {
   await withApp(async ({ lab, as, worker, reader, taker, capture, ...rest }) => {
     const { space, settle, people } = lab
@@ -116,7 +95,7 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
     const exchange = { title: 'Costs', prompt: 'How much?', reply: 'See the draft.' }
     const { threadId } = await writer.approve(['share', 'a', 'b'], exchange)
     const [hit] = (await reader.run(['evidence', 'marigold budget draft 2'])).matches
-    const old = (await reader.run(['evidence', 'marigold budget draft 1'])).matches[0]
+    const old = (await reader.run(['evidence', recordId(first)])).matches[0]
     const note = 'Result: done. Next action: read ' + hit.citation
     const handoff = await writer.approve(['handoff', threadId], note)
 
@@ -149,6 +128,26 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
     assert(preview.audience.some(([did, read]) => did === people.carol.did && read))
     assert.match(preview.notice, /at their next read.*Copies.*quoted.*can't be undone/)
     assert.equal((await rest.items()).length, 4)
+    // Which versions go, in the words that readers get for them. An old one can't go alone.
+    const going = [
+      [recordId(second), 'latest', 'Marigold plan 2', '2026-01-02T00:00:00Z'],
+      [recordId(first), 'superseded', 'Marigold plan 1', '2026-01-01T00:00:00Z'],
+    ]
+    const older = await taker.run(['withdraw', recordId(first)])
+    for (const { goes, notice } of [preview, older]) {
+      assert.deepEqual(
+        goes.map((v) => [v.id, v.status, v.title, v.revision]),
+        going,
+      )
+      assert.match(notice, /^All 2 versions go, the current one too\..*share it again/)
+    }
+    // Only their own handoff points to it.
+    assert.deepEqual(preview.linkedRecords, {
+      byOthers: 0,
+      repeating: 0,
+      items: [{ id: handoff.id, kind: 'observation', writer: bob.did, repeats: false }],
+    })
+    assert.doesNotMatch(preview.notice, /by others/)
 
     // The versions changed after the review.
     const third = await capture(version(3))
@@ -157,10 +156,13 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
     assert.equal((await rest.items()).length, 5)
 
     const receipt = await taker.approve(args)
+    const { id, collection: name, kind, versions } = receipt
     assert.deepEqual(
-      [receipt.status, receipt.id, receipt.title, receipt.versions],
-      ['withdrawn', recordId(second), 'Marigold plan 2', 3],
+      [receipt.status, id, name, kind, versions],
+      ['withdrawn', recordId(second), collection, 'issue', 3],
     )
+    // Whoever took words back doesn't want them in a terminal or a log once more.
+    assert.doesNotMatch(said(receipt), /marigold|budget/i)
     assert(Date.parse(receipt.at) <= Date.now())
     await keeping.snapshot()
     assert.doesNotMatch(copy, /marigold/i)
@@ -182,6 +184,7 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
       ['search', 'budget', 'draft'],
       ['evidence', 'marigold budget draft'],
       ['memory'],
+      ['memory', '--all'],
       ['brief'],
       ['catchup'],
       ['prior', 'marigold', 'budget'],
@@ -213,6 +216,112 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
   })
 })
 
+test(
+  'a writer takes back only the versions with words that were edited out',
+  { timeout: 180000 },
+  async () => {
+    await withApp(async ({ lab, worker, reader, taker, capture, items, installation }) => {
+      const { settle } = lab
+      const body = (text) => [{ id: 'b1', text, authorId: 'U_ada' }]
+      const make = (n, text, more = {}) =>
+        capture(version(n, { title: 'Crane', bodies: body(text), ...more }))
+      const secret = /orlo|0142/i
+      const first = await make(1, 'Call Orlo on 0555 0142. The winch is loose.')
+      const second = await make(2, 'The winch is loose.')
+      const comments = [
+        { id: 'c1', text: 'The breaker trips first.', authorId: 'U_bo' },
+        { id: 'c2', text: 'Paint is ordered.', authorId: 'U_bo' },
+      ]
+      const third = await make(3, 'The winch is loose, still.', { comments })
+      const other = await capture(version(4, { id: 'ISSUE-8', title: 'Heron' }))
+      const old = (await reader.run(['evidence', recordId(first)])).matches[0]
+      const fields = 'title,body,comment'
+
+      // Every sign-in of the app may ask which items have such versions, and learns no words.
+      const list = async () => worker.run(['withdraw', 'list', '--edited', fields])
+      const found = await list()
+      assert.deepEqual(
+        [found.total, found.items],
+        [
+          1,
+          [
+            {
+              id: recordId(third),
+              collection,
+              sourceAnchor: 'ISSUE-7',
+              versions: 1,
+            },
+          ],
+        ],
+      )
+      assert.match(found.notice, /withdraw ID --edited title,body,comment/)
+      assert.doesNotMatch(said(found), secret)
+
+      // The preview names exactly what goes. An older one that only lacks new text stays.
+      const args = ['withdraw', recordId(third), '--edited', fields]
+      await assert.rejects(worker.run(args), rejected(2, /withdraw:COLLECTION/))
+      const preview = await taker.run(args)
+      assert.deepEqual(preview.goes, [
+        { id: recordId(first), revision: '2026-01-01T00:00:00Z', wordsGoneFrom: ['body'] },
+      ])
+      assert.deepEqual(preview.stays, { id: recordId(third), others: 1 })
+      assert.deepEqual([preview.title, preview.versions], ['Crane', 1])
+      assert.match(preview.notice, /Only this older version goes. The current one stays/)
+      assert.doesNotMatch(said(preview), secret)
+      // An older one of them leads to the same.
+      const same = await taker.run(['withdraw', recordId(first), '--edited', fields])
+      assert.deepEqual(same.goes, preview.goes)
+      // A mistyped field must not look like nothing.
+      const typo = ['withdraw', recordId(third), '--edited', 'title,boddy']
+      await assert.rejects(taker.run(typo), rejected(2, /boddy.*body/))
+      await assert.rejects(
+        worker.run(['withdraw', 'list', '--edited', 'boddy']),
+        rejected(2, /boddy.*body/),
+      )
+
+      // Whoever edits once more in between changes what goes.
+      const fourth = await make(4, 'The winch is tight.', { comments })
+      const stale = [...args, '--approve', preview.approval]
+      await assert.rejects(taker.run(stale), rejected(2, /[Rr]eview/))
+      const now = ['withdraw', recordId(fourth), '--edited', fields]
+      const all = await taker.run(now)
+      assert.deepEqual(
+        all.goes.map(({ id }) => id).sort(),
+        [first, second, third].map(recordId).sort(),
+      )
+      const receipt = await taker.approve(now)
+      assert.deepEqual([receipt.status, receipt.versions], ['withdrawn', 3])
+      assert.match(
+        receipt.notice,
+        /older versions are gone. The current one is still there/,
+      )
+      assert.doesNotMatch(said(receipt), secret)
+      assert.deepEqual(
+        (await items()).map((i) => i.id).sort(),
+        [recordId(fourth), recordId(other)].sort(),
+      )
+      await assert.rejects(reader.run(['quote', old.citation]))
+      // Nothing is left to do, and the app goes on with its next version.
+      assert.equal((await taker.run(now)).status, 'nothing-left')
+      assert.deepEqual([(await list()).total, (await list()).items], [0, []])
+      const after = ['apps', 'capture', await installation(), '--after', fourth.rkey]
+      const next = version(5, {
+        title: 'Crane',
+        bodies: body('The winch is tight.'),
+        comments,
+      })
+      const { ref } = await worker.approve(after, next)
+      await settle()
+      // Two of the same time: nobody can tell which is current.
+      const twin = version(5, { title: 'Crane', bodies: body('Sold.'), comments })
+      await capture(twin)
+      await assert.rejects(
+        taker.run(['withdraw', recordId(ref), '--edited', fields]),
+        rejected(2, /order .*unknown.*droidspace withdraw /),
+      )
+    })
+  },
+)
 test('a withdrawal that is cut short can be finished', { timeout: 180000 }, async () => {
   await withApp(async ({ lab, as, capture, items }) => {
     const { create } = lexicons.com.atproto.space.applyWrites
@@ -446,6 +555,151 @@ test(
   },
 )
 
+test('the preview compares what a built-in connector shared, too', async () => {
+  const [owner, bob] = ['did:web:owner.example', 'did:web:bob.example']
+  const space = 'at:space/' + owner + '/at.droidspace.project/lab'
+  const world = limitedSpace(space, owner, [bob])
+  const { at: thread } = await world.say(bob, 'plan', { title: 'Night plans' })
+  const text = 'Nobody has paid for the new breaker so far.'
+  const { at, id } = await world.say(bob, 'one', { thread, kind: 'decision', text })
+  const { result } = await world.project.snapshotWithCollections([], () => [])
+  const [row] = result.snapshot.records.filter((r) => r.collection === messages)
+  const cid = result.revisions.get(JSON.stringify(Object.values(at)))
+  const uuid = (n) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
+  const add = (n, description, change = {}, by = owner) =>
+    world.put(by, linearCollection, 'link-' + n, {
+      ...{ $type: linearCollection, organizationId: uuid(0), issueId: uuid(n) },
+      ...{ identifier: 'MAP-' + n, target: { ...at, cid } },
+      capture: {
+        ...{ title: 'Zephyrine', description, updatedAt: '2026-01-01T00:00:00Z' },
+        state: { id: 's', name: 'Open', type: 'started' },
+        ...change,
+      },
+    })
+  const rows = [
+    await add(1, 'She says: nobody has paid for the new breaker.'),
+    await add(2, 'Order another one.'),
+    // By another client, in a form that no reader can read.
+    await add(3, 'Nobody has paid for the new breaker.', { state: 7 }),
+  ]
+  const select = (names) => world.rows.filter((r) => names.includes(r.ref.collection))
+  const project = {
+    ...world.project,
+    async snapshotWithCollections(schemas, discover) {
+      const read = await world.project.snapshotWithCollections(schemas, () => [])
+      discover(select)
+      return read
+    },
+    ownRecords: async () => [{ ref: { ...at, cid }, value: row.value }],
+  }
+  const account = { did: bob, open: () => project }
+  const session = { identifier: bob, space, role: 'withdraw:' + messages }
+  const preview = await withdraw([id], account, session)
+  assert.doesNotMatch(said([preview.linkedRecords, preview.notice]), /Zephyrine|paid/)
+  // Somebody else's record. A mistyped ID is no reason to ask the server of their domain.
+  const theirs = [preview.linkedRecords.items[0].id]
+  const never = () => assert.fail('looked up')
+  await assert.rejects(withdraw(theirs, account, session, never), (error) => {
+    assert.equal(
+      explain(error),
+      `This record belongs to another writer, ${owner}. Only they can withdraw it. To see their name, run droidspace members.`,
+    )
+    return rejected(2, /another writer/)(error)
+  })
+  // An ID that was cut short is named, without the whole manual.
+  for (const args of [[id.slice(0, 9)], [id.slice(0, 9), '--approve', id]])
+    await assert.rejects(withdraw(args, account, session), (error) => {
+      assert.match(explain(error), /^"[0-9a-f]{9}" isn't a whole ID, .* Copy it again/)
+      return rejected(2, /whole ID/)(error)
+    })
+  for (const args of [[], ['--what'], ['lists'], [id, 'x']])
+    await assert.rejects(withdraw(args, account, session), rejected(2, /^Take back/))
+  const each = preview.linkedRecords.items.map((r) => [r.id, r.repeats])
+  const [loud, quiet, broken] = rows.map((r) => recordId(r.ref))
+  assert.deepEqual(each, [
+    [loud, true],
+    [broken, 'unknown'],
+    [quiet, false],
+  ])
+  // Very long records are compared only up to a limit, and the rest is not claimed.
+  const long = 'Tall grass grows here now. '.repeat(2300)
+  for (let n = 4; n < 104; n++) await add(n, long)
+  // CPU time, because a clock also counts what else a busy machine does.
+  const worked = () => {
+    const { user, system } = process.threadCpuUsage()
+    return (user + system) / 1000
+  }
+  const started = worked()
+  const { linkedRecords, notice } = await withdraw([id], account, session)
+  const took = worked() - started
+  assert.deepEqual([linkedRecords.byOthers, linkedRecords.repeating], [103, 1])
+  assert.equal(linkedRecords.items[0].id, loud)
+  assert.match(notice, / \d+ (more|of them) may/)
+  assert(took < 1000, String(took))
+  // Shorter ones of the writer's own don't use up that limit.
+  for (let n = 104; n < 204; n++) await add(n, long.slice(0, 30000), {}, bob)
+  const more = await withdraw([id], account, session)
+  assert.equal(more.linkedRecords.byOthers, 103)
+  assert.equal(more.notice, notice)
+})
+
+test(
+  'the preview says which records by others repeat the words',
+  { timeout: 180000 },
+  async () => {
+    await withApp(async ({ lab, as, install }) => {
+      const { alice, bob } = lab.people
+      const writer = await as(bob, 'writer')
+      const owner = await as(alice, 'writer')
+      const notes = await as(bob, 'withdraw:' + messages)
+      const reply = 'The marigold order was never paid, says the nursery.'
+      const exchange = { title: 'Order', prompt: 'What about the order?', reply }
+      const { threadId, answerId } = await writer.approve(['share', 'a', 'b'], exchange)
+      const decide = async (text) =>
+        (await owner.approve(['decision', threadId, answerId], text)).id
+      const quiet = await decide('We look for another supplier.')
+      const args = ['withdraw', answerId]
+      const alone = await notes.run(args)
+      assert.match(
+        alone.notice,
+        /^1 record by others points to it and stays\. In what Droidspace shows, it doesn't repeat five .*other words/,
+      )
+
+      const loud = await decide('Ada: “the marigold order was never paid”. Ask Zephyrine.')
+      const { item } = await writer.run(['memory', answerId])
+      const source = await as(alice, 'source:' + collection)
+      const comments = [{ id: 'c1', text: 'Bob: ' + reply, authorId: 'U_ada' }]
+      const links = [{ target: item.ref }]
+      const issue = version(1, { title: 'Heron', bodies: [], comments, links })
+      const { ref } = await source.approve(['catalog', 'capture'], issue)
+      const at = async () => {
+        const { linkedRecords, notice, approval } = await notes.run(args)
+        // Only which records, and never what they say or which words they repeat.
+        assert.doesNotMatch(said([linkedRecords, notice]), /Zephyrine|Heron|marigold/i)
+        const { byOthers, repeating, items } = linkedRecords
+        assert.equal(byOthers, 3)
+        const each = Object.fromEntries(items.map((row) => [row.id, row.repeats]))
+        return { each, repeating, notice, approval, last: items[2].id }
+      }
+      const open = await at()
+      assert.deepEqual(open.each, { [loud]: true, [recordId(ref)]: true, [quiet]: false })
+      assert.equal(open.repeating, 2)
+      // Those to ask about come first.
+      assert.equal(open.last, quiet)
+      assert.match(open.notice, /^3 records by others.*2 of them repeat words of it/)
+
+      // The owner's choice hides that comment, so nobody is told what it says.
+      await install('reference')
+      const held = await at()
+      assert.deepEqual(held.each, { ...open.each, [recordId(ref)]: 'unknown' })
+      assert.equal(held.repeating, 1)
+      assert.match(held.notice, /1 of them repeats words of it, and 1 more may/)
+      // Advice only. Nobody can hold up a withdrawal with a record.
+      assert.equal(held.approval, alone.approval)
+    })
+  },
+)
+
 test(
   'messages, conversations and what the owner relies on',
   { timeout: 180000 },
@@ -482,7 +736,28 @@ test(
       const preview = await notes.run(['withdraw', answerId])
       assert.deepEqual([preview.title, preview.versions], ['The orange.', 1])
       assert.equal(preview.linked, 1)
-      assert.equal((await notes.approve(['withdraw', answerId])).status, 'withdrawn')
+      assert.deepEqual(preview.linkedRecords, {
+        byOthers: 1,
+        repeating: 0,
+        // Two words are too few to compare.
+        items: [{ id: reply, kind: 'decision', writer: alice.did, repeats: 'unknown' }],
+      })
+      assert.match(preview.notice, /^1 record by others points to it.*may repeat/)
+      assert.deepEqual(
+        preview.goes.map((v) => [v.id, v.title, v.status]),
+        [[answerId, 'The orange.', 'only']],
+      )
+      assert(Date.parse(preview.goes[0].createdAt))
+      assert.doesNotMatch(preview.notice, /versions go/)
+      const { at, notice, ...receipt } = await notes.approve(['withdraw', answerId])
+      assert.deepEqual(receipt, {
+        ...{ space: lab.space, untrusted: true, id: answerId, collection: messages },
+        ...{ status: 'withdrawn', kind: 'message', versions: 1 },
+      })
+      assert.match(
+        notice,
+        /^Every version is gone\. Log out.*droidspace --profile test logout/,
+      )
       assert.doesNotMatch(said(await reader.run(['conversation', threadId])), /The orange/)
       const kept = await reader.run(['memory', reply])
       assert.match(said(kept), /Plant them in May/)
@@ -493,7 +768,12 @@ test(
       const mine = ['withdraw', own.threadId]
       await assert.rejects(titles.run(mine), rejected(2, /your own messages/))
       for (const id of [asked('d'), own.answerId]) await notes.approve(['withdraw', id])
-      assert.equal((await titles.approve(mine)).title, 'Own')
+      assert.equal((await titles.run(mine)).title, 'Own')
+      const gone = await titles.approve(mine)
+      assert.deepEqual(
+        [gone.status, gone.kind, gone.title],
+        ['withdrawn', 'thread', undefined],
+      )
 
       const { releases, installations } = await reader.run(['apps', 'list'])
       const offer = {

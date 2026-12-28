@@ -65,7 +65,17 @@ test(
       // Identical observations by two people, distinguished by native anchor.
       const { items } = await command('memory')
       assert(items.some((item) => item.id === survey.id))
-      assert.deepEqual((await command('memory', survey.id)).item, survey)
+      const { item: opened } = await command('memory', survey.id)
+      const [{ record: cited, ...edge }, ...others] = opened.relations
+      const { sharedBy, leavesOut, ...rest } = opened
+      assert.equal(sharedBy, original.repo)
+      const { mapping } = await command('memory', opened.lens.digest)
+      assert.deepEqual(
+        { ...rest, losses: mapping.losses, relations: [edge, ...others] },
+        survey,
+      )
+      assert.match(cited.text, /keep listening for later changes/)
+      assert.equal((await command('quote', cited.citation)).resource.id, edge.id)
       const { matches: hits, contexts } = await command('evidence', 'restored', 'trail')
       assert.deepEqual(contexts.find((item) => item.id === relationship.id).ref, target)
       assert.deepEqual(hits.map((h) => h.anchor).sort(), ['lookout', 'saddle'])

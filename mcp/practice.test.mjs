@@ -88,12 +88,48 @@ test('an MCP client reads a practice Space through the reader folder', async (t)
   await cli('writer', ['observation', threadOf(two), ...cites], 'It drained the battery.')
   const [flagged] = (await read('evidence', { query: 'keep the queue' })).matches
   const [finding] = (await read('evidence', { query: 'drained' })).matches
-  assert.deepEqual(flagged.followups, {
-    total: 1,
-    items: [{ id: finding.id, cid: finding.ref.cid, kind: 'observation' }],
-  })
+  const [{ text, citation, ...later }] = flagged.followups.items
+  assert.deepEqual(
+    [flagged.followups.total, later.id, later.cid, later.kind, text, citation],
+    [1, finding.id, finding.ref.cid, 'observation', finding.text, finding.citation],
+  )
   const opened = await read('quote', { citation: flagged.citation })
-  assert.deepEqual(opened.resource.followups, flagged.followups)
+  const [{ record, ...item }] = opened.resource.followups.items
+  assert.deepEqual(item, { id: later.id, cid: later.cid, kind: later.kind })
+  assert.equal(record.text, 'It drained the battery.')
+  // Cut short, or made of an ID.
+  for (const wrong of [flagged.citation.slice(0, 20), 'dsc1_' + flagged.id]) {
+    const { passage, corrected } = await read('quote', { citation: wrong })
+    assert.equal(passage.citation, flagged.citation)
+    assert.deepEqual(corrected.citations, { [wrong]: flagged.citation })
+  }
+  const unfit = { name: 'quote', arguments: { citation: 'dsc1_00000000' } }
+  assert.match(
+    (await client.callTool(unfit)).content[0].text,
+    /^Fix the request\. "dsc1_00000000" is cut short/,
+  )
+  // Every decision, and how a search leads there.
+  const decisions = await read('memory', { kind: 'decisions' })
+  assert.deepEqual(
+    [decisions.total, decisions.items.map((i) => i.citation)],
+    [1, [decision.citation]],
+  )
+  // An unknown kind is no answer that somebody could take for an empty list.
+  assert.deepEqual(
+    await read('memory', { kind: 'conversations' }),
+    await read('memory', { kind: 'thread' }),
+  )
+  const unknown = await client.callTool({ name: 'memory', arguments: { kind: 'zeppelin' } })
+  assert.equal(unknown.isError, true)
+  assert.match(
+    unknown.content[0].text,
+    /^Fix the request\. Nothing was listed, .* "zeppelin" here\. .*decision \(1\).* Repeat this with one of them\.$/,
+  )
+  const { note } = await read('search', { query: 'list all decisions' })
+  assert.match(
+    note,
+    /1 record of the kind decision\. .* the tool memory with the kind decision\.$/,
+  )
   const { tools } = await client.listTools()
   assert.match(tools.find((t) => t.name === 'search').description, /followups/)
   // From a result to what was said around it, in order.
@@ -103,6 +139,8 @@ test('an MCP client reads a practice Space through the reader folder', async (t)
     ['user exchange', 'assistant exchange', 'user decision'],
   )
   assert.equal(talk.items[2].sharedBy, decision.ref.repo)
+  for (const said of [decision, ...talk.items])
+    assert.match(said.author, /^Not recorded\. speaker is only a role/)
   const rest = await read('conversation', {
     id: decision.threadId,
     after: talk.items[1].id,
@@ -126,10 +164,13 @@ test('an MCP client reads a practice Space through the reader folder', async (t)
   }
   const source = /^This source can't be read\./
   await fails('read', { id }, source, /Record missing/)
-  await fails('handoff_check', { id }, source, /Record missing.*evidence/)
+  await fails('handoff_check', { id }, source, /Record missing.*Use search/)
   await fails('handoff_check', { id: threadOf(two) }, source, /Choose a message/)
-  await fails('quote', { citation: 'dsc1_' + id }, source, /switched off.*evidence.*apps/)
+  await fails('quote', { citation: 'dsc1_' + id }, source, /switched off.*Use search.*apps/)
   await fails('resource', { id }, source, /Resource unavailable/)
+  const say = /If your text depends on it, say that you couldn't read it\./
+  await fails('resource', { id }, say)
+  await fails('quote', { citation: 'dsc1_' + id }, say)
   await fails('resource', { id: decision.id, cid: 'other' }, source, /without cid/)
   stop.abort()
   await serving

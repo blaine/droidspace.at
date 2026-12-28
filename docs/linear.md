@@ -89,6 +89,10 @@ bin/droidspace --profile project read "$MESSAGE"
 bin/droidspace --profile project linear resolve "$LINK_ID"
 ```
 
+The list has only what this connector shared. An app, such as the Linear app, shares
+issues in its own form, and the list can be empty although they are there. Find those
+with `droidspace search ENG-42`, or browse everything with `droidspace memory`.
+
 List accepts the stored key, issue UUID, link ID, message ID or no filter.
 Check workspace and writer when keys overlap. Only resolve contacts Linear,
 using the caller's credential and checking the workspace and issue UUID.

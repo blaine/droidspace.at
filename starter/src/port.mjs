@@ -7,14 +7,44 @@ import { check, InputError } from './check.mjs'
 // refused: the same request will be refused again, and nothing was written.
 // withdrawn: the writer took back the last record of this item. left: the new
 // version was written all the same, and the message says how to take it back too.
-// Otherwise the outcome is unknown, so send the same record again.
+// unsent: nothing was written. Otherwise nobody knows, and lost.mjs finds out.
 export class PortError extends InputError {
   constructor(message, status = 1) {
     super(message)
     this.refused = status === 2
     this.withdrawn = status === 3 || status === 4
     this.left = status === 4
+    this.unsent = [2, 3, 5].includes(status)
   }
+}
+// Droidspace marks the reason of a refusal as {"refused": "…"} on stdout. It names a rule
+// or a field, and never repeats a record. An older Droidspace marks nothing.
+function reasonIn(stdout) {
+  try {
+    const { refused } = JSON.parse(stdout)
+    return typeof refused === 'string' && refused.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim()
+  } catch {
+    return undefined
+  }
+}
+// stderr is for people, and other programs write there too, with paths of this computer.
+// So only an ID and a wait are taken from it.
+export function failure(status, stdout = '', stderr = '') {
+  const [command = 'droidspace withdraw RESOURCE_ID'] =
+    /\bdroidspace withdraw [0-9a-f]{64}\b/.exec(stderr) ?? []
+  const [wait = 'Wait a few minutes'] =
+    /\bWait about \d{1,5} (?:minute|hour)s?\b/.exec(stderr) ?? []
+  const messages = {
+    2:
+      reasonIn(stdout) ||
+      'Droidspace refused the request and gave no reason that this app can show.',
+    3: 'Your last record of this item was withdrawn, so nothing was shared.',
+    4: `This version was shared, but the one before it was withdrawn. This app can't tell whether somebody withdrew the item or only that older version. The new version is still there. To take it back too, run ${command} with a withdraw:COLLECTION sign-in. If nobody withdrew the item, share it by hand.`,
+    5: `A server takes no more requests for now, and nothing was written. ${wait}, then repeat this.`,
+  }
+  const unknown =
+    'Droidspace failed. To see why, run droidspace apps list with the same --profile.'
+  return new PortError(messages[status] ?? unknown, status ?? 1)
 }
 export function profileName(value) {
   const ok = typeof value === 'string' && /^\w[\w-]{0,47}$/.test(value)
@@ -38,10 +68,7 @@ export function port(profile, env = process.env) {
     })
     if (result.error?.code === 'ENOENT')
       throw new PortError('Droidspace not found. Set DROIDSPACE_CLI to its path.')
-    if (result.status !== 0) {
-      const reason = (result.stderr ?? '').replace(/\p{Cc}+/gu, ' ').trim()
-      throw new PortError(reason || 'Droidspace gave no answer.', result.status ?? 1)
-    }
+    if (result.status !== 0) throw failure(result.status, result.stdout, result.stderr)
     try {
       return JSON.parse(result.stdout)
     } catch {

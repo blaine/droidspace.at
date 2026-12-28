@@ -91,7 +91,11 @@ test('a missing writer is an outage, even where a check reports it', async () =>
     const look = (api) => code(memoryCommand(api, space, args, []))
     const [refused, said] = await look(project())
     assert.equal(refused, 2)
-    assert.deepEqual(await look(project(away)), [1, said])
+    const [later, why] = await look(project(away))
+    assert.equal(later, 1)
+    // The reason that can pass stands first.
+    assert.match(why, /^Everything by 1 writer.*cannot be read now/)
+    assert(why.includes('Otherwise: ' + said.split('. ')[0]))
   }
   const read = (api) => code(command(['read', id], account(api), session('reader'), {}))
   assert.equal((await read(project()))[0], 2)

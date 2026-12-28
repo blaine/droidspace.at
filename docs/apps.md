@@ -12,11 +12,11 @@ invoke a tool, fetch a URL or request credentials from a reader.
 Run `npm ci` and `npm run web:demo` from this checkout. Keep the disposable
 server on loopback because anyone with access can act as a test user.
 
-1. Choose **Manage** as Alice with key `sources`. Search project memory for
+1. Choose **Manage** as Alice with key `sources`. Search the Space for
    `winter timetable`. The forum topic has no mapping yet.
 2. In **Manage sources → Space apps**, review **Forum notebook**. Expand
    the mapping and check the writer, scope and audience. Choose **Install app**.
-3. Reload project memory and repeat the search. The existing synthetic
+3. Choose **Reload** and repeat the search. The existing synthetic
    Discourse record is now readable. Copy a passage citation.
 4. Disconnect the app. Review the selection history and try the citation
    again. The mapping and content remain. Stop the demo with Ctrl+C.
@@ -111,8 +111,9 @@ the others in every record of that collection, old or new, whoever wrote it, and
 also after a disconnect. They appear in no search, record or quotation. If `limit` is
 `null`, the preset lists no parts and Droidspace can't hold it to a limit. Only the
 app keeps to what the preset says. In both cases the whole record stays in its
-writer's repository, where another program with access can read it. An older
-version of Droidspace shows all of it. See
+writer's repository, where another program with access can read it. Preview.16
+and earlier show nothing from apps. A build from between preview.16 and preview.17 can show
+more than the owner allowed. See
 [the limits of a choice](interfaces.md#10-a-choice-limits-what-anyone-is-shown).
 
 A narrower or wider preset changes old citations too. A citation of a part that the new
@@ -132,6 +133,33 @@ Installing a different offer for the same collection replaces the current select
 There is no automatic upgrade. Use `apps list` to obtain the installation's
 `cid` as `INSTALLATION`. This differs from the release CID and lens CID.
 
+### After a change of access
+
+You approve an app for the people who can read the Space at that time. If anyone gets or
+loses access, or a reader becomes a writer or the other way round, `apps list` shows the
+status `audience changed` for every app whose operator can still write. So does `app`
+beside each of its records.
+
+- **What it shared stays.** Readers can still search, open and cite it, and have nothing to
+  do. But the app can share nothing new, so records can become out of date.
+- **Automatic sharing stops too**, also if you only added a reader. That is on purpose: nobody
+  else should start to receive new records without your decision.
+- **Review each app again** when you are done with the changes. `about` in `apps list` gives
+  the command for the same choice. In the console, choose **Review again…** under **Manage
+  sources**. The review shows who can read now.
+- **Then tell the operator.** Your review makes a new installation, with a new `cid`. An app
+  that shares by itself waits until its operator has started that again for it.
+
+**An app whose operator can no longer write can't be reviewed.** That is so if you removed
+them or made them a reader. Its status is `unavailable`, and `apps list` gives no command. It
+needs its operator's write access back, or another operator, who offers the app from their own
+account. With the access back, the operator's records can still be missing until they
+[share something again](interfaces.md#7-the-port-between-an-app-and-a-manager). If the status is then `audience
+changed`, review the app.
+
+If the same people have the same access as before, the status is `installed` again without a
+review. The previews of `grant` and `remove` remind you of all this.
+
 ### Operator · contribute and report
 
 Sign in as the writer who offered the app. The example handles a single
@@ -148,6 +176,10 @@ An identical capture reuses its existing record. A changed capture creates
 a separate observation. All readers can retain even unmapped fields.
 A record with a part that the owner's preset doesn't allow is refused, and so is one
 whose title repeats such a part.
+A record with [a private key or a whole key in a known format](decisions.md#records-copied-from-another-service)
+is refused too, wherever the key is. The refusal names the field and the line, but not the
+key. Tell the operator, and count the item as `failed`. Don't tell readers why, because
+that would lead them to a key that may still work.
 
 Optionally report a run. Use a real UTC timestamp with milliseconds and
 three nonnegative counts up to one million. Use the same timestamp for
@@ -199,7 +231,7 @@ bin/droidspace --profile reader apps list
 
 Any authorized reader can inspect the latest reported counts and the last
 five owner decisions per collection, including through the read-only MCP
-tool `apps`. In the console, any reader can open project memory and expand
+tool `apps`. In the console, any reader can open the Space and expand
 **Apps** for each app's status and last report. Results from `evidence`,
 `memory` and `quote` carry the same facts in `app`, if the record's writer and
 collection belong to an installed app. `app.report` is null when no run was
@@ -273,6 +305,8 @@ shows if a record was written before or after the disconnect. A Space is a share
 The writer can [withdraw an item](interfaces.md#11-a-writer-can-withdraw-what-they-shared)
 with all its versions. An app names its last record of an item with
 `apps capture INSTALLATION --after RECORD_KEY`, so that it doesn't share a withdrawn item again.
+If the answer to a capture is lost, `apps history` tells the app [what became of the
+record](interfaces.md#after-a-capture-without-an-answer).
 
 ## Implement the protocol
 
@@ -328,7 +362,8 @@ shows that link from both sides.
   [what a report may say](interfaces.md#what-a-report-may-say).
   The installation field is the authority app event CID. Order by UTC
   time then record CID. Ignore claims from other repositories. Reports
-  accumulate, so avoid writing idle heartbeats.
+  accumulate, so avoid writing idle heartbeats. Whoever runs the app can
+  [take back old ones](interfaces.md#old-reports-of-an-app).
 
 The [reader](../src/apps.mjs) and [command handlers](../src/app-command.mjs)
 show the checks. Pin local source consent to the exact installation,

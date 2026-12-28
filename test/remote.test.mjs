@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { PasswordSession } from '@atproto/lex-password-session'
+import { SpaceClient } from '@atproto/lex-space'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { fromAgent } from '../src/transport.mjs'
 import { profileFile, restore, logout } from '../src/profile.mjs'
@@ -173,6 +174,16 @@ test(
     await net.processAll()
     await assert.rejects((await pair()).poll(), /Membership/)
     await assert.rejects((await pair({ identifier: owner.did })).poll(), /account/)
+    // The owner's records are larger than one answer can be. Nobody gains from another try.
+    const tooLarge = Object.assign(Error('Response too large'), { statusCode: 502 })
+    const stopped = t.mock.method(SpaceClient.prototype, 'getRepo', async () => {
+      throw Error('fetch failed', { cause: tooLarge })
+    })
+    await assert.rejects(
+      (await pair({ role: 'reader', invited: true })).poll(),
+      (e) => e.reason === 'stopped' && /Only its owner can change that/.test(e.message),
+    )
+    stopped.mock.restore()
     assert(!existsSync(file))
     const reader = await pair({ role: 'reader', browser: true })
     assert(await reader.poll())

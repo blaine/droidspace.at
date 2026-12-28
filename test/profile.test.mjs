@@ -26,6 +26,7 @@ import {
   pairedConsole,
 } from '../src/profile.mjs'
 import { fromAgent } from '../src/transport.mjs'
+import { exitCode, explain } from '../src/dispatch.mjs'
 import { consent } from './consent.mjs'
 
 test(
@@ -75,6 +76,7 @@ test(
       )
       assert.equal(await response, 200)
       assert.equal(config.identifier, data.did)
+      assert.equal(config.role, role)
       assert.equal(statSync(profileFile(profile)).mode & 0o777, 0o600)
       const { agent } = await restore(profile, opts)
       return fromAgent(agent, { didResolver })
@@ -206,6 +208,64 @@ test(
       const session = await restore(config.profile, opts)
       assert.equal(session.identifier, successes[0].value.identifier)
       assert.equal(session.role, 'reader')
+    })
+    await t.test('a limit at any step of the sign-in says so and keeps it', async () => {
+      const text = readFileSync(file, 'utf8')
+      const renewing = () => {
+        const saved = JSON.parse(readFileSync(file, 'utf8'))
+        saved.session.tokenSet.expires_at = new Date(0).toISOString()
+        return JSON.stringify(saved)
+      }
+      const headers = { 'retry-after': '120' }
+      const refusals = [
+        () => Response.json({ error: 'RateLimitExceeded' }, { status: 429, headers }),
+        // A proxy in front of the server answers like this.
+        () => new Response('Too many requests', { status: 429, headers }),
+        () => new Response(null, { status: 429, headers }),
+      ]
+      // The requests of one sign-in, and what becomes of it if one is refused.
+      async function attempt(profile, refused, answer) {
+        writeFileSync(file, profile, { mode: 0o600 })
+        const paths = []
+        const fetching = async (input, init) => {
+          const { pathname } = new URL(input.url ?? input)
+          paths.push(pathname)
+          return paths.length - 1 === refused ? answer() : fetch(input, init)
+        }
+        const error = await restore(config.profile, { ...opts, fetch: fetching }).then(
+          () => undefined,
+          (e) => e,
+        )
+        return { paths, error }
+      }
+      // With a token that is still good, and with one that has to be renewed.
+      for (const start of [() => text, renewing]) {
+        const steps = {}
+        for (let step = 0, more = true; more; step++)
+          for (const answer of refusals) {
+            // Renewing uses up the saved token, so start again from what is there now.
+            const profile = start()
+            const { paths, error } = await attempt(profile, step, answer)
+            more = paths.length > step
+            if (!more) break
+            const at = paths[step].replace(/^\/did.*/, 'directory')
+            steps[at] = error ? 'said' : 'not needed'
+            if (!error) continue
+            assert.match(explain(error), /too many requests.*Nothing was written.*2 min/s, at)
+            assert.equal(exitCode(error), 5, at)
+            assert.equal(readFileSync(file, 'utf8'), profile, at)
+          }
+        const metadata = '/.well-known/oauth-authorization-server'
+        const renewal = {
+          directory: 'said',
+          // It only confirms the account's name, which this doesn't use.
+          '/.well-known/atproto-did': 'not needed',
+          '/.well-known/oauth-protected-resource': 'said',
+          '/oauth/token': 'said',
+        }
+        assert.deepEqual(steps, { [metadata]: 'said', ...(start === renewing && renewal) })
+      }
+      assert.equal((await restore(config.profile, opts)).role, 'reader')
     })
     await t.test(
       'restore checks granted permissions and logout removes the profile',

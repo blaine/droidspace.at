@@ -80,6 +80,11 @@ test(
           assert.equal((await publish(reference, preview)).created, false)
           const list = await read('DEMO-42')
           assert.equal(list.total, 1)
+          assert(!('note' in list))
+          // Without a selector it looks like everything that is shared.
+          const { total, note } = await read()
+          assert.equal(total, 1)
+          assert.match(note, /only what the built-in linear connector shared/)
           const [item] = list.items
           assert.equal(item.ref.repo, bob)
           assert.equal(item.ref.cid, link.ref.cid)
@@ -98,6 +103,17 @@ test(
           )
         },
       )
+      await t.test('an issue with a key is refused before the review', async () => {
+        const key = 'gh' + 'p_' + 'aB3dE5gH7jK9mN1pQ2sT4vW6yZ8bC0fL1234'
+        result.data.issue.description = 'It fails with ' + key
+        await assert.rejects(send(...capture), ({ message }) => {
+          assert.match(message, /^Nothing was shared.* line 1 of \S+ has a key/)
+          return !message.includes(key)
+        })
+        // Only the text has it, so the issue can still be named.
+        assert.equal((await send(...reference)).preview, true)
+        result.data = structuredClone(data)
+      })
       await t.test(
         'live lookup follows a rename by UUID and refuses the wrong workspace',
         async () => {

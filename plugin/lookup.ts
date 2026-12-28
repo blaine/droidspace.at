@@ -1,18 +1,21 @@
-// Read a project's Space from any of its threads, only while a person has
-// switched that on. This module is given a view that can't write, so nothing
+// Read a project's Space from any of its threads, only while that is
+// switched on for the project. This module is given a view that can't write, so nothing
 // here can share, reply, invite or change what a thread shares.
 import { randomUUID } from 'node:crypto'
 import type { BbPluginApi } from '@get-bb/plugin-sdk'
 import { z } from 'zod'
-import { descriptions, failed, warned, warning } from '../src/agent-text.mjs'
+import { AnswerTooLong, descriptions, failed, warned, warning } from '../src/agent-text.mjs'
 import type { openProject } from '../src/client.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
 import { handoff } from '../src/handoff.mjs'
+import { citationForms, showing, showingFrom } from '../src/recall.mjs'
+import { forTools, inTools } from '../src/signpost.mjs'
 import { writersOf, type Member } from './group.ts'
 
 export type Reader = Awaited<ReturnType<typeof openProject>>['lookup']
 export type Target = { connectionId: string; space: string; did: string }
-type Switch = Target & { projectId: string; id: string }
+// Switches from before the time was recorded have no `since`.
+type Switch = Target & { projectId: string; id: string; since?: number }
 type Reach = <T>(
   read: (reader: Reader, roster: Member[]) => Promise<T>,
   target: Target,
@@ -20,7 +23,7 @@ type Reach = <T>(
 ) => Promise<T>
 
 const where =
-  "Anyone who uses this bb server can turn it on in Droidspace → Settings → Project sharing → Lookups. An agent can't."
+  "The user can turn it on in Droidspace → Settings → Project sharing → Lookups. Leave that to them: don't turn it on yourself."
 const never =
   'Looking things up in a Space is off for this project. Nothing was read, and no request was made to the Space. ' +
   where
@@ -38,60 +41,174 @@ const limit = 24000
 type Row = Record<string, unknown>
 const isRow = (value: unknown): value is Row =>
   !!value && typeof value === 'object' && !Array.isArray(value)
+// What a message rests on: ten messages that it cites, after its conversation and the
+// message that it answers.
+const sources = 12
+// How to read the rest depends on the tool: only a search has a next page or takes words.
+function howToRead(answer: Row, cut: Row) {
+  const found = 'matches' in answer
+  const more = found && (cut.matches || cut.partials || answer.next)
+  const words = 'words from the part you need.'
+  const only = Object.keys(cut).every((name) => ['goesOn', 'note'].includes(name))
+  return [
+    'This answer was too long. These counts say what was left out.',
+    only
+      ? ''
+      : found
+        ? `${more ? 'Continue with next, or ask' : 'Ask'} with ${words}`
+        : `To find it, search with ${toolFor.search} for ${words}`,
+    cut.goesOn &&
+      (found
+        ? 'To see what follows a result, open it.'
+        : 'To read what follows, use droidspace_conversation.'),
+    cut.evidence && 'Open each citation in the text by itself.',
+    cut.text && 'Text that ends in [cut here] is longer in the Space.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+const sizeOf = (value: unknown) => JSON.stringify(value).length
+// How much of a conversation follows is worth less than any result, so it only takes the
+// room that is left. The first results come first. A line is whole or not there, and then
+// `cut` counts it. That count alone can take the answer a little over the limit.
+export function fit(given: Row) {
+  const answer = fitted(given)
+  if (!answer.cut) return answer
+  // An agent may see only the start of an answer. In a quotation, the words stay first.
+  const { untrusted, passage, warning, cut, ...rest } = answer
+  const first = passage ? { untrusted, passage, warning } : { warning, untrusted }
+  const known = Object.entries(first).filter(([, value]) => value !== undefined)
+  return { ...Object.fromEntries(known), cut, ...rest } as Row
+}
+function fitted(answer: Row) {
+  const listed = () =>
+    ['matches', 'partials', 'leads'].flatMap((name) =>
+      Array.isArray(answer[name]) ? (answer[name] as Row[]) : [],
+    )
+  const single = [answer, answer.item, answer.resource].filter(isRow)
+  const lines = [...single, ...listed()]
+    .filter((owner) => isRow(owner.goesOn))
+    .map((owner) => ({ owner, line: owner.goesOn as Row }))
+  if (!lines.length || sizeOf(answer) <= limit) return shorten(answer)
+  // This keeps the place of the line, and JSON leaves it out.
+  for (const { owner } of lines) owner.goesOn = undefined
+  shorten(answer)
+  const cut = isRow(answer.cut) ? answer.cut : {}
+  // A message that had to go was counted as shown.
+  const fewer = ['contexts', 'matches', 'partials', 'leads'].some((name) => cut[name])
+  const least = (about: unknown) => String(about).replace(/^(?!At least )/, 'At least ')
+  const left = new Set([...single, ...listed()])
+  const wanted = lines.filter(({ owner }) => left.has(owner))
+  const back: Row[] = []
+  for (const { owner, line } of wanted) {
+    owner.goesOn = fewer ? { ...line, about: least(line.about) } : line
+    back.push(owner)
+    if (sizeOf(answer) > limit) break
+  }
+  while (back.length < wanted.length || sizeOf(answer) > limit) {
+    const out = wanted.length - back.length
+    const now = { ...cut, goesOn: out }
+    if (out) answer.cut = { ...now, note: howToRead(answer, now) }
+    if (!back.length || sizeOf(answer) <= limit) break
+    back.pop()!.goesOn = undefined
+  }
+  for (const { owner } of wanted) if (!owner.goesOn) delete owner.goesOn
+  return answer
+}
+const missed = (total: number, citation: string) => ({
+  total,
+  about:
+    `${total} more ${total === 1 ? 'passage' : 'passages'} of this record did not fit in this answer. ` +
+    `Read the last one with the tool ${toolFor.quote}.`,
+  last: { citation },
+})
 // The search chose this order. Drop from the end of a list, the least useful
 // list first, and then shorten the longest text. Always say what is missing.
-export function fit(answer: Row) {
-  const size = () => JSON.stringify(answer).length
+function shorten(answer: Row) {
+  const size = () => sizeOf(answer)
   const cut: Record<string, number | string> = {}
   const mark = (name: string) => {
     cut[name] = Number(cut[name] ?? 0) + 1
-    cut.note =
-      'This answer was too long. These counts say what was left out. Ask with words from the part you need, or continue with next. Text that ends in [cut here] is longer in the Space.'
+    cut.note = howToRead(answer, cut)
     answer.cut = cut
   }
   const item = isRow(answer.item) ? answer.item : {}
   const resource = isRow(answer.resource) ? answer.resource : {}
   const linked = isRow(answer.linked) ? answer.linked : {}
+  const citedBy = isRow(answer.citedBy) ? answer.citedBy : {}
+  const first = Number(/^Shows results (\d+)/.exec(String(answer.showing))?.[1] ?? 1)
+  // Continue after the last result that is left, so that none is skipped, and count what is
+  // there. The answer needs room for this too.
+  const follow = () => {
+    if (!cut.matches && !cut.partials && !cut.leads) return
+    const [matches, partials, leads] = ['matches', 'partials', 'leads'].map((name) =>
+      Array.isArray(answer[name]) ? (answer[name] as Row[]) : [],
+    )
+    if (cut.matches || cut.partials) {
+      const last = cut.matches ? matches.at(-1) : (partials.at(-1) ?? matches.at(-1))
+      if (last) answer.next = last.citation
+      if ('truncated' in answer) answer.truncated = true
+    }
+    if (!answer.showing) return
+    const count = matches.length + partials.length
+    const total = Number(answer.total) + Number(answer.partialTotal)
+    const said =
+      first > 1
+        ? showingFrom(first - 1, first - 1 + count, total)
+        : (showing(count, total, leads.length, true).showing ??
+          `None of the ${total} results fits in this answer.`)
+    answer.showing = forTools(said, toolFor)
+  }
   const lists: [Row, string, number][] = [
     [answer, 'contexts', 0],
     [linked, 'items', 1],
+    [citedBy, 'items', 1],
     [answer, 'partials', 3],
     [answer, 'leads', 3],
     [answer, 'matches', 1],
-    [item, 'relations', 0],
+    [item, 'relations', item.messageId ? sources : 0],
     [resource, 'relations', 0],
     [item, 'passages', 1],
     [answer, 'evidence', 1],
+    [answer, 'relations', sources],
     [answer, 'partials', 0],
     [answer, 'leads', 1],
   ]
   for (const [owner, name, least] of lists) {
     const list = owner[name]
     if (!Array.isArray(list)) continue
+    const last = list.at(-1)
     while (list.length > least && size() > limit) {
       list.pop()
       mark(name)
+      // The comments of a record end with the newest, and no page follows this one.
+      if (name === 'passages') owner.goesOn = missed(Number(cut[name]), last.citation)
+      follow()
     }
   }
-  // Continue after the last result that is left, so that none is skipped.
-  if (cut.matches || cut.partials) {
-    const rows = [answer.matches, answer.partials].map((l) => (Array.isArray(l) ? l : []))
-    const last = cut.matches ? rows[0].at(-1) : (rows[1].at(-1) ?? rows[0].at(-1))
-    if (last) answer.next = last.citation
-  }
   const shortened = new Set<string>()
+  // Many short texts can be too long together. Below this, only what somebody wrote gets
+  // shorter: IDs, names and our own notes are of no use in part.
+  let least = 400
   while (size() > limit) {
     let longest: { owner: Row; name: string; text: string } | undefined
     const visit = (value: unknown) => {
       if (!value || typeof value !== 'object') return
       for (const [name, child] of Object.entries(value)) {
         if (typeof child !== 'string') visit(child)
-        else if (child.length > (longest?.text.length ?? 400))
+        else if (
+          child.length > (longest?.text.length ?? least) &&
+          (least === 400 || name === 'text')
+        )
           longest = { owner: value as Row, name, text: child }
       }
     }
     visit(answer)
-    if (!longest) throw Error('Answer too large')
+    if (!longest) {
+      if (least <= 100) throw new AnswerTooLong()
+      least /= 2
+      continue
+    }
     const { owner, name, text } = longest
     // Never leave half of a character.
     const half = text.slice(0, Math.floor(text.length / 2)).replace(/[\uD800-\uDBFF]$/, '')
@@ -112,7 +229,7 @@ export const question = z
   .describe('text of 1 to 512 characters')
 export const reference = z
   .string()
-  .regex(/^(?:dsc1_)?[a-f0-9]{64}$/)
+  .regex(RegExp(`^(?:[a-f0-9]{64}|${citationForms})$`))
   .describe('a whole citation, dsc1_ and 64 characters, or a full ID, 64 characters')
 
 const id = z
@@ -122,12 +239,48 @@ const id = z
 const citation = z.string().regex(/^dsc1_[a-f0-9]{64}$/)
 
 const lenses = async () => []
+const toolFor = {
+  search: 'droidspace_evidence',
+  memory: 'droidspace_open',
+  quote: 'droidspace_open',
+}
 type Look = (reader: Reader, space: string, text: string, after?: string) => Promise<Row>
 const from = (after?: string) => (after ? ['--after', after] : [])
-const search: Look = (reader, space, text, after) =>
-  memoryCommand(reader.open(space), space, ['evidence', ...from(after), text], [])
+// Where a record is stored and how it was read. The tools take only IDs and citations, so
+// this only takes room from other results. droidspace_open still gives it.
+const addresses = new Set(['ref', 'lens', 'cid'])
+/** The answer to a question without those addresses, and with each ID said once. */
+export function lean(answer: Row): Row {
+  const walk = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(walk)
+    if (!isRow(value)) return value
+    const { id, threadId } = value
+    const again = (name: string, child: unknown) =>
+      (name === 'messageId' || name === 'anchor') && child === id
+    // A link that is broken says more than threadId.
+    const inThread = (edge: Row) =>
+      edge.kind === 'thread' && edge.status === 'linked' && edge.id === threadId
+    const row: Row = {}
+    for (const [name, child] of Object.entries(value)) {
+      if (addresses.has(name) || again(name, child)) continue
+      if (name !== 'relations' || !Array.isArray(child)) row[name] = walk(child)
+      else {
+        const links = child.filter((edge) => !inThread(edge))
+        if (links.length || !child.length) row[name] = walk(links)
+      }
+    }
+    return row
+  }
+  return walk(answer) as Row
+}
+const search: Look = async (reader, space, text, after) =>
+  lean(
+    await memoryCommand(reader.open(space), space, ['evidence', ...from(after), text], []),
+  )
 const converse: Look = (reader, space, id, after) =>
   memoryCommand(reader.open(space), space, ['conversation', id, ...from(after)], [])
+const unchecked =
+  "This message names a version of a message that isn't here, so the citations in its text weren't checked. Open each one before you rely on it."
 const resolve: Look = async (reader, space, text) => {
   const read = (...args: string[]) => memoryCommand(reader.open(space), space, args, [])
   if (text.startsWith('dsc1_')) return read('quote', text)
@@ -135,18 +288,33 @@ const resolve: Look = async (reader, space, text) => {
   const found: Row = await read('memory', text)
   if (!isRow(found.item) || found.item.source !== 'droidspace' || !found.item.messageId)
     return found
+  // The check refuses such a message, which can still be read.
+  if ((found.item.relations as Row[]).some((edge) => edge.changed))
+    return { unchecked, ...found }
   const session = { space, identifier: reader.did, role: 'reader' }
   const checked: Row = await handoff(['check', text], reader, session, {
     lenses,
     input: undefined,
     stateDir: undefined,
   })
-  const { observation, followups } = found.item
+  const { kind, observation, followups, goesOn, relations } = found.item
+  // The check opens only citations in the text, and a decision can cite a message without
+  // one. What the check quotes whole isn't repeated.
+  const quoted = new Set((checked.evidence as Row[]).filter((e) => e.text).map((e) => e.id))
+  const cites = (relations as Row[]).map(({ record, ...edge }) => ({
+    ...edge,
+    ...(!!record && !quoted.has(edge.id) && { record }),
+  }))
   return {
+    // The check says nothing about the project's own files, so pass that on.
+    ...(!!found.note && { note: found.note }),
+    kind,
     ...checked,
+    relations: cites,
     ...(!!found.linked && { linked: found.linked }),
     ...(!!observation && { observation }),
     ...(!!followups && { followups }),
+    ...(!!goesOn && { goesOn }),
   }
 }
 
@@ -239,7 +407,7 @@ export function lookups(
       about: 'Read what was said before and after a droidspace_evidence result. ',
       text: descriptions.conversation,
       argument: 'id',
-      schema: id,
+      schema: reference,
       label: { pending: 'Reading a conversation', completed: 'Read a conversation' },
       look: converse,
       command: () => 'conversation',
@@ -248,7 +416,7 @@ export function lookups(
     {
       name: 'droidspace_open',
       about:
-        'Open a citation, or a record by its ID, from a droidspace_evidence result. With the ID of a message, also check every citation in it, as in a handoff. linked lists the records that apps share about it, such as the issue, pull request and reviews behind a decision. ',
+        'Open a citation, or a record by its ID, from a droidspace_evidence result. With the ID of a message, also check every citation in it, as in a handoff. kind then says what the message is, such as a decision or a question. relations has each message that it cites, with its first words, its account, its date and a citation to open. unavailable-or-changed says that one is gone or has changed. With changed, another version is there now, and thereNow is its ID. Never take that for what was cited. unchecked says why the citations in a message were not checked. linked lists the records that apps share about it, such as the issue, pull request and reviews behind a decision. citedBy lists the decisions and handoffs that cite an app record. ',
       text: descriptions.quote + ' ' + descriptions.handoff_check,
       argument: 'reference',
       schema: reference,
@@ -264,7 +432,7 @@ export function lookups(
       description:
         about +
         text +
-        ' Here evidence means droidspace_evidence. conversation means droidspace_conversation. quote, resource and handoff_check mean droidspace_open. Read-only: it shares nothing from this thread. It works only if a person turned lookups on for this project. ' +
+        ' Here evidence means droidspace_evidence. conversation means droidspace_conversation. quote, resource and handoff_check mean droidspace_open. Read-only: it shares nothing from this thread. It works only while lookups are on for this project. ' +
         warning,
       presentation: { label },
       parameters: z.strictObject({
@@ -284,9 +452,10 @@ export function lookups(
           )
           return typeof found === 'string'
             ? found
-            : JSON.stringify(fit(warned({ ...found, notice })))
+            : JSON.stringify(fit(warned({ ...inTools(found, toolFor), notice })))
         } catch (error) {
-          const reason = failed(command(value), error, argument === 'question')
+          const said = failed(command(value), error, argument === 'question')
+          const reason = forTools(said, toolFor)
           return { isError: true, content: [{ type: 'text', text: reason }] }
         }
       },
@@ -295,18 +464,20 @@ export function lookups(
 
   return {
     // Bind the choice to the connection and the writers that the person saw.
+    // Returns the ID of this switch, by which the panel knows its own change.
     enable(projectId: string, target: Target, writers: string[]) {
       const live = guard(projectId)
       return serialize(async () => {
         if (await read(projectId)) throw Error()
         const { connectionId, space, did } = target
+        const id = randomUUID()
         await reach(
           async (_, roster) => {
             if (writersOf(roster).join() !== [...writers].sort().join()) throw Error()
             await bb.sdk.projects.get({ projectId })
             if (!live()) throw Error()
-            const id = randomUUID()
-            await kv.set(key(projectId), { projectId, connectionId, space, did, id })
+            const since = Date.now()
+            await kv.set(key(projectId), { projectId, connectionId, space, did, id, since })
             if (!live()) throw Error()
             off.delete(projectId)
           },
@@ -314,6 +485,7 @@ export function lookups(
           async () => live(),
         )
         changed()
+        return id
       })
     },
     disable(projectId: string) {
@@ -341,8 +513,11 @@ export function lookups(
       for (const id of await kv.list('lookup:')) {
         const on = await kv.get<Switch>(id)
         if (!on || id !== key(on.projectId) || off.has(on.projectId)) continue
-        const { projectId, connectionId, space, did } = on
-        rows.push({ projectId, connectionId, space, did })
+        const { projectId, connectionId, space, did, id: change, since } = on
+        rows.push({
+          ...{ projectId, connectionId, space, did, id: change },
+          ...(since && { since }),
+        })
       }
       return rows
     },

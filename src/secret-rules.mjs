@@ -27,7 +27,7 @@ SOFTWARE.
 
 // Changes from the original rules:
 // - Only formats with a distinctive shape. Rules that need a vendor name near
-//   an ordinary hex or alphanumeric value also match commit hashes. filter.ts
+//   an ordinary hex or alphanumeric value also match commit hashes. filter.mjs
 //   covers labelled values ("api key: …") instead.
 // - No trailing delimiter, so a value before a comma or full stop still counts.
 // - Repeats are bounded. JavaScript backtracks, unlike the RE2 engine used by
@@ -39,8 +39,9 @@ const bedrockHostBase64 = 'YmVkcm9jay5hbWF6b25hd3MuY29t'
 
 // Each rule has an id, a pattern and the least Shannon entropy (bits per
 // character) of a match. Entropy keeps out fillers such as "xxxx".
+/** @type {readonly (readonly [string, RegExp, number])[]} */
 // prettier-ignore
-export const secretRules: readonly (readonly [string, RegExp, number])[] = [
+export const secretRules = [
   ['1password-secret-key', /\bA3-[A-Z0-9]{6}-(?:[A-Z0-9]{11}|[A-Z0-9]{6}-[A-Z0-9]{5})(?:-[A-Z0-9]{5}){3}\b/, 3.3],
   ['1password-service-account-token', /ops_eyJ[a-zA-Z0-9+/]{100}/, 4],
   ['adobe-client-secret', /\bp8e-[a-z0-9]{32}/i, 2],

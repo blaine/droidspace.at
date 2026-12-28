@@ -2,6 +2,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import document from '../lens.json' with { type: 'json' }
 import { Changed, check, hash, Held, isHash, ordered } from './check.mjs'
+import { confirmed, sending, settle } from './lost.mjs'
 import { offer } from './record.mjs'
 
 export { document }
@@ -17,6 +18,20 @@ const cannot = (rows) =>
   (rows
     ? 'The records of ' + rows.map((row) => row.repo).join(', ')
     : 'Some records, and this manager does not say whose,') + ' cannot be read now'
+// What helps, as a sentence. Only the app's own account can be unlisted, until it writes
+// again, which the app can't do then. An older app can meet a reason that it doesn't know.
+const unlisted =
+  "The Space's server does not list this app's account as a writer, so its records are missing for everyone. They still exist. Try again later. If that does not help, sign in as writer with the same account and share a new exchange with droidspace share. An existing conversation will do."
+const reasons = ['unavailable', 'too-many-requests', 'too-large', 'unlisted']
+const later = (rows) => {
+  if (rows?.some((row) => row.reason === 'unlisted')) return ' ' + unlisted
+  // Waiting does not help if one read of the project cannot take so much.
+  if (rows?.length && rows.every((row) => row.reason === 'too-large'))
+    return ' Trying again does not help, because they are too large to read with the rest of the project. Whoever shared them can run droidspace withdraw list to see what takes the room, and take back what nobody needs.'
+  const other = rows?.find((row) => !reasons.includes(row.reason))
+  const update = `If that does not help, update this app. It does not know the reason ${other?.reason}.`
+  return ' Try again later.' + (other ? ' ' + update : '')
+}
 // A link to a message by a silent writer cannot be checked, so writing it could
 // lose it. links is undefined if the app could not even find out what they are.
 export function hold(unread, links) {
@@ -24,7 +39,7 @@ export function hold(unread, links) {
   const by = (row) => links.some(({ target }) => target.repo === row.repo)
   const doubt = unread && links ? unread.filter(by) : unread
   const reason = 'Held back, not written. This item links to a message. '
-  check(doubt && !doubt.length, reason + cannot(doubt) + '. Try again later.', Held)
+  check(doubt && !doubt.length, reason + cannot(doubt) + '.' + later(doubt), Held)
 }
 
 // The current installation must be exactly this offer, by this writer. The
@@ -51,7 +66,8 @@ export async function authorize(call, source, installation, missed = () => {}) {
   const current = head?.enabled && head.publisher === writer
   const hidden = !head || (current && (!release || head.status === 'unavailable'))
   const lost = cannot(unread) + ', which hides the installation or the offer.'
-  check(!hidden || (unread && !unread.length), lost + ' Try again later.')
+  const mine = unread?.filter((row) => row.repo === writer)
+  check(!hidden || (unread && !unread.length), lost + later(mine?.length ? mine : unread))
   check(matches, changed, Changed)
   const { choice: preset, audience, lensCid } = head
   return { space, writer, installation, preset, digest, lensCid, audience }
@@ -96,52 +112,53 @@ export async function sendReport(call, pins, value, before = () => {}) {
   before()
   return approve(call, 'report', pins, value, approval)
 }
-// One approved record. row is what the app keeps about its item: rkey, the last
-// record that is known to have arrived, or sent, a first one that got no answer.
-export async function deliver(call, pins, value, { approval, rkey }, row, after, save) {
-  // The review has just found that one.
-  if (after) arrived(row, after)
-  else row.sent = rkey
+// One approved record. row is what the app keeps about its item: rkey, the last record that is
+// known to have arrived, and sent, those without an answer.
+export async function deliver(call, pins, value, preview, row, after, save, now) {
+  // Something can have arrived since the run looked.
+  if (row.sent) {
+    const { arrived, wait, gone } = await settle(call, pins, row, now())
+    const same = !arrived && !wait && gone === row.withdrawn
+    check(same, 'An earlier version of this item arrived late. Repeat this.', Held)
+  }
+  const before = structuredClone(row)
+  sending(row, preview, after, now())
   save()
   try {
-    const receipt = await approve(call, 'capture', pins, value, approval, after)
+    const receipt = await approve(call, 'capture', pins, value, preview.approval, after)
     const { created, ref } = receipt
     check(typeof created === 'boolean' && ref?.repo === pins.writer, 'Not confirmed.')
-    arrived(row, ref.rkey)
+    confirmed(row, ref.rkey)
     return receipt
   } catch (e) {
-    if (e.refused && !after) delete row.sent
-    else if (!e.refused && !after) await look(call, pins, value, row)
+    if (e.unsent) {
+      for (const key of Object.keys(row)) delete row[key]
+      Object.assign(row, before)
+    } else if (e.left) {
+      // It arrived, and its message says what to do. Save that together.
+      // The log shows later whether somebody took back this version too.
+      row.withdrawn = e.message
+      row.undecided = true
+    }
     throw e
   } finally {
     save()
   }
 }
-function arrived(row, rkey) {
-  row.rkey = rkey
-  delete row.sent
-  delete row.withdrawn
-}
-// Look at once. A record that isn't there now never arrived, so the next one is a
-// first one too. Later, nobody could tell that from a withdrawal.
-async function look(call, { installation }, value, row) {
-  const args = ['apps', 'capture', installation, ...naming(row.sent)]
-  try {
-    await call(args, value)
-    arrived(row, row.sent)
-  } catch (e) {
-    if (e.withdrawn) delete row.sent
-  }
-}
 
 // The last revision of each item that this writer has in the Space. While its
 // own server is silent they look absent, and so does its offer. So confirm must
-// authorize again before anything relies on the result.
+// authorize again before anything relies on the result. That alone isn't enough, because
+// a server can refuse one read and answer the next, so each page says what it lacks.
 export async function history(call, { space, writer }, confirm) {
   const known = {}
   let page
   do {
     page = await call(['memory', ...(page ? ['--after', page.next] : [])])
+    // A long list of writers is cut, but this one would be the first.
+    const missed = page.incomplete?.writers.find((row) => row.repo === writer)
+    const why = missed && ` (${missed.reason}). Nothing was shared.` + later([missed])
+    check(!missed, 'The records of this app could not all be read' + why)
     for (const { id: resource, ref, revision, sourceAnchor: id } of page.items) {
       if (ref.space !== space || ref.repo !== writer || ref.collection !== collection)
         continue
@@ -166,16 +183,23 @@ export async function message(call, id, space) {
   return { target: { space, repo, collection, rkey, cid }, excerpt: item.title }
 }
 // The links that an observation in the Space has. A broken one doesn't say what
-// it linked to. It is left out only if every writer could be read.
+// it linked to. It is left out only if every writer could be read, also by the read that
+// found it broken: a server can refuse that one and answer the list.
 export async function linksOf(call, resource, space) {
   const own = document.lenses[0].relations?.find((r) => r.each === 'links')
-  const read = async () =>
-    (await call(['memory', resource])).item.relations.filter((r) => r.kind === own?.kind)
-  let relations = await read()
-  if (relations.some((r) => r.status !== 'linked')) {
+  const read = async () => {
+    const { item, incomplete } = await call(['memory', resource])
+    const relations = item.relations.filter((r) => r.kind === own?.kind)
+    const broken = relations.some((r) => r.status !== 'linked')
+    return { relations, broken, unread: incomplete?.writers ?? [] }
+  }
+  let { relations, broken, unread } = await read()
+  if (broken) {
+    // An older manager says only here that somebody is missing.
     hold(missing(await call(['apps', 'list'])))
     // The writer may have been silent only during the first read.
-    relations = await read()
+    ;({ relations, broken, unread } = await read())
+    if (broken) hold(unread)
   }
   const links = []
   for (const { id, status } of relations)

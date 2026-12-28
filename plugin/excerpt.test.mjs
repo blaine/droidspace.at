@@ -302,6 +302,7 @@ function groupFixture(prompt = 'Question?', reply = 'Answer.') {
         ...destination,
         did: state.author,
         ...state.access,
+        requireRoom() {},
         append: async (draft, allowed) => {
           state.dispatching = true
           if (await allowed(state.roster ?? roster())) sent.push(draft)
@@ -432,6 +433,7 @@ test('restoring access at idle cannot publish a turn begun while paused', async 
   }
   assert.equal(sent.length, 0)
   assert.equal(state.read, 0)
+  state.request = 100
   start()
   await idle()
   assert.equal(sent.length, 1)
@@ -486,6 +488,8 @@ test('shares clean GitHub links and prose intact without admitting Steer prompts
     ],
     ['Are we publishing to my pds/atomosphere?', 'Yes, PDS/Atmosphere is read/write.'],
     ['and/or', 'See https://github.com/team/project/pull/42.'],
+    // Only a decision or a handoff has to hold whole ones.
+    ['What is dsc1_0a0a0a0a…?', 'A citation that was cut short, [dsc1_0a0a0a0a…].'],
     ['Why does src/app.ts fail?', 'Fixed in `src/app.ts:42`. See https://example.com/a.'],
   ]
   for (const [prompt, reply] of cases) {

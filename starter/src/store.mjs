@@ -1,5 +1,5 @@
-// One private file per profile. It holds the consent and the progress, and the
-// text of a record only while its write is unconfirmed.
+// One private file per profile. It holds the consent and the progress, and never the text
+// of an item.
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { homedir } from 'node:os'
@@ -60,7 +60,7 @@ export function openStore(profile, home = homedir()) {
       } catch {}
       throw new InputError('Damaged local state. Use disconnect, then connect again.')
     },
-    // Flush before replacing, so a pending record survives a power loss.
+    // Flush before replacing, so the key of a record that is on its way survives a power loss.
     save(state) {
       const next = file() + '.' + randomUUID()
       const options = { flag: 'wx', mode: 0o600, flush: true }

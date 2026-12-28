@@ -12,12 +12,14 @@ const help = `${manifest.name}
   --profile PROVIDER offer SOURCE               Offer this app to the Space's owner
   --profile WORKER share SOURCE INSTALLATION ITEM [--message ID]
                                                 Share one item, also a withdrawn one
-  --profile WORKER connect SOURCE INSTALLATION  Consent to share all items by sync
+  --profile WORKER connect SOURCE INSTALLATION [--every HOURS]
+                                                Consent to share all items by sync
   --profile WORKER sync [--full]                Share up to 20 new or changed items
   --profile WORKER status                       Show local progress, works offline
   --profile WORKER disconnect                   Tell readers, then end the consent
 publish, offer, share and connect only show a preview. Review it, then repeat the
 command with --approve and the approval from the preview.
+Give connect the hours between two syncs if they are more than a day apart.
 Set DROIDSPACE_CLI to the droidspace command if it is not on PATH.`
 
 try {

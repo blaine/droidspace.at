@@ -170,11 +170,13 @@ for (const url of [repository, 'https://tangled.org/example.invalid/reconnect'])
       )
       lab.allowed = true
       lab.rows[2].cid = lab.rows[0].cid
-      // Both notes and both links cite words that have changed. They are left out
-      // and counted, so their absence is not mistaken for a missing link.
+      // Both notes and both links cite words that have changed. They stay, but never
+      // lead to the words that are there now.
       const changed = (await run(oid)).history
-      assert.deepEqual([changed.status, changed.omitted], ['no-exact-link', 4])
-      assert.deepEqual([changed.links, changed.decisions, changed.citations], [[], [], []])
+      assert.deepEqual([changed.status, changed.omitted], ['linked', undefined])
+      assert.deepEqual(changed.citations, [])
+      for (const item of [changed.links[0], changed.decisions[0], changed.alternatives[0]])
+        assert.deepEqual([item.citationIds, item.incomplete], [[null], true])
       lab.rows.splice(2, 1)
       const missing = (await run(oid)).history
       assert.deepEqual(missing.citations, [])

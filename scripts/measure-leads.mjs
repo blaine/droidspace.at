@@ -78,9 +78,9 @@ for (const { set, group: name, question, answers } of JSON.parse(
   const view = { resources, omitted: 0, space, apps: [] }
   const { outcome, matches, partials, leads = [] } = queryMemory(view, question)
   const right = new Set(answers.map(topic))
-  // A lead's reply and decisions are as visible as the lead.
+  // A question and decisions beside a hit are as visible as the hit.
   const at = [...matches, ...partials, ...leads].findIndex((hit) =>
-    [hit, hit.reply, ...(hit.decisions ?? [])].some(
+    [hit, hit.question, hit.reply, ...(hit.decisions ?? [])].some(
       (shown) => shown && right.has(about.get(shown.id)),
     ),
   )

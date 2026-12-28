@@ -86,6 +86,7 @@ const view = {
   snapshot: { space, records: [{ ...thread, value }] },
   revisions: new Map([[identity({ ...thread, space }), 'revision']]),
   omitted: 1,
+  former: { total: 1, unmapped: ['org.example.cookbook.recipe'] },
   excluded: [{ ...thread, rkey: 'broken', reason: 'invalid' }],
 }
 let active = false

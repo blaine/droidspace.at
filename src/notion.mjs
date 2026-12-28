@@ -3,14 +3,16 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { l } from '@atproto/lex-schema'
 import { notionCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
-import { UsageError } from './commands.mjs'
+import { UsageError } from './refusal.mjs'
+import { outOfReach } from './left-out.mjs'
 
 export const help = `Notion · experimental
   login HTTPS_PDS SPACE notion        Separate connector profile
   notion inspect PAGE                 Read locally without a Space login
   notion reference PAGE MESSAGE_ID    Link the page or selected block
   notion capture PAGE MESSAGE_ID      Retain a text capture with block IDs
-  notion list [ID]                    Find shared observations
+  notion list [ID]                    Find shared observations. Not what an app
+                                      shared: search finds that
   notion quote LINK_ID BLOCK_ID       Cite an exact shared passage
   notion resolve LINK_ID              Read current content using NOTION_TOKEN
 PAGE is a page UUID or Notion URL. A #block UUID selects just that block.
@@ -326,15 +328,21 @@ export const listNotion = (project, space, selector) =>
   notionConnector.list(project, space, normalize(selector) ?? selector)
 export async function quoteNotion(project, space, id, anchor) {
   check(/^[a-f0-9]{64}$/.test(id) && normalize(anchor), 'Expected link ID and block UUID.')
-  const { items } = await listNotion(project, space, id)
-  const item = items.find((row) => row.id === id)
+  const found = await listNotion(project, space, id)
+  const item = found.items.find((row) => row.id === id)
   const passage = item?.capture?.blocks.find((b) => b.anchor === normalize(anchor))
-  check(passage?.text, 'No quoted text for this capture and block.')
+  if (!passage?.text) {
+    const error = new UsageError('No quoted text for this capture and block.')
+    // A capture that is here has all of its blocks.
+    throw item ? error : outOfReach(error, found)
+  }
   return {
     untrusted: true,
     passage: { text: passage.text, ...passage },
     automaticSharing: false,
     space,
+    ...(found.incomplete && { incomplete: found.incomplete }),
+    ...(found.formerWriters && { formerWriters: found.formerWriters }),
     ref: item.ref,
     pageId: item.pageId,
     lens: item.capture.lens,

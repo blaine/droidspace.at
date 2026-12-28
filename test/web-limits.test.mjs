@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { request } from 'node:http'
+import { gunzipSync } from 'node:zlib'
 import { once } from 'node:events'
 import { createConsole } from '../web/server.mjs'
 import { directory } from '../web/directory.mjs'
@@ -59,11 +60,14 @@ async function start(t, options = {}) {
           headers: { host: new URL(origin).host, ...headers },
         },
         (res) => {
-          let raw = ''
+          const chunks = []
           res
-            .setEncoding('utf8')
-            .on('data', (d) => (raw += d))
-            .on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw }))
+            .on('data', (d) => chunks.push(d))
+            .on('end', () => {
+              const body = Buffer.concat(chunks)
+              const { statusCode: status, headers } = res
+              resolve({ status, headers, body, raw: body.toString() })
+            })
         },
       )
       req.on('error', reject)
@@ -178,6 +182,48 @@ test('anonymous sessions expire, stay bound to this console and reject changes',
   now += 300_000
   assert.equal((await web.post(visitor, '/api/login', body)).status, 401)
   assert.notEqual((await web.open(visitor.cookie)).cookie, visitor.cookie)
+})
+
+test('the files of the page are compressed for a client that accepts it', async (t) => {
+  const web = await start(t)
+  const same = [
+    ...[
+      'content-type',
+      'content-security-policy',
+      'cache-control',
+      'x-content-type-options',
+    ],
+    ...['strict-transport-security', 'referrer-policy', 'cross-origin-opener-policy'],
+  ]
+  const headers = { 'accept-encoding': 'gzip, deflate, br' }
+  for (const path of [
+    '/',
+    '/app.js',
+    '/removal.js',
+    '/style.css',
+    '/src/recall.mjs',
+    '/pair/connect',
+  ]) {
+    const plain = await web.send(path)
+    const zipped = await web.send(path, { headers })
+    const head = await web.send(path, { headers, method: 'HEAD' })
+    assert.equal(plain.headers['content-encoding'], undefined, path)
+    assert.equal(gunzipSync(zipped.body).toString(), plain.raw, path)
+    if (path === '/app.js') assert(zipped.body.length < plain.body.length / 2)
+    for (const { headers } of [zipped, head]) {
+      assert.equal(headers['content-encoding'], 'gzip', path)
+      for (const name of same) {
+        assert(plain.headers[name], name)
+        assert.equal(headers[name], plain.headers[name], path + ' ' + name)
+      }
+    }
+    // A cache in between must not give one client's form to the other.
+    for (const { headers } of [plain, zipped, head])
+      assert.equal(headers.vary, 'Accept-Encoding', path)
+  }
+  // Answers that belong to somebody stay as they are.
+  const state = await web.send('/api/state', { headers })
+  assert.equal(state.headers['content-encoding'], undefined)
 })
 
 test('HEAD matches GET for public pages without starting or finishing anything', async (t) => {

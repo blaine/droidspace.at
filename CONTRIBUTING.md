@@ -9,6 +9,8 @@ improving an error message and adding examples of missing or stale evidence.
 
 Use Node 24.12.0, npm 11 and Git with SHA-256 repository support. Tests
 start disposable PDSes on local ports. Run on a trusted development machine.
+A test that starts one imports `test/loopback.mjs` first, which keeps it on this
+machine and removes its files at the end, also after an interrupt.
 The core needs no bb server. The optional plugin tests need the bb CLI
 on PATH. The workflow installs bb-app 0.51.0 in a temporary prefix.
 

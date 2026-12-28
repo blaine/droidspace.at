@@ -72,7 +72,7 @@ test('reconstruction preserves writers, isolates Spaces and rejects conflicting 
   assert.throws(() => read([row(question, { ...text, replyTo: question })]), /cycle/)
 })
 
-test('the reader refuses to attribute an edited parent to an earlier answer', async () => {
+test('the reader never attributes an edited parent to an earlier answer', async () => {
   const cid = (await cidForLex(text)).toString()
   const pinned = { ...answer, value: { ...answer.value, replyTo: { ...question, cid } } }
   const read = async (rows) => {
@@ -89,13 +89,17 @@ test('the reader refuses to attribute an edited parent to an earlier answer', as
   assert.equal((await read([title, q, pinned])).gaps.length, 0)
   assert.equal((await read([title, pinned])).gaps.length, 1)
   const edited = row(question, { ...text, text: 'Changed' })
-  for (const [parent, reply] of [
-    [q, answer],
-    [edited, pinned],
-  ]) {
-    const { excluded, snapshot } = await read([title, parent, reply])
-    const { repo, collection, rkey } = reply
-    assert.deepEqual(excluded, [{ repo, collection, rkey, reason: 'revision' }])
-    assert.equal(snapshot.records.length, 2)
-  }
+  // A reply that names no revision is malformed. One that names another one stays, without
+  // the question that is there now.
+  const { excluded, snapshot } = await read([title, q, answer])
+  const { repo, collection, rkey } = answer
+  assert.deepEqual(excluded, [{ repo, collection, rkey, reason: 'invalid' }])
+  assert.equal(snapshot.records.length, 2)
+  const kept = await read([title, edited, pinned])
+  assert.equal(kept.excluded, undefined)
+  assert.equal(kept.snapshot.records.length, 3)
+  assert.deepEqual(
+    kept.gaps.map((g) => g.field),
+    ['replyTo'],
+  )
 })

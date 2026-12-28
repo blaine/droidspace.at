@@ -11,8 +11,13 @@ import { linear } from '../src/linear.mjs'
 import { notion } from '../src/notion.mjs'
 import { slack } from '../src/slack.mjs'
 import { UsageError } from '../src/commands.mjs'
+import { noRoom } from '../src/room.mjs'
 
 export class IntegrationError extends Error {}
+// Another review doesn't help with either, and each says what does.
+function ownersRoom(error) {
+  if (noRoom(error)) throw new IntegrationError(error.message)
+}
 const commands = { linear, notion, slack }
 const roles = {
   manager: 'manager',
@@ -215,6 +220,7 @@ export function integrations(
           localMessage: result.localMessage,
         }
       } catch (error) {
+        ownersRoom(error)
         if (error instanceof UsageError)
           throw new IntegrationError(
             gh
@@ -242,6 +248,7 @@ export function integrations(
             guard,
           )
         } catch (error) {
+          ownersRoom(error)
           if (error instanceof UsageError)
             throw new IntegrationError(
               'Check the app, settings and audience. Refresh sources and review again.',

@@ -21,8 +21,22 @@ A change to the roster, policy or listed writers during a read is a conflict.
 The owner's other writes are not. Reads, and
 publications that have not been sent, start again up to eight times, with no new
 attempt after 60 seconds. Every attempt gets a new credential, roster and consent
-check. Once the write request is sent it is never repeated, because a lost
-response does not prove a failed write. Check history before sharing again.
+check.
+
+A lost response does not prove a failed write. So if a request to create records gets no
+answer, or the server fails, Droidspace looks for the record under its key:
+
+- If it is there with the same content, the write was made.
+- If it is not there, the server's log of the account's own writes and deletions decides. If
+  the log shows that the record never arrived, the request is sent once more. The key can hold
+  only one record, so a late first request can't create a second one.
+- If the log shows that somebody withdrew the record in the meantime, nothing is sent again.
+- If the look fails, or the log no longer goes back to the read before the write, the error
+  stays. Check history before sharing again.
+
+A server's refusal is an answer, so nothing is sent again. Installing, removing and
+withdrawing never send anything twice. If a connection ends before a read is
+answered, that read is sent once more.
 
 ## Limits and failure handling
 
@@ -33,17 +47,37 @@ response does not prove a failed write. Check history before sharing again.
   entries and repeated or empty continuation tokens stop the scan.
 - All repositories together may supply up to 50,000 records and 64 MiB of
   UTF-8 JSON record values, including reserved and unrelated collections.
-  Production guarded fetch retains its 32 MiB response limit. These are input
+  Production guarded fetch retains its 32 MiB response limit. A repository arrives in one
+  response, so another account's can't be larger than that. These are input
   limits. Memory use includes decoded archives and indexes.
-- **Reads contain bad data.** A record that is malformed, out of scope or cites a
-  different revision is left out. So is a writer whose repository cannot be read
+- A writer who is left out for their size is `too-large`, whichever of these limits it was. Only
+  they can still [list what they shared](interfaces.md#if-your-records-are-too-large), page by
+  page from their own server, up to four times the limits above, 2,000 requests and five
+  minutes.
+- If the largest writer was left out, and then another one fails or is left out too, there can
+  be room again. The first one is then read once more, so nobody is called `too-large` who fits.
+- **Reads contain bad data.** A record that is malformed or out of scope is left out. So is a writer whose repository cannot be read
   or verified, does not answer within 20 seconds, or is the largest one when
   the limits are exceeded. A false claim about another record removes only the
   claim. `omitted` counts records and writers left out. `unavailable` counts just
-  the writers. Consumers should show the count alongside gaps. If someone edits
-  a cited message, records citing the old version are left out.
+  the writers, and `incomplete` says why they are missing. Consumers should show it and the
+  count alongside gaps. `former` counts the accounts that shared here and lost write
+  access. None of the other counts has them. If a
+  cited message is there in another version, records that cite the old one stay,
+  [without the link](memory.md#if-a-source-changed).
 - **The authority stays strict.** A failure in its repository, policy or roster
-  fails the read.
+  fails the read. If it is too large, only its owner can change that, so new shares by the owner
+  [end at three quarters of these limits](interfaces.md#if-the-owners-records-are-too-large).
+- **So does a limit on the reader's own repository.** If a server refuses it because of too
+  many requests, the read fails. An app could otherwise take its own records for withdrawn.
+  After any other failure the reader's own records are left out and named. The console only
+  displays, so it shows everyone else's and says that the reader's own are missing.
+- **The reader's own account must be on the writer list.** The Space's server adds an account
+  when it hears of a write by it. If write access ends and comes back, the account returns to
+  the list only with its next write. If an account that may write isn't listed, the read asks
+  its own server for one record. If there is any, the account is named as `unlisted`. A
+  shared exchange gets it listed again, so the reads for one take the account as listed. It
+  can then continue a conversation that is missing for everyone.
 - **Publication checks what it needs.** It uses the same view as reading, with
   the new records in it. They and everything they refer to must be there. The
   publisher's own repository must load completely, like the authority's.

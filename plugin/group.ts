@@ -3,6 +3,7 @@ import {
   sharedTitle,
   type PublicationSnapshot,
   type FailureStage,
+  type PublicationReceipt,
 } from './publication.ts'
 import type { BbPluginApi } from '@get-bb/plugin-sdk'
 import { createHash, randomUUID } from 'node:crypto'
@@ -11,11 +12,14 @@ import { excerpt } from './excerpt.ts'
 import {
   defaultPolicy,
   listKinds,
+  looserThan,
   readPolicy,
+  strictest,
   type FilterPolicy,
 } from './filter-policy.ts'
-import { refusal } from '../src/refusal.mjs'
-import { SkipError, skipNote, type SkipReason } from './skip-reason.ts'
+import { mayHaveWritten, refusal } from '../src/refusal.mjs'
+import { OwnerFull, SpaceStopped, WriterFull } from '../src/room.mjs'
+import { lasting, SkipError, skipNote, type SkipReason } from './skip-reason.ts'
 
 type Thread = Awaited<ReturnType<BbPluginApi['sdk']['threads']['get']>>
 export type Member = { did: string; read: boolean; write: boolean }
@@ -46,12 +50,28 @@ export function destination(space: string, did: string, roster: Member[]): Desti
     writer: roster.some((m) => m.did === did && m.write),
   }
 }
+type SectionProblem = 'section-renamed' | 'section-deleted'
+export const pauses = ['section-renamed', 'section-deleted', 'readers', 'writer'] as const
+export type Pause = (typeof pauses)[number]
+// One change after which more is shared than before. By the ID, a panel knows its own.
+type Widened = { id: string; at: number }
+// `from` has only the kinds that it made looser, and what they were before.
+type Loosened = Widened & { from: Partial<FilterPolicy> }
 type Binding = Destination & {
   projectId: string
   sectionId: string
   name: string
   anyProject?: boolean
   policy?: FilterPolicy
+  // When sharing was turned on. Unlike `started`, no edit moves it. Sections
+  // from before it was recorded have none.
+  since?: number
+  // Since when threads of other projects share too, and which changes of the filter
+  // still let more through. Older versions keep both and don't look at them, so
+  // `widened` says what still holds.
+  opened?: Widened
+  loosened?: Loosened[]
+  // Exchanges from before this moment are never shared. Every edit moves it.
   started: number
 }
 export type Client = Destination & {
@@ -59,6 +79,8 @@ export type Client = Destination & {
     threadKey: string
     turnKeys: string[]
   }) => Promise<PublicationSnapshot>
+  // Refuses if the account owns the Space and has no room for these.
+  requireRoom: (rows: { collection: string; rkey: string; value: object }[]) => void
   append: (
     draft: {
       threadKey: string
@@ -73,13 +95,46 @@ export type Client = Destination & {
   ) => Promise<unknown>
 }
 const key = (id: string) => 'share:' + id
+// For the links and times of an exchange, and for what is written until it is sent.
+const spare = ' '.repeat(8192)
+function widened(b: Binding): Pick<Binding, 'opened' | 'loosened'> {
+  const policy = readPolicy(b.policy)
+  const loosened = (b.loosened ?? [])
+    .map((change) => ({ ...change, from: looserThan(change.from, policy) }))
+    .filter(({ from }) => Object.keys(from).length)
+  return {
+    ...(b.anyProject && b.opened && { opened: b.opened }),
+    ...(loosened.length && { loosened }),
+  }
+}
 type Source = Pick<Binding, 'projectId' | 'sectionId' | 'space' | 'did'>
+// A section that was on. What was shared stays in the Space, so it is told for a while.
+type Ended = Source & {
+  since: number
+  until: number
+  // The receipts at the end, because later ones of other sections push them out.
+  receipts: Pick<PublicationReceipt, 'turnKey' | 'state'>[]
+  // Whether these are all.
+  whole: boolean
+}
+const endedKey = (sectionId: string) => 'ended:' + sectionId
+const toldFor = 14 * 24 * 60 * 60_000
 export const sharedKey = (b: Source, id: string) =>
   'group_' +
   createHash('sha256')
     .update(JSON.stringify([b.space, b.sectionId, b.did, b.projectId, id]))
     .digest('hex')
     .slice(0, 32)
+const sourceOf = (thread: Thread, { sectionId, space, did }: Binding): Source => ({
+  projectId: thread.projectId,
+  sectionId,
+  space,
+  did,
+})
+function keysOf(source: Source, threadId: string, request: number) {
+  const threadKey = sharedKey(source, threadId)
+  return { threadKey, turnKey: threadKey + ':' + String(request).padStart(16, '0') }
+}
 const visible = (t: Thread) =>
   t.providerId !== 'droidspace-mirror' &&
   t.visibility === 'visible' &&
@@ -95,6 +150,9 @@ const same = (b: Destination, c: Destination) =>
 // Report a category, never an error's own text. It may quote the exchange.
 function skipReason(error: unknown, stage: FailureStage): SkipReason | undefined {
   if (error instanceof SkipError) return error.reason
+  if (error instanceof OwnerFull) return 'owner-full'
+  if (error instanceof WriterFull) return 'writer-full'
+  if (error instanceof SpaceStopped) return 'stopped'
   if (stage === 'turn') return 'incomplete'
   if (stage === 'access') return 'access'
 }
@@ -102,6 +160,7 @@ export function groups(
   bb: BbPluginApi,
   connect: (fn: (client: Client) => Promise<void>, target: Destination) => Promise<void>,
   changed: () => void,
+  dropped: () => void = changed,
 ) {
   const { threads, threadSections } = bb.sdk
   const kv = bb.storage.kv
@@ -130,7 +189,9 @@ export function groups(
       updatedAt: number
       request: Promise<number | undefined>
       current: () => boolean
-      run: Promise<{ binding: Binding; request: number; promptCreatedAt: number } | undefined>
+      run: Promise<
+        { binding: Binding; request: number; promptCreatedAt: number } | undefined
+      >
     }
   >()
   bb.onDispose(() => {
@@ -154,6 +215,41 @@ export function groups(
       !resetting &&
       !disposed
     )
+  }
+  // bb takes the threads out of a section that is deleted.
+  async function sectionProblem(b: Binding): Promise<SectionProblem | undefined> {
+    const section = (await threadSections.list()).find((s) => s.id === b.sectionId)
+    if (!section) return 'section-deleted'
+    return section.name === b.name ? undefined : 'section-renamed'
+  }
+  // bb may be the first to learn here that access is different. Then nothing that panels
+  // still show may stay.
+  const news = (reason?: string) =>
+    reason === 'access' || reason === 'stopped' ? dropped() : changed()
+  // Say it, or whoever wrote believes that it was shared.
+  async function sectionSkips(
+    b: Binding,
+    thread: Thread,
+    request: number,
+    reason: SectionProblem,
+  ) {
+    const { turnKey } = keysOf(sourceOf(thread, b), thread.id, request)
+    await receipts.skip(b, turnKey, 'access', reason).catch(() => false)
+    notes.set(b.projectId, skipNote(reason))
+    changed()
+  }
+  // Nothing says any more which threads were in a deleted section. One that tried
+  // to share before was, unless somebody has put it in another section since.
+  async function deletedSection(thread: Thread) {
+    if (!visible(thread) || (await nearest(thread))) return
+    for (const id of await kv.list('share:')) {
+      const b = await kv.get<Binding>(id)
+      if (!b || id !== key(b.projectId)) continue
+      if ((await sectionProblem(b)) !== 'section-deleted') continue
+      const { threadKey } = keysOf(sourceOf(thread, b), thread.id, 0)
+      if ((await receipts.list(b)).some((row) => row.turnKey.startsWith(threadKey + ':')))
+        return b
+    }
   }
   // Only explicit placement crosses projects. An unsectioned child still
   // stops at its own project boundary, even if its parent shares elsewhere.
@@ -200,17 +296,32 @@ export function groups(
     return binding
   }
   async function start(thread: Thread, current: () => boolean, request: number) {
-    const binding = await sectionBinding(thread)
-    if (!binding || !(await valid(binding))) return
+    const binding = (await sectionBinding(thread)) ?? (await deletedSection(thread))
+    if (!binding) return
+    const ready = await valid(binding)
+    const problem = ready ? undefined : await sectionProblem(binding)
+    if (!ready && !problem) return
     const selected = binding
     const latest = await latestRequest(thread)
     if (latest?.seq !== request || !(latest.createdAt > binding.started)) return
     if (!current()) return
+    if (problem) {
+      if (!stopped.has(binding.projectId))
+        await sectionSkips(binding, thread, request, problem)
+      return
+    }
     // A prompt started while access was paused must stay private, even
     // if the original audience is restored before the reply completes.
     await connect(async (client) => {
       if (!current() || !same(selected, client)) throw Error()
-    }, binding)
+    }, binding).catch(async (error) => {
+      if (current()) {
+        const { turnKey } = keysOf(sourceOf(thread, binding), thread.id, request)
+        const reason = skipReason(error, 'access')
+        await receipts.skip(binding, turnKey, 'access', reason).catch(() => false)
+      }
+      throw error
+    })
     return { binding, request: latest.seq, promptCreatedAt: latest.createdAt }
   }
   bb.events.on('thread.active', ({ thread }) => {
@@ -220,8 +331,8 @@ export function groups(
     if (thread.providerId === 'droidspace-mirror') return
     const current = guard(thread.projectId)
     // Keep a denied request pinned through moves until idle or a new request.
-    const eligible =
-      visible(thread) && !!(thread.sectionId || thread.parentThreadId) && current()
+    // Without a section, all it can get is a note that its section was deleted.
+    const eligible = visible(thread) && current()
     // Pin the request before any section or storage awaits. Still require
     // it to be open when checking access. A duplicate cannot renew consent.
     const request = latestRequest(thread).then((row) => row?.seq)
@@ -250,13 +361,11 @@ export function groups(
           }
           return start(thread, current, seq)
         })
-        .catch(() => {
+        .catch((error) => {
           if (current()) {
-            notes.set(
-              thread.projectId,
-              skipNote('access'),
-            )
-            changed()
+            const reason = skipReason(error, 'access')
+            notes.set(thread.projectId, skipNote(reason))
+            news(reason)
           }
           return undefined
         }),
@@ -291,21 +400,20 @@ export function groups(
     writes = writes
       .then(async () => {
         const active = await run.run
-        if (!active || !run.current() || !(await belongs(thread, active.binding))) return
+        if (!active || !run.current()) return
         const { binding: b, request } = active
+        if (!(await belongs(thread, b))) {
+          if (!(await nearest(thread)) && (await sectionProblem(b)) === 'section-deleted')
+            await sectionSkips(b, thread, request, 'section-deleted')
+          return
+        }
         noteProject = b.projectId
         const threadId = thread.id
-        const source = {
-          projectId: thread.projectId,
-          sectionId: b.sectionId,
-          space: b.space,
-          did: b.did,
-        }
+        const source = sourceOf(thread, b)
         if (thread.projectId !== b.projectId) {
           await kv.set('source:' + sharedKey(source, ''), source)
         }
-        const threadKey = sharedKey(source, threadId)
-        const turnKey = threadKey + ':' + String(request).padStart(16, '0')
+        const { threadKey, turnKey } = keysOf(source, threadId, request)
         recordFailure = (error) =>
           receipts.skip(b, turnKey, stage, skipReason(error, stage))
         if (!lastAssistantText) throw Error()
@@ -396,11 +504,28 @@ export function groups(
             if (approved) stage = 'write'
             return approved
           }
-          if (!(await valid(b)) || !run.current()) throw Error()
+          if (!run.current()) throw Error()
+          if (!(await valid(b))) {
+            const problem = await sectionProblem(b)
+            throw problem ? new SkipError(problem, 'Section changed') : Error()
+          }
+          const title = sharedTitle(pair.prompt)
+          // Before the receipt says that this may have been sent. The write checks again.
+          const rows = [{ title, spare }, { text: pair.prompt }, { text: pair.reply }]
+          client.requireRoom(
+            rows.map((value) => ({ collection: 'message', rkey: turnKey, value })),
+          )
           if (!(await receipts.begin(b, turnKey, removed))) throw Error()
           sending = true
           stage = 'binding'
-          recordFailure = (error) => receipts.failed(b, turnKey, stage, error)
+          recordFailure = async (error) => {
+            const reason = skipReason(error, stage)
+            // Refused before anything was sent, although there was room just before.
+            sending = !lasting(reason) || mayHaveWritten(error)
+            return sending
+              ? receipts.failed(b, turnKey, stage, error)
+              : receipts.refused(b, turnKey, stage, reason!)
+          }
           if (!run.current() || !(await valid(b))) throw Error()
           stage = 'append'
           await client.append(
@@ -410,7 +535,7 @@ export function groups(
               replyCreatedAt,
               threadKey,
               turnKey,
-              title: sharedTitle(pair.prompt),
+              title,
             },
             allowed,
           )
@@ -425,9 +550,13 @@ export function groups(
           }
         }, b)
         if (!run.current()) return
+        const lost = await receipts.lost(b, turnKey).catch(() => 0)
+        const skipped = lost > 1 ? `the ${lost} before it were` : 'the one before it was'
         notes.set(
           b.projectId,
-          'Last exchange published.' +
+          (lost
+            ? `Last exchange published, but ${skipped} skipped and won’t be sent later.`
+            : 'Last exchange published.') +
             (removed.length ? ' Removed: ' + listKinds(removed) + '.' : ''),
         )
         changed()
@@ -442,38 +571,86 @@ export function groups(
             ? 'Last exchange unconfirmed. Check history before sending it again.'
             : skipNote(skipReason(error, stage)),
         )
-        changed()
+        news(stage === 'consent' ? 'access' : skipReason(error, stage))
       })
     return writes
   })
-  let edit = Promise.resolve()
-  function serialize(fn: () => Promise<void>) {
+  // Why nothing is shared now although sharing is on. Without a client, only what
+  // bb itself knows. If it is none of these, the panel says that it can't tell.
+  async function pause(b: Binding, client?: Destination): Promise<{ paused?: Pause }> {
+    const problem = await sectionProblem(b).catch(() => undefined)
+    if (problem) return { paused: problem }
+    if (!client || client.did !== b.did || client.space !== b.space) return {}
+    if (!client.writer) return { paused: 'writer' }
+    if (JSON.stringify(b.readers) !== JSON.stringify(client.readers))
+      return { paused: 'readers' }
+    return {}
+  }
+  async function endedSections() {
+    const rows: Ended[] = []
+    for (const id of await kv.list('ended:')) {
+      const row = await kv.get<Ended>(id)
+      if (row && row.until > Date.now() - toldFor) rows.push(row)
+      else if (row) await kv.delete(id)
+    }
+    return rows
+  }
+  // A write in progress can still finish, so nothing is counted yet.
+  async function remember({ since, projectId, sectionId, space, did }: Binding) {
+    if (!since) return
+    const source = { projectId, sectionId, space, did }
+    const rows = (await receipts.list(source)).map(({ turnKey, state }) => ({
+      turnKey,
+      state,
+    }))
+    const whole = await receipts.whole(since)
+    const row: Ended = { ...source, since, until: Date.now(), receipts: rows, whole }
+    await kv.set(endedKey(sectionId), row)
+  }
+  let edit: Promise<unknown> = Promise.resolve()
+  function serialize<T>(fn: () => Promise<T>) {
     const next = edit.then(fn)
     edit = next.catch(() => {})
     return next
   }
+  // Returns the ID of the change if more is shared after it than before.
   function amend(
     projectId: string,
     sectionId: string,
     account: Destination,
-    change: Pick<Binding, 'anyProject' | 'policy'>,
+    // From what is stored, which can be newer than what the panel shows.
+    change: (b: Binding) => Pick<Binding, 'anyProject' | 'policy'>,
   ) {
-    return serialize(async () => {
+    return serialize(async (): Promise<string | true> => {
+      let id: string | undefined
       const b = await read(projectId)
       if (!b || b.sectionId !== sectionId || !same(b, account) || !(await valid(b)))
         throw Error()
       await connect(async (client) => {
         if (!same(b, client) || !(await valid(b))) throw Error()
-        // A turn already in progress must never gain a new destination
-        // or publish under settings its owner has replaced.
-        await kv.set(key(projectId), {
-          ...b,
-          ...change,
-          started: Math.max(Date.now(), b.started + 1),
+        const { opened, loosened = [], ...rest } = b
+        const now = { id: randomUUID(), at: Date.now() }
+        const next: Binding = {
+          ...rest,
+          ...change(b),
+          // A turn already in progress must never gain a new destination
+          // or publish under settings its owner has replaced.
+          started: Math.max(now.at, b.started + 1),
+        }
+        const opens = !b.anyProject && !!next.anyProject
+        const from = looserThan(readPolicy(b.policy), readPolicy(next.policy))
+        const loosens = Object.keys(from).length > 0
+        const news = widened({
+          ...next,
+          opened: opens ? now : opened,
+          loosened: loosens ? [...loosened, { ...now, from }] : loosened,
         })
+        await kv.set(key(projectId), { ...next, ...news })
+        if (opens || loosens) id = now.id
         notes.delete(projectId)
         changed()
       }, b)
+      return id ?? true
     })
   }
   return {
@@ -520,14 +697,16 @@ export function groups(
       const recent = (await receipts.list(b))
         .filter((row) => row.turnKey.startsWith(key + ':'))
         .slice(0, 10)
-      const local = recent.map(({ state, updatedAt, failedAt, failure, reason, removed }) => ({
-        failure,
-        removed,
-        ...(state === 'skipped' && { reason, explanation: skipNote(reason) }),
-        state,
-        updatedAt,
-        failedAt,
-      }))
+      const local = recent.map(
+        ({ state, updatedAt, failedAt, failure, reason, more, removed }) => ({
+          failure,
+          removed,
+          ...(state === 'skipped' && { reason, more, explanation: skipNote(reason, more) }),
+          state,
+          updatedAt,
+          failedAt,
+        }),
+      )
       if (!remote) {
         await check()
         return { sharing: 'configured', filter: readPolicy(b.policy), recent: local }
@@ -581,6 +760,7 @@ export function groups(
       await check()
       return result
     },
+    // Returns the ID of the new section, by which the panel knows its own change.
     async enable(
       projectId: string,
       destination: Destination,
@@ -589,6 +769,7 @@ export function groups(
       const current = guard(projectId)
       return serialize(async () => {
         if (!current() || (await read(projectId))) throw Error()
+        let id = ''
         await connect(async (client) => {
           if (!same(destination, client) || !current()) throw Error()
           const project = await bb.sdk.projects.get({ projectId })
@@ -607,6 +788,7 @@ export function groups(
           // consult these keys in the publishing path.
           await kv.set('source:' + sharedKey(source, ''), source)
           if (!current()) throw Error()
+          const now = Date.now()
           await kv.set(key(projectId), {
             ...source,
             connectionId: client.connectionId,
@@ -614,25 +796,33 @@ export function groups(
             readers: client.readers,
             writer: true,
             policy: readPolicy(policy),
-            started: Date.now(),
+            since: now,
+            started: now,
           })
           if (!current()) throw Error()
           stopped.delete(projectId)
           notes.delete(projectId)
+          id = section.id
           changed()
         }, destination)
+        return id
       })
     },
     scope(projectId: string, sectionId: string, account: Destination, anyProject: boolean) {
-      return amend(projectId, sectionId, account, { anyProject })
+      return amend(projectId, sectionId, account, () => ({ anyProject }))
     },
     filter(
       projectId: string,
       sectionId: string,
       account: Destination,
-      policy: FilterPolicy,
+      policy: Partial<FilterPolicy>,
+      tighten?: boolean,
     ) {
-      return amend(projectId, sectionId, account, { policy: readPolicy(policy) })
+      return amend(projectId, sectionId, account, (b) => {
+        const now = readPolicy(b.policy)
+        const next = tighten ? strictest([now, policy]) : policy
+        return { policy: readPolicy({ ...now, ...next }) }
+      })
     },
     stop(projectId: string, sectionId?: string) {
       // Invalidate before waiting for storage or an in-flight edit.
@@ -641,11 +831,14 @@ export function groups(
       for (const [id, pendingRun] of pending)
         if (pendingRun.projectId === projectId) pending.delete(id)
       return serialize(async () => {
-        if (sectionId && (await read(projectId))?.sectionId !== sectionId) {
+        const b = await read(projectId)
+        if (sectionId && b?.sectionId !== sectionId) {
           stopped.delete(projectId)
           throw Error()
         }
         await kv.delete(key(projectId))
+        // Stopping never fails for want of this.
+        if (b) await remember(b).catch(() => {})
         notes.delete(projectId)
         changed()
       })
@@ -672,6 +865,26 @@ export function groups(
       }
       return result
     },
+    // What was on in the last 14 days and may have shared something.
+    async ended() {
+      const result = []
+      for (const { receipts: before, whole, ...section } of await endedSections()) {
+        const now = await receipts.list(section)
+        const seen = new Set(now.map((row) => row.turnKey))
+        const sent = [...now, ...before.filter((row) => !seen.has(row.turnKey))].filter(
+          (row) => row.state !== 'skipped',
+        )
+        if (!sent.length && whole) continue
+        const confirmed = sent.filter((row) => row.state !== 'unconfirmed')
+        result.push({
+          ...section,
+          confirmed: confirmed.length > 0,
+          ...(whole && confirmed.length === sent.length && { count: sent.length }),
+          ...(sent.length && { last: (confirmed[0] ?? sent[0]).turnKey }),
+        })
+      }
+      return result
+    },
     async list(client?: Destination) {
       const result = []
       for (const id of await kv.list('share:')) {
@@ -684,8 +897,11 @@ export function groups(
             sectionId: b.sectionId,
             name: b.name,
             anyProject: b.anyProject === true,
+            ...(b.since && { since: b.since }),
+            ...widened(b),
             policy: readPolicy(b.policy),
             enabled: !!client && same(b, client) && (await valid(b)),
+            ...(await pause(b, client)),
             note: notes.get(b.projectId) ?? '',
             recent:
               client && client.did === b.did && client.space === b.space

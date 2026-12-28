@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { useKept } from './kept.ts'
 import { Dialog, Picker } from './settings.tsx'
 import { experimental_Icon as Icon, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app'
 import type { contract, State } from './server.ts'
@@ -26,8 +27,9 @@ export function AddMirror({
   const watched =
     copies.find((m) => m.watching && !m.archived && m.projectId === initial) ??
     copies.find((m) => m.watching && !m.archived)
-  const [opened, show] = useState(false)
-  const [choice, select] = useState('')
+  const kept = (what: string) => JSON.stringify([what, view.target, thread])
+  const [opened, show] = useKept(kept('opened'), false)
+  const [choice, select] = useKept(kept('choice'), '')
   const projectId =
     choice ||
     (projects.some((p) => p.id === watched?.projectId) && watched?.projectId) ||
@@ -39,7 +41,7 @@ export function AddMirror({
       .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
       .trim()
       .slice(0, 100) || 'Shared conversation'
-  const [label, edit] = useState(proposedTitle)
+  const [label, edit] = useKept(kept('label'), proposedTitle)
   const [busy, wait] = useState(false)
   const [error, report] = useState('')
   const project = projects.find((p) => p.id === projectId)
@@ -146,6 +148,7 @@ export function AddMirror({
                       Sidebar title
                       <input
                         disabled={busy}
+                        data-field="title"
                         value={label}
                         onChange={(e) => edit(e.target.value)}
                         maxLength={100}

@@ -145,7 +145,7 @@ export async function archaeology(args, account, config, { cwd } = {}) {
       return { snapshot: () => (snapshot ??= account.open(space).snapshot()) }
     },
   }
-  let repository
+  let repository, lacking
   for (const row of rows.length ? rows.slice(0, limit) : [to]) {
     const id = symmetric && rows.length ? row.slice(1) : row
     if (!oid.test(id)) return { ...result, status: 'history-incomplete' }
@@ -154,11 +154,14 @@ export async function archaeology(args, account, config, { cwd } = {}) {
     if (history.status === 'mapping-required') return { ...result, ...history }
     repository ??= history.repository
     if (repository !== history.repository) throw Error('Project changed.')
+    // The same for every commit, so say it once.
+    const { incomplete, formerWriters, ...found } = history
+    lacking = { ...(incomplete && { incomplete }), ...(formerWriters && { formerWriters }) }
     if (rows.length)
       commits.push({
         ...(symmetric ? { side: row[0] === '<' ? 'left' : 'right' } : {}),
         commit,
-        history,
+        history: found,
       })
   }
   return {
@@ -166,6 +169,7 @@ export async function archaeology(args, account, config, { cwd } = {}) {
     status: 'verified',
     repository,
     space: config.space,
+    ...lacking,
     commits,
     truncated: rows.length > limit,
     linked: commits.filter((entry) => entry.history.status === 'linked').length,

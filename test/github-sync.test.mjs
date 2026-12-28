@@ -252,6 +252,23 @@ test(
       s.threads[0].author = author
       assert.equal((await run(['sync'])).receipts[0].url, s.threads[0].url)
       await settle()
+      // One with a key waits until somebody takes it out. The others go on.
+      const key = 'gh' + 'p_' + 'aB3dE5gH7jK9mN1pQ2sT4vW6yZ8bC0fL1234'
+      for (const bad of s.threads) bad.author = author
+      s.threads.splice(0, s.threads.length, issue(40), issue(41))
+      s.threads[0].body = 'It fails with ' + key
+      const kept = await run(['sync'])
+      assert.deepEqual(
+        [kept.failed.map((f) => f.url), kept.receipts.map((r) => r.url)],
+        [[s.threads[0].url], [s.threads[1].url]],
+      )
+      assert.match(kept.failed[0].reason, /known format/)
+      assert(!JSON.stringify(kept).includes(key))
+      await settle()
+      s.threads[0].body = 'It fails with [GitHub token]'
+      s.threads[0].updatedAt = '2026-05-03T00:00:00Z'
+      assert.equal((await run(['sync'])).receipts[0].url, s.threads[0].url)
+      await settle()
       // Source identity must stay pinned on the full read too.
       s.threads.unshift(issue(9))
       await assert.rejects(

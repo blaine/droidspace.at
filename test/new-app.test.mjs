@@ -14,10 +14,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SpaceClient } from '@atproto/lex-space'
-import { dispatch, exitCode, explain } from '../src/dispatch.mjs'
+import { dispatch, exitCode, explain, refused } from '../src/dispatch.mjs'
 import { run } from '../starter/src/app.mjs'
 import { collection } from '../starter/src/manager.mjs'
-import { PortError } from '../starter/src/port.mjs'
+import { failure } from '../starter/src/port.mjs'
 import * as source from '../starter/src/source.mjs'
 import { openStore } from '../starter/src/store.mjs'
 import { example } from '../starter/test/example.mjs'
@@ -66,13 +66,14 @@ test('a new app passes its own tests and then runs in a practice Space', async (
       'ok the first sync is found and cited by a reader',
       'ok a repeat finds nothing new',
       'ok an edited item supersedes its first observation',
-      'ok an interrupted write is sent again and not repeated',
+      'ok an interrupted write that arrived is confirmed and not repeated',
       'ok lost state is rebuilt from the Space',
       'ok a reader sees that the operator stopped the app',
       'ok a new connection takes the stop back',
       'ok a withdrawn item stays away, also after a new connection',
       'ok sharing that item by hand brings it back',
       'ok an item that is gone is still missed after a new connection',
+      'ok a record that never arrived is shared after a while',
       'ok a first record without an answer is not shared again once withdrawn',
       'ok an app that the owner disconnected shares nothing',
     ],
@@ -100,7 +101,7 @@ test('a silent writer holds back only the item that links to them', async (t) =>
       if (args.includes('--approve')) await processAll()
       return JSON.parse(JSON.stringify(result))
     } catch (e) {
-      throw new PortError(explain(e), exitCode(e))
+      throw failure(exitCode(e), JSON.stringify(refused(e)), explain(e))
     }
   }
   const world = example(base)
@@ -145,7 +146,7 @@ test('a silent writer holds back only the item that links to them', async (t) =>
   // First the app has only the Space to learn the link from, then it knows it.
   const lost = [{ repo: carol.did, reason: 'unavailable' }]
   const links = async () => {
-    const { items } = await reader(['memory'])
+    const { items } = await reader(['memory', '--all'])
     const own = items.filter((i) => i.ref.repo === bob.did && i.sourceAnchor === world.item)
     const each = own.map(async ({ id }) => (await reader(['memory', id])).item.relations)
     return (await Promise.all(each)).map((r) => r.map(({ status, id }) => [status, id]))

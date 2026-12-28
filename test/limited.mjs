@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto'
 import { cidForLex } from '@atproto/lex-cbor'
 import { installationKey, nextInstallation, release, hash } from '../src/catalog.mjs'
 import { offerKey, reportKey, roster } from '../src/apps.mjs'
+import { identity, recordId } from '../src/model.mjs'
 import {
+  collectionsFor,
   appInstallation,
   appRelease,
   appReport,
@@ -97,6 +99,8 @@ const cid = async (value) => (await cidForLex(value)).toString()
 export function limitedSpace(space, owner, writers) {
   const members = [owner, ...writers].map((did) => ({ did, read: true, write: true }))
   const rows = []
+  const talk = []
+  const revisions = new Map()
   let mapped, chosen
   const add = async (repo, collection, rkey, value) => {
     const ref = { space, repo, collection, rkey, cid: await cid(value) }
@@ -117,6 +121,7 @@ export function limitedSpace(space, owner, writers) {
     members,
     rows,
     select: (names) => rows.filter((row) => names.includes(row.ref.collection)),
+    put: add,
     async lens(publisher, document) {
       const { value, lens } = release(space, JSON.stringify(document))
       const { ref } = await add(publisher, releaseCollection, lens.digest, value)
@@ -130,10 +135,10 @@ export function limitedSpace(space, owner, writers) {
       return { lens, ...(await add(lens.publisher, appRelease, offerKey(value), value)) }
     },
     // The owner selects a mapping alone, as catalog enable does.
-    async enable(lens) {
+    async enable(lens, enabled = true) {
       mapped = await decide(
         installationCollection,
-        nextInstallation(space, lens, mapped, true),
+        nextInstallation(space, lens, mapped, enabled),
       )
     },
     async install({ lens, ref }, choice) {
@@ -177,6 +182,19 @@ export function limitedSpace(space, owner, writers) {
         .update(repo + JSON.stringify(value))
         .digest('hex'),
     ) => add(repo, collection, rkey, value),
+    // A conversation, or a message in one.
+    async say(repo, rkey, value) {
+      const [thread, message] = collectionsFor(space)
+      const collection = value.title ? thread : message
+      const createdAt = '2026-01-01T00:00:00.000Z'
+      const whole = { $type: collection, createdAt, ...value }
+      if (!value.title) whole.speaker = 'user'
+      const at = { space, repo, collection, rkey }
+      const revision = await cid(whole)
+      talk.push({ repo, collection, rkey, value: whole })
+      revisions.set(identity(at), revision)
+      return { at, id: recordId(at) }
+    },
     remove(row) {
       rows.splice(
         rows.findIndex(({ ref }) => ref.cid === row.ref.cid),
@@ -184,11 +202,12 @@ export function limitedSpace(space, owner, writers) {
       )
     },
     project: {
+      requireRoom() {},
       snapshotWithCollections: async (schemas, discover) => ({
         additional: serveRows(rows, schemas, discover),
         invalid: 0,
         members,
-        result: { snapshot: { space, records: [] }, revisions: new Map() },
+        result: { snapshot: { space, records: talk }, revisions },
       }),
     },
   }

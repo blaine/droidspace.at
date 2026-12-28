@@ -13,6 +13,20 @@ export class UsageError extends Error {
     refusal(this)
   }
 }
+// Nothing has the kind that somebody asked for. As a list with no items, agents took that for
+// a Space without records.
+export class UnknownKind extends UsageError {
+  name = 'UnknownKind'
+}
+// A citation that was cut short, or an ID that was made to look like one, and that can't
+// stand for one citation of the Space.
+export class NoCitation extends UsageError {}
+// Whoever asked for a source and didn't get it can forget the gap in what they write.
+export function unread(error) {
+  if (!(error instanceof UsageError)) return error
+  error.message += " If your text depends on it, say that you couldn't read it."
+  return error
+}
 // For a check that also fails when something is only out of reach for now.
 export function retryable(error) {
   refused.delete(error)
@@ -33,6 +47,21 @@ export async function unproven(run) {
     return await run()
   } catch (error) {
     throw retryable(error)
+  }
+}
+// A failure during or after a write. Without this mark, a limit that a server reports
+// proves that nothing was written.
+const late = new WeakSet()
+export const mayHaveWritten = (error) => late.has(error)
+export function afterSending(error) {
+  if (error instanceof Error) late.add(error)
+  return error
+}
+export async function afterWrite(run) {
+  try {
+    return await unproven(run)
+  } catch (error) {
+    throw afterSending(error)
   }
 }
 // A failure with an exit code of its own, which an app acts on.

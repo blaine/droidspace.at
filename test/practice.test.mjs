@@ -32,8 +32,11 @@ async function cli(profile, args, input, desk = dir) {
     [...flags, ...args],
     input && JSON.stringify(input),
   )
-  assert.equal(result.out.split('\n').length, result.code ? 1 : 2, 'one line of JSON')
-  return { ...result, value: result.code ? undefined : JSON.parse(result.out) }
+  const { code, out } = result
+  // With exit code 2, the reason. A manual or an unknown failure has none.
+  if (!code || (code === 2 && out)) assert.match(out, /^.+\n$/, 'one line of JSON')
+  else assert.equal(out, '')
+  return { ...result, value: out ? JSON.parse(out) : undefined }
 }
 async function approve(profile, args, input) {
   const { code, value, err } = await cli(profile, args, input)
@@ -124,6 +127,7 @@ test('an app is offered, installed, used, cited and disconnected from outside', 
     const other = await cli('owner-forum', args, input)
     assert.equal(other.code, 2)
     assert.match(other.err, /^Only the writer who offered this app can use it/)
+    assert.deepEqual(other.value, { refused: other.err.trim() })
   }
   await approve('forum', ['apps', 'report', cid], counts)
   const stopped = '2026-05-02T12:00:00.000Z'
@@ -176,15 +180,16 @@ test('an app that lost its state rebuilds it by browsing', async () => {
   const times = ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z']
   for (const at of times)
     await approve('cards', ['catalog', 'capture'], card(at, 'Order seeds ' + at))
-  const { value } = await cli('reader', ['memory'])
-  const rows = value.items.filter((r) => r.source === 'example.board.card')
-  assert.deepEqual(
-    rows.map((r) => [r.sourceAnchor, r.revision, r.observation.status]).sort(),
-    [
-      ['card-1', times[0], 'superseded'],
-      ['card-1', times[1], 'latest'],
-    ],
-  )
+  const rows = async (...flags) => {
+    const { value } = await cli('reader', ['memory', ...flags])
+    return value.items
+      .filter((r) => r.source === 'example.board.card')
+      .map((r) => [r.sourceAnchor, r.revision, r.observation.status])
+      .sort()
+  }
+  const latest = ['card-1', times[1], 'latest']
+  assert.deepEqual(await rows(), [latest])
+  assert.deepEqual(await rows('--all'), [['card-1', times[0], 'superseded'], latest])
 })
 test('a request that can only fail again exits 2', async () => {
   const raw = (profile, args, input) =>
@@ -196,7 +201,12 @@ test('a request that can only fail again exits 2', async () => {
   assert.deepEqual(value.items, [])
   for (const [profile, args, input, text] of [
     ['cards', capture, '{', /^Invalid JSON input\.\n$/],
-    ['cards', capture, '{"$type":"example.board.card"}', /does not match the enabled lens/],
+    [
+      'cards',
+      capture,
+      '{"$type":"example.board.card"}',
+      /does not match the enabled lens: [\w.[\]]+ is missing\./,
+    ],
     ['cards', [...capture, '--approve', stale], next, /Review the changed record/],
     ['writer', capture, next, /source:COLLECTION profile/],
     ['reader', capture, next, /Writer access required/],
@@ -310,8 +320,8 @@ test('a turn key that is taken says so', async () => {
   ]
   await approve('writer', ...share('seeds', 'Is it spring?'))
   const [args, input] = share('bulbs', 'Is it autumn?')
-  const { value } = await cli('writer', args, input)
-  const taken = await cli('writer', [...args, '--approve', value.approval], input)
+  // Before anyone reviews it, and nothing to approve.
+  const taken = await cli('writer', args, input)
   assert.match(taken.err, /^Turn key already used for another exchange/)
   assert.equal(taken.code, 2)
 })

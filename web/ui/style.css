@@ -451,6 +451,105 @@ dialog {
   max-height: 90dvh;
   overflow: auto;
   color: inherit;
+  /* At least as high as the buttons of a review, or they cover what has the focus. */
+  scroll-padding-bottom: 13rem;
+}
+/* A long review scrolls under its buttons. */
+.review-actions {
+  position: sticky;
+  bottom: calc(-1 * clamp(20px, 3.25vw, 38px));
+  background: var(--surface);
+  padding: 26px 0 12px;
+}
+/* More text follows below: a line where it is cut, and words with an arrow. Borders, because
+   forced colours keep them. The text doesn't fade out, or its last line would be hard to
+   read. */
+.review-more {
+  display: none;
+}
+.review-actions[data-more] {
+  border-top: 2px solid var(--control);
+  margin-top: -2px;
+}
+.review-actions[data-more] .review-more {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  font-size: 14px;
+  color: var(--mute);
+}
+.review-more::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  margin-top: -5px;
+  box-sizing: border-box;
+  border: solid;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+/* With little height, they would leave no room to read. */
+@media (max-height: 400px) {
+  dialog {
+    scroll-padding-bottom: 0;
+  }
+  .review-actions {
+    position: static;
+  }
+  .review-actions[data-more] {
+    border: none;
+    margin: 0;
+  }
+  .review-actions[data-more] .review-more {
+    display: none;
+  }
+}
+.hides-count,
+.hides-compare {
+  color: inherit;
+}
+.hides-more {
+  display: block;
+  font-size: 14px;
+  font-weight: 400;
+}
+details[open] > summary .hides-more {
+  display: none;
+}
+.hides-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding-left: 20px;
+}
+.hides-pair {
+  display: grid;
+  gap: 6px;
+}
+.hides-pair + .hides-pair {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+}
+/* The text that stays and the one that goes look the same, also if only one is long. */
+.hides-pair summary {
+  font-weight: 400;
+  padding: 0;
+}
+.hides-pair .hides-text + small,
+.hides-pair details + small {
+  margin-top: 8px;
+}
+.hides-after {
+  font-style: italic;
+}
+.hides-text {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
 }
 dialog::backdrop {
   background: #15232b78;

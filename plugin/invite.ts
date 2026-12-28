@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { createIdentityResolver } from '@atproto-labs/identity-resolver'
-import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
 import { normalizeAndEnsureValidHandle } from '@atproto/syntax'
-import { remoteFetch } from '../src/profile.mjs'
+import { identityLookup } from '../src/identities.mjs'
 import { z } from 'zod'
 import type { Member } from './group.ts'
 
@@ -31,11 +29,7 @@ type Owner = {
   members: () => Promise<Member[]>
 }
 async function resolve(handle: string) {
-  const resolver = createIdentityResolver({
-    fetch: remoteFetch,
-    handleResolver: createHandleResolverNode({ fetch: remoteFetch }),
-  })
-  const info = await resolver.resolve(handle, { signal: AbortSignal.timeout(6000) })
+  const info = await identityLookup({ limit: 6000 })(handle)
   if (info.handle !== handle || info.handle === 'handle.invalid') throw Error()
   return info.did
 }

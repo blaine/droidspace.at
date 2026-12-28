@@ -2,8 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { run } from '../src/app.mjs'
 import { hash } from '../src/check.mjs'
-import { document } from '../src/manager.mjs'
-import { offer } from '../src/record.mjs'
+import { collection, document } from '../src/manager.mjs'
+import { offer, presets } from '../src/record.mjs'
+import { named } from '../src/sync.mjs'
 import { cid, fixture, friend, itemOf, message } from './manager.mjs'
 
 const ids = (rows) => rows.map((row) => row.id)
@@ -76,29 +77,16 @@ test('content that changed without a later source time uses our clock', async (t
   }
 })
 
-test('a write without an answer is sent again exactly, whatever changed since', async (t) => {
+test('a write is saved before it is sent, without its text', async (t) => {
   const f = await connected(t)
-  await f.run('sync')
-  f.world.quietEdit()
   let saved
   f.fail = (request) => {
     if (!writes('capture', true)(request)) return
-    saved = f.store.load().items[f.world.item].pending.record
-    assert.deepEqual(saved, request.value, 'saved before it is sent')
-    return 'lost'
+    saved = JSON.stringify(f.store.load())
+    assert(saved.includes(hash(request.value)), 'its key')
   }
-  assert.deepEqual(ids((await f.run('sync')).failed), [f.world.item])
-  assert(saved)
-  assert.deepEqual((await f.run('status')).unconfirmed, [f.world.item])
-  f.fail = () => {}
-  f.world.edit()
-  await assert.rejects(f.run('share', f.world.selector, cid, f.world.item), /Run sync/)
-  const [receipt] = (await f.run('sync')).receipts
-  assert.deepEqual([receipt.id, receipt.created], [f.world.item, false])
-  assert.equal(f.of(f.world.item).length, 2)
   await f.run('sync')
-  assert.equal(f.of(f.world.item).length, 3, 'then the edit follows')
-  assert.deepEqual((await f.run('status')).unconfirmed, [])
+  assert(!saved.includes(f.world.words))
 })
 
 test('a refused record is dropped, does not block others and is tried afresh', async (t) => {
@@ -327,10 +315,15 @@ test('an item that is gone and unconfirmed counts once', async (t) => {
   f.world.quietEdit()
   f.fail = writes('capture', 'down')
   await f.run('sync')
+  f.fail = () => {}
   f.world.remove()
-  const { failed, unavailable } = await f.run('sync')
-  assert.deepEqual([ids(failed), unavailable], [[f.world.item], [f.world.item]])
-  assert.equal(f.reports.at(-1).failed, 1)
+  const { held, unavailable } = await f.run('sync')
+  assert.deepEqual([ids(held), unavailable], [[f.world.item], []])
+  const { failed, remaining } = f.reports.at(-1)
+  assert.deepEqual([failed, remaining], [0, 1])
+  f.wait(1)
+  assert.deepEqual((await f.run('sync')).unavailable, [f.world.item])
+  assert.deepEqual([f.reports.at(-1).failed, f.reports.at(-1).remaining], [1, 0])
   assert.equal((await f.run('status')).lastRun.failed, 1)
 })
 
@@ -373,7 +366,7 @@ test('any difference from the consent stops the run before a write', async (t) =
 })
 
 const quiet = { repo: 'did:web:quiet.example', reason: 'unavailable' }
-const silent = { repo: friend, reason: 'too-large' }
+const silent = { repo: friend, reason: 'unavailable' }
 const own = { repo: 'did:web:worker.example', reason: 'unavailable' }
 // One item linked by hand, then everything else by sync.
 const linked = async (t) => {
@@ -398,6 +391,122 @@ test('a silent writer that nothing depends on stops nothing and is named', async
   f.fail = () => 'down'
   await assert.rejects(f.run('sync'), /No answer/)
   assert.equal((await f.run('status')).unreadable, null, 'nobody could say')
+})
+
+// An item that was linked by hand and has changed since. The app does not know its link
+// yet, so it asks the Space for it.
+const relinked = async (t) => {
+  const f = await fixture(t)
+  await f.approve('share', f.world.selector, cid, f.world.item, '--message', message)
+  f.world.edit()
+  await f.connect()
+  return f
+}
+test('a link that one read could not follow is not left out', async (t) => {
+  const links = (f) => f.of(f.world.item).map((r) => r.links.length)
+  const busy = { ...silent, reason: 'too-many-requests', retryAfter: 60 }
+  for (const [missed, gone] of [
+    [busy, false],
+    [silent, false],
+    // A broken link does not say whose message it was, so anybody could be the one.
+    [quiet, true],
+  ]) {
+    const f = await relinked(t)
+    // Both reads of the item are refused, and the list between them is answered.
+    const both = () => Object.assign(f, { gone, unopened: [[missed], [missed]] })
+    both()
+    const { held, failed, unreadable } = await f.run('sync')
+    assert.deepEqual([ids(held), failed, unreadable], [[f.world.item], [], []])
+    assert(held[0].reason.includes(missed.repo))
+    assert.deepEqual(links(f), [1])
+    both()
+    const share = f.run('share', f.world.selector, cid, f.world.item)
+    await assert.rejects(share, /Held back/)
+    f.gone = false
+    assert.deepEqual(ids((await f.run('sync')).receipts), [f.world.item])
+    assert.deepEqual(links(f), [1, 1])
+  }
+  // The second read is enough if it shows the message.
+  const f = await relinked(t)
+  f.unopened = [[silent], [quiet]]
+  assert.deepEqual((await f.run('sync')).held, [])
+  assert.deepEqual(links(f), [1, 1])
+})
+test('for records that are too large, the app says what helps instead of waiting', async (t) => {
+  const large = { ...own, reason: 'too-large' }
+  const f = await connected(t)
+  const helps = (e) => {
+    assert.match(e.message, /too large.*droidspace withdraw/)
+    assert.doesNotMatch(e.message, /later/)
+    return true
+  }
+  f.unread = [[large]]
+  await assert.rejects(f.run('sync'), helps)
+  // Whoever else is missing, the app needs its own.
+  for (const unreadable of [[large], [quiet, large]]) {
+    Object.assign(f, { unreadable })
+    await assert.rejects(f.run('sync'), helps)
+  }
+  const g = await linked(t)
+  g.unreadable = [{ ...silent, reason: 'too-large' }]
+  g.world.edit()
+  helps({ message: (await g.run('sync')).held[0].reason })
+})
+
+test('if the Space does not list the account any more, the app says how to get it listed', async (t) => {
+  const unlisted = { ...own, reason: 'unlisted' }
+  const helps = (e) => {
+    assert.match(e.message, /still exist\. Try again later\. If that does not help/)
+    assert.match(
+      e.message,
+      /as writer with the same account and share a new exchange with droidspace share/,
+    )
+    assert.doesNotMatch(e.message, /update this app/)
+    return true
+  }
+  const f = await connected(t)
+  // One of its pages, or its offer, whoever else is missing.
+  f.unread = [[unlisted]]
+  await assert.rejects(f.run('sync'), helps)
+  for (const unreadable of [[unlisted], [quiet, unlisted]]) {
+    Object.assign(f, { unreadable })
+    await assert.rejects(f.run('sync'), helps)
+    helps({ message: (await f.run('status')).stopped.reason })
+  }
+  // The consent stays, so the next sync goes on.
+  f.unreadable = []
+  assert(ids((await f.run('sync')).receipts).includes(f.world.item))
+})
+test('a reason that a newer manager gives is named, with what to do', async (t) => {
+  const f = await connected(t)
+  f.unreadable = [{ ...own, reason: 'on-holiday' }]
+  await assert.rejects(f.run('sync'), /Try again later.*update this app.*on-holiday/)
+  f.unreadable = [own]
+  await assert.rejects(f.run('sync'), (e) => !/update this app/.test(e.message))
+})
+
+test('records that one read could not see are not taken for withdrawn', async (t) => {
+  const busy = { ...own, reason: 'too-many-requests', retryAfter: 60 }
+  for (const pages of [[[busy]], [undefined, [busy]], [undefined, undefined, [busy]]]) {
+    const f = await connected(t)
+    await f.run('sync')
+    // The app lost its place, so it asks the Space what is there.
+    f.world.edit()
+    f.fail = writes('capture', 'refused')
+    await f.run('sync')
+    f.fail = () => {}
+    f.unread = pages
+    const count = f.records.length
+    await assert.rejects(f.run('sync'), /too-many-requests.*Try again later/)
+    assert.equal(f.records.length, count)
+    assert.deepEqual((await f.run('status')).withdrawn ?? [], [])
+    const next = await f.run('sync')
+    assert.deepEqual([next.withdrawn, ids(next.receipts)], [[], [f.world.item]])
+  }
+  // Another writer's records are none of its business here.
+  const f = await connected(t)
+  f.unread = [[{ ...busy, repo: friend }]]
+  assert.equal((await f.run('sync')).receipts.length, f.world.count)
 })
 
 test('an item waits while the writer of its linked message is silent', async (t) => {
@@ -468,7 +577,7 @@ test('a writer that falls silent during a run holds the item too', async (t) => 
   assert.deepEqual(after.links, before.links)
 })
 
-test('an unconfirmed record waits and is then sent unchanged', async (t) => {
+test('an unconfirmed record that arrived keeps its link', async (t) => {
   const f = await linked(t)
   f.world.edit()
   f.fail = writes('capture', 'lost')
@@ -477,11 +586,16 @@ test('an unconfirmed record waits and is then sent unchanged', async (t) => {
   f.unreadable = [silent]
   const { held, failed } = await f.run('sync')
   assert.deepEqual([ids(held), failed], [[f.world.item], []])
-  assert.deepEqual((await f.run('status')).unconfirmed, [f.world.item])
   f.unreadable = []
-  const [receipt] = (await f.run('sync')).receipts
-  assert.deepEqual([receipt.id, receipt.created], [f.world.item, false])
-  assert.equal(f.of(f.world.item).length, 2)
+  assert.deepEqual((await f.run('sync')).receipts, [])
+  f.world.quietEdit()
+  assert.deepEqual(ids((await f.run('sync')).receipts), [f.world.item])
+  const [before, ...later] = f.of(f.world.item)
+  assert.equal(before.links.length, 1)
+  assert.deepEqual(
+    later.map((r) => r.links),
+    [before.links, before.links],
+  )
 })
 
 test('a link is left out only when its message is gone for certain', async (t) => {
@@ -692,13 +806,19 @@ test('a withdrawal and a new version can cross in both orders', async (t) => {
       const done = act === 'sync' ? await f.run('sync') : f.approve(...by(f))
       if (act === 'share') await assert.rejects(done, /withdraw/)
       f.fail = () => {}
-      const { withdrawn, unconfirmed, failed } = await f.run('status')
-      assert.deepEqual([ids(withdrawn), unconfirmed, failed], [[f.world.item], [], []])
+      const { withdrawn, undecided, unconfirmed, failed } = await f.run('status')
+      assert.deepEqual([unconfirmed, failed], [[], []])
+      // If the new version is there, somebody may have taken back only the older one.
+      const [listed, other] = left ? [undecided, withdrawn] : [withdrawn, undecided]
+      assert.deepEqual([ids(listed), other], [[f.world.item], []])
       assert.equal(f.of(f.world.item).length, left)
       if (left) {
         // The version that arrived is still there. Say how to take it back too.
-        const command = 'droidspace withdraw ' + hash(f.of(f.world.item)[0])
-        assert(withdrawn[0].reason.includes(command))
+        const at = [f.head.space, f.head.publisher, collection, hash(f.of(f.world.item)[0])]
+        const command = 'droidspace withdraw ' + hash(JSON.stringify(at))
+        assert(undecided[0].reason.includes(command))
+        assert.match(undecided[0].reason, /can't tell/)
+        assert.doesNotMatch(undecided[0].reason, /Somebody withdrew/)
         if (act === 'sync') assert(done.warning.includes(command))
       }
       f.world.quietEdit()
@@ -730,6 +850,11 @@ test('a record without an answer is not sent again after a withdrawal', async (t
     await f.run('sync')
     f.fail = () => {}
     f.withdraw(f.world.item)
+    // The second can still arrive for ten minutes.
+    if (how === 'down') {
+      assert.deepEqual(ids((await f.run('sync')).held), [f.world.item])
+      f.wait(1)
+    }
     const { receipts, withdrawn } = await f.run('sync')
     assert.deepEqual([receipts, ids(withdrawn)], [[], [f.world.item]])
     assert.deepEqual((await f.run('status')).unconfirmed, [])
@@ -780,71 +905,158 @@ test('an item whose first record was refused is not taken for a withdrawn one', 
   assert.equal((await f.run('sync')).receipts.length, f.world.count)
 })
 
-// The first write of the item gets no answer. If the app can't look after it either,
-// nobody can tell later whether the record arrived.
-const unanswered = async (t, how, blind, act = 'sync') => {
+// Readers learn from each report that this app shares by itself, and until when to
+// expect the next one.
+const every = async (t, hours, prepare = () => {}) => {
   const f = await fixture(t)
-  if (act === 'sync') await f.connect()
-  let sent
-  f.fail = ({ op, value, write }) => {
-    if (op !== 'capture' || itemOf(value) !== f.world.item) return
-    if (write) return ((sent = true), how)
-    if (sent && blind) return 'down'
-  }
-  if (act === 'sync') assert.deepEqual(ids((await f.run('sync')).failed), [f.world.item])
-  else await assert.rejects(f.approve(...by(f)), /No answer/)
-  f.fail = () => {}
-  if (act !== 'sync') await f.connect()
+  await prepare(f)
+  f.args = ['connect', f.world.selector, cid, ...(hours ? ['--every', hours] : [])]
+  await f.approve(...f.args)
+  f.name = (await f.source.open(f.world.selector)).name
   return f
 }
-test('a first record without an answer is not shared again once withdrawn', async (t) => {
-  for (const act of ['sync', 'share'])
-    for (const blind of [false, true])
-      for (const change of [() => {}, 'edit', 'reconnect']) {
-        const f = await unanswered(t, 'lost', blind, act)
-        assert.equal(f.of(f.world.item).length, 1, 'it arrived')
-        f.withdraw(f.world.item)
-        if (change === 'edit') f.world.edit()
-        if (change === 'reconnect') {
-          await f.run('disconnect')
-          await f.connect()
-        }
-        const { withdrawn, failed } = await f.run('sync')
-        assert.deepEqual([ids(withdrawn), failed], [[f.world.item], []])
-        assert.deepEqual(f.of(f.world.item), [])
-        const [{ reason }] = (await f.run('status')).withdrawn
-        const unsure = /withdrawn or never arrived.*can't tell/
-        assert.equal(unsure.test(reason), blind, reason)
-        assert.equal((await f.approve(...by(f))).created, true)
-        assert.deepEqual((await f.run('status')).withdrawn, [])
-      }
+const hold = ({ at, standing }) => (Date.parse(standing.until) - Date.parse(at)) / 3600000
+test('the review of connect says what reports will tell readers', async (t) => {
+  for (const [hours, held] of [
+    [undefined, 48],
+    ['1', 48],
+    ['24', 48],
+    ['30', 60],
+    ['168', 336],
+  ]) {
+    const f = await every(t, hours)
+    await f.run('disconnect')
+    const { reports, approval } = await f.run(...f.args)
+    assert.match(reports, /all readers that this app shares automatically/)
+    assert(reports.includes(held + ' hours') && reports.includes('"' + f.name + '"'))
+    // The approval covers the hours too.
+    const other = [...f.args.slice(0, 3), '--every', '100', '--approve', approval]
+    await assert.rejects(f.run(...other), /out of date/)
+    await f.run(...f.args, '--approve', approval)
+    await f.run('sync')
+    assert.equal(hold(f.reports.at(-1)), held)
+    assert.equal(f.reports.at(-1).standing.source, f.name)
+    const { nextReportBy } = await f.run('status')
+    assert.equal(nextReportBy, f.reports.at(-1).standing.until)
+  }
+  const f = await fixture(t)
+  for (const wrong of ['0', '169', '1.5', '-1', '1e1', 'daily', ''])
+    await assert.rejects(f.run('connect', f.world.selector, cid, '--every', wrong), /168/)
 })
-test('a first record that never arrived is tried again if the app could look', async (t) => {
-  for (const act of ['sync', 'share']) {
-    const f = await unanswered(t, 'down', false, act)
-    assert.deepEqual(f.of(f.world.item), [])
-    const { receipts, withdrawn } = await f.run('sync')
-    assert(ids(receipts).includes(f.world.item), act)
-    assert.deepEqual(withdrawn, [])
+test('a Droidspace that refuses such a report is found before the consent', async (t) => {
+  const f = await fixture(t)
+  f.fail = ({ op, value }) => (op === 'report' && value.standing ? 'refused' : undefined)
+  await assert.rejects(f.connect(), /Update Droidspace.*Refused by the test/)
+  assert.equal((await f.run('status')).connected, false)
+  f.fail = ({ op }) => (op === 'report' ? 'down' : undefined)
+  await assert.rejects(f.connect(), /^PortError: No answer|No answer/)
+})
+test('a choice that does not name the source keeps the name out of reports', async (t) => {
+  const quiet = presets.map(({ namesSource, ...preset }) => preset)
+  const before = presets.splice(0, presets.length, ...quiet)
+  t.after(() => presets.splice(0, presets.length, ...before))
+  const f = await every(t, '24')
+  await f.run('disconnect')
+  const preview = await f.run(...f.args)
+  assert.match(preview.reports, /choice doesn't let them name the source/)
+  assert(!preview.reports.includes(f.name))
+  await f.connect()
+  await f.run('sync')
+  assert.deepEqual(Object.keys(f.reports.at(-1).standing), ['until'])
+  assert(!JSON.stringify([f.reports, f.records]).includes(f.name))
+})
+test('a quiet app reports about once a day and is never overdue', async (t) => {
+  // Hours between runs, --every, the most reports in ten days, and how many minutes
+  // late every second run comes.
+  for (const [hours, given, most, late = 0] of [
+    [1, undefined, 11],
+    [24, undefined, 11],
+    [24, undefined, 11, -1],
+    [24, '24', 11, 1],
+    [30, '30', 9, -1],
+    [120, '120', 3, 1],
+  ]) {
+    const f = await every(t, given)
+    const { source } = f
+    const slow = async (...args) => (f.wait(0.05), source.list(...args))
+    f.source = { ...source, list: slow }
+    await f.run('sync')
+    f.source = source
+    // The first run has more to do, so its report is later than those of quiet runs.
+    let shift = 0.05
+    for (let run = 1; run * hours <= 240; run++) {
+      const until = Date.parse(f.reports.at(-1).standing.until)
+      const next = run % 2 ? late / 60 : 0
+      f.wait(hours + next - shift)
+      shift = next
+      await f.run('sync')
+      assert(Date.parse(f.now()) < until, hours + ' hours apart, run ' + run)
+    }
+    const count = f.reports.length
+    assert(count > 2 && count <= most, hours + ' hours apart: ' + count + ' reports')
+    assert.equal(f.records.length, f.world.count, 'nothing is shared again')
   }
 })
-test('if the app could not look, a first record that never arrived waits', async (t) => {
-  for (const act of ['sync', 'share']) {
-    const f = await unanswered(t, 'down', true, act)
-    assert.deepEqual(ids((await f.run('sync')).withdrawn), [f.world.item])
-    const [{ reason }] = (await f.run('status')).withdrawn
-    assert.match(reason, /withdrawn or never arrived.*can't tell/)
-    assert.equal(f.reports.at(-1).failed, 0)
-    assert.equal((await f.approve(...by(f))).created, true)
-    f.world.quietEdit()
-    assert.deepEqual(ids((await f.run('sync')).receipts), [f.world.item])
-  }
+test('a refused report gives its reason and is made by a later run', async (t) => {
+  const f = await connected(t)
+  f.fail = ({ op }) => (op === 'report' ? 'refused' : undefined)
+  assert.match((await f.run('sync')).warning, /report was refused: Refused by the test/)
+  f.fail = () => {}
+  assert.equal((await f.run('sync')).warning, undefined)
+  assert.equal(f.reports.length, 1)
 })
-test('a first record that arrived unseen is confirmed by the next run', async (t) => {
-  for (const blind of [false, true]) {
-    const f = await unanswered(t, 'lost', blind)
-    const [receipt] = (await f.run('sync')).receipts
-    assert.deepEqual([receipt.id, receipt.created], [f.world.item, false])
-    assert.equal(f.of(f.world.item).length, 1)
-  }
+test('a renewal without an answer is made again by the next run', async (t) => {
+  const f = await every(t)
+  await f.run('sync')
+  const { nextReportBy } = await f.run('status')
+  f.wait(30)
+  f.fail = writes('report', 'down')
+  assert.match((await f.run('sync')).warning, /report/)
+  assert.equal((await f.run('status')).nextReportBy, nextReportBy, 'still what they know')
+  f.fail = () => {}
+  await f.run('sync')
+  assert.equal(f.reports.length, 2)
+  assert.equal(hold(f.reports.at(-1)), 48)
+  await f.run('sync')
+  assert.equal(f.reports.length, 2)
+})
+test('only a run says that sharing goes on', async (t) => {
+  const f = await every(t)
+  await f.run('sync')
+  f.world.edit()
+  await f.approve(...by(f))
+  assert.equal(f.reports.length, 1, 'a share by hand reports nothing')
+  // A run that stops before the consent is checked, here at a renamed source.
+  f.wait(100)
+  f.world.rename()
+  await assert.rejects(f.run('sync'), /changed/)
+  assert.equal(f.reports.length, 1)
+  await f.run('disconnect')
+  assert.equal(f.reports.at(-1).stopped, true)
+  assert(!('standing' in f.reports.at(-1)))
+})
+test('a consent from before this says nothing new, and status tells how to', async (t) => {
+  const f = await every(t)
+  const state = f.store.load()
+  delete state.grant.standing
+  f.store.save(state)
+  assert.match((await f.run('status')).notice, /disconnect.*connect/)
+  await f.run('sync')
+  f.wait(100)
+  await f.run('sync')
+  assert.equal(f.reports.length, 1)
+  assert(!('standing' in f.reports[0]))
+  await f.run('disconnect')
+  await f.approve(...f.args)
+  assert.deepEqual((await f.run('sync')).receipts, [], 'nothing is shared again')
+  assert(f.reports.at(-1).standing)
+  assert.equal((await f.run('status')).notice, undefined)
+})
+test('a name is fit for a report, or left out', () => {
+  assert.equal(named({ name: ' Ferry\n\u200bstops ' }), 'Ferry stops')
+  assert.equal(named({ name: 'é'.repeat(101) }), 'é'.repeat(100))
+  assert.equal(named({ name: 'x' + '😀'.repeat(60) }), 'x' + '😀'.repeat(49))
+  assert.equal(named({ name: 'x'.repeat(199) + ' y' }), 'x'.repeat(199))
+  assert.equal(named({ name: 'a\ud800' }).isWellFormed(), true)
+  for (const name of [undefined, 7, '', '\n']) assert.equal(named({ name }), undefined)
 })

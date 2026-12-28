@@ -4,7 +4,8 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import { cidForLex } from '@atproto/lex-cbor'
 import { isValidDid, SpaceRef } from '@atproto/syntax'
-import { identity, reconstruct, ref } from './model.mjs'
+import { incomplete } from './left-out.mjs'
+import { hasCut, identity, reconstruct, ref } from './model.mjs'
 import { supported } from './namespace.mjs'
 import { pin } from './wire.mjs'
 
@@ -138,9 +139,14 @@ export async function archive(args, account, config, options = {}) {
     const path = await destination(file)
     // snapshot() performs fresh private policy, roster and read checks on
     // both invocations. Never serialize the session or local collaboration state.
-    const { snapshot, revisions, omitted = 0 } = await account.open(space).snapshot()
+    const state = await account.open(space).snapshot()
+    const { snapshot, revisions } = state
     check(snapshot.space === space)
-    const records = snapshot.records.map((row) => ({
+    // This format has no place for a revision that isn't there, so nobody could verify
+    // a record that names one.
+    const complete = snapshot.records.filter((row) => !hasCut(row.value))
+    const omitted = (state.omitted ?? 0) + snapshot.records.length - complete.length
+    const records = complete.map((row) => ({
       ...row,
       cid: revisions.get(identity(ref(space, row))),
     }))
@@ -156,6 +162,7 @@ export async function archive(args, account, config, options = {}) {
       space,
       path,
       omitted,
+      ...incomplete(state),
       records: records.length,
       gaps: history.gaps.length,
       uncheckedCids: history.unchecked.length,

@@ -3,7 +3,7 @@ import { connect } from './transport.mjs'
 import { canPublish, restore } from './profile.mjs'
 import { collectionsFor } from './namespace.mjs'
 import { identity, recordId, reconstruct, ref } from './model.mjs'
-import { absent } from './left-out.mjs'
+import { formerWriters, requireKey } from './left-out.mjs'
 import { UsageError } from './refusal.mjs'
 
 const maxTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
@@ -14,6 +14,41 @@ const maxTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
  * @typedef {{ current(): { endpoint: string, token: string } | undefined,
  *   confirmed(): void, refused(): void }} Registration
  */
+
+/**
+ * Whether this account already shared this very exchange under its keys. Anything else
+ * that has one of them is refused. A preview asks this too, and `append` asks it again.
+ * @param {{ threadKey: string, turnKey: string, prompt: string, reply: string }} exchange
+ */
+export function alreadyShared(view, { space, repo }, exchange) {
+  const { threadKey, turnKey, prompt, reply } = exchange
+  const [threads, messages] = collectionsFor(space)
+  const thread = { space, repo, collection: threads, rkey: threadKey }
+  const question = { space, repo, collection: messages, rkey: turnKey + ':q' }
+  const response = { ...question, rkey: turnKey + ':r' }
+  // A record of ours that is left out still holds its key.
+  for (const own of [thread, question, response])
+    requireKey(view, { id: recordId(own), repo })
+  const under = (target) =>
+    view.snapshot.records.find((row) => identity(ref(space, row)) === identity(target))
+      ?.value
+  const [prior, answer] = [under(question), under(response)]
+  if (!prior && !answer) return false
+  if (
+    prior?.text === prompt &&
+    answer?.text === reply &&
+    prior?.speaker === 'user' &&
+    answer?.speaker === 'assistant' &&
+    identity(prior.thread) === identity(thread) &&
+    identity(answer.thread) === identity(thread) &&
+    answer.replyTo &&
+    identity(answer.replyTo) === identity(question)
+  )
+    return true
+  throw new UsageError(
+    'Turn key already used for another exchange. Nothing was shared. Choose a new turn key.',
+  )
+}
 
 // A trusted binding is chosen locally. No remote record supplies a bb thread ID.
 /** @param {Registration} [registration] */
@@ -26,7 +61,7 @@ export function bindProject(
   const [threads, messages] = collectionsFor(space)
   const repo = connection.did
   const api = connection.open(space, cache, registration)
-  const state = () => api.snapshot()
+  const state = (options = undefined) => api.snapshot(undefined, options)
   return {
     did: repo,
     space,
@@ -34,6 +69,7 @@ export function bindProject(
     members: api.members,
     registration: api.registration,
     publish: api.publish,
+    requireRoom: api.requireRoom,
     grant: api.grant,
     remove: api.remove,
     close: () => connection.close?.(),
@@ -53,11 +89,16 @@ export function bindProject(
     }),
     /** @param {{threadKey: string, turnKeys: string[]}} [probe] */
     async history(probe = undefined) {
-      const { snapshot, omitted, unavailable, discovery } = await api.snapshot(probe)
+      const result = await api.snapshot(probe)
+      const { snapshot, omitted, excluded = [], discovery } = result
+      // Those who can answer later. Reading again soon doesn't get this account listed.
+      const lasting = excluded.some((row) => !row.collection && row.reason === 'unlisted')
+      const unavailable = (result.unavailable ?? 0) - (lasting ? 1 : 0)
       return {
         ...snapshot,
         ...(omitted && { omitted }),
         ...(unavailable && { unavailable }),
+        ...formerWriters(result),
         ...(discovery && { discovery }),
       }
     },
@@ -91,7 +132,7 @@ export function bindProject(
           replyCreatedAt < promptCreatedAt)
       )
         throw Error('Invalid exchange timestamps')
-      const view = await state()
+      const view = await state({ own: true })
       const { snapshot, revisions } = view
       const index = new Map(
         snapshot.records.map((row) => [identity(ref(space, row)), row.value]),
@@ -103,27 +144,8 @@ export function bindProject(
       if (!unchanged(revisions)) throw Error('Thread changed since preview')
       const question = { space, repo, collection: messages, rkey: turnKey + ':q' }
       const response = { ...question, rkey: turnKey + ':r' }
-      // A record of ours that is left out still holds its key.
-      for (const own of [thread, question, response]) {
-        const reason = absent(view, { id: recordId(own), repo })
-        if (reason) throw reason
-      }
-      const prior = index.get(identity(question)),
-        answer = index.get(identity(response))
-      if (prior || answer) {
-        if (
-          prior?.text === prompt &&
-          answer?.text === reply &&
-          prior?.speaker === 'user' &&
-          answer?.speaker === 'assistant' &&
-          identity(prior.thread) === identity(thread) &&
-          identity(answer.thread) === identity(thread) &&
-          answer.replyTo &&
-          identity(answer.replyTo) === identity(question)
-        )
-          return { created: false, thread, question, response }
-        throw new UsageError('Turn key already used for another exchange')
-      }
+      if (alreadyShared(view, { space, repo }, { threadKey, turnKey, prompt, reply }))
+        return { created: false, thread, question, response }
       const createdAt = new Date(timed ? promptCreatedAt : Date.now()).toISOString()
       const rows = []
       if (!index.has(identity(thread)))

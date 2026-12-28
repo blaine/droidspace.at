@@ -5,13 +5,17 @@ import { identityService, publicOrigin } from './oauth.mjs'
 import { links } from './link.mjs'
 import { handoff } from './handoff.mjs'
 import { createRelay } from './relay.mjs'
+import { acceptsGzip, partlyZipped, zipper } from './zip.mjs'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { normalizeAndEnsureValidHandle, SpaceRef } from '@atproto/syntax'
 import { recordId } from '../src/collaboration.mjs'
-import { leftOut } from '../src/left-out.mjs'
-import { identity, reconstruct, ref } from '../src/model.mjs'
+import { limitReached } from '../src/agent-text.mjs'
+import { forPeople, incomplete, leftOut } from '../src/left-out.mjs'
+import { tooMany } from '../src/limit.mjs'
+import { SpaceStopped } from '../src/room.mjs'
+import { builtinLens, identity, reconstruct, ref } from '../src/model.mjs'
 import { command } from '../src/commands.mjs'
 import { memory, memoryAndState, quoteMemory } from '../src/memory.mjs'
 import { loadLenses } from '../src/lenses.mjs'
@@ -27,6 +31,13 @@ class RequestError extends Error {
     super(message)
     this.status = status
   }
+}
+// Neither says anything about access, and a refresh would get the same answer. Only waiting
+// helps with a busy server, and only the owner can help if a Space has stopped.
+function noRefresh(error, next = '') {
+  if (error instanceof SpaceStopped) return new RequestError(503, error.message)
+  const limited = tooMany(error)
+  return limited && new RequestError(503, limitReached(limited) + next)
 }
 function requireThat(ok, status = 400, message = 'Check the supplied values.') {
   if (!ok) throw new RequestError(status, message)
@@ -44,6 +55,33 @@ function exact(data, ...keys) {
 function json(res, data, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(data))
+}
+// One read in two lines: what a page needs at once, and the rest. On a slow line, nobody
+// has to wait for all of it. With `zip`, the messages are compressed, and nothing else: how
+// well a text compresses tells what stands beside it, and anybody who comments where an
+// app reads can choose a part of the rest.
+async function inTwo({ items, ...first }, rest, zip) {
+  const start = JSON.stringify(first).slice(0, -1) + ',"items":'
+  const parts = [
+    { text: start },
+    { text: JSON.stringify(items), zip },
+    { text: '}\n' },
+    { text: JSON.stringify(rest) + '\n' },
+  ]
+  const [head, messages, end, last] = zip
+    ? await partlyZipped(parts)
+    : parts.map(({ text }) => text)
+  return (res) => {
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      Vary: 'Accept-Encoding',
+      // A proxy that compressed it as a whole would mix what is kept apart here.
+      'Cache-Control': 'no-store, no-transform',
+      ...(zip && { 'Content-Encoding': 'gzip' }),
+    })
+    for (const part of [head, messages, end]) res.write(part)
+    res.end(last)
+  }
 }
 function redirect(res, path) {
   res.writeHead(303, { location: path })
@@ -76,6 +114,7 @@ const files = new Map([
   ['/explorer.js', ['explorer.js', 'text/javascript']],
   ['/explorer.css', ['explorer.css', 'text/css']],
   ['/history.js', ['history.js', 'text/javascript']],
+  ['/removal.js', ['removal.js', 'text/javascript']],
   ['/landscape.js', ['../../src/landscape.mjs', 'text/javascript']],
   ['/src/recall.mjs', ['../../src/recall.mjs', 'text/javascript']],
   ['/history.css', ['history.css', 'text/css']],
@@ -83,6 +122,8 @@ const files = new Map([
   ['/connect.js', ['connect.js', 'text/javascript']],
   ['/app.js', ['app.js', 'text/javascript']],
 ])
+// The same for everyone, so each is compressed only once.
+const zipFile = zipper()
 const operations = new Set([
   '/api/transfer',
   '/api/select',
@@ -91,7 +132,6 @@ const operations = new Set([
   '/api/accept',
   '/api/continue',
   '/api/history',
-  '/api/memory',
   '/api/quote',
   '/api/sources',
   '/api/integrations',
@@ -139,7 +179,8 @@ function guestAudience(config, members) {
 
 // Project only validated records. Resolve references within this single read,
 // using the same Space-scoped IDs and revision pins as the CLI.
-function browserHistory(view, space, members) {
+function browserHistory(view, space, members, resources) {
+  const made = new Map(resources.map((r) => [r.id, r]))
   const { snapshot, revisions, omitted = 0 } = view
   requireThat(snapshot.space === space, 502, 'Unexpected Space.')
   const { records, gaps } = reconstruct(snapshot)
@@ -151,8 +192,14 @@ function browserHistory(view, space, members) {
     }),
   )
   const resolve = (target) => ids.get(identity(target)) ?? null
+  // Only what messages say. inTwo() compresses this together, so nothing that an app shared
+  // may stand in it, not even a title or a count beside a message.
   const items = records.map((row) => {
     const target = ref(space, row)
+    const changed = made
+      .get(recordId(target))
+      ?.relations.filter((edge) => edge.changed)
+      .map(({ status, ...edge }) => edge)
     const revision = revisions.get(identity(target))
     requireThat(
       writers.has(row.repo) && typeof revision === 'string' && revision.length,
@@ -186,12 +233,17 @@ function browserHistory(view, space, members) {
       threadId: thread && resolve(thread),
       replyToId: replyTo && resolve(replyTo),
       citationIds: (citations ?? []).map(resolve),
+      ...(changed?.length && { changedSources: changed }),
+      // With these, the page makes the same resource of it as src/memory.mjs.
+      citation: made.get(resolve(target))?.passages[0].citation,
+      followups: made.get(resolve(target))?.followups,
     }
   })
   return {
     untrusted: true,
     items,
     omitted,
+    ...forPeople(incomplete(view)),
     leftOut: leftOut(view),
     gaps: gaps.length,
   }
@@ -358,7 +410,6 @@ export function createConsole({
           lateSetups.set(s.id, { choices, until: until + 10 * minute })
         s.pending = null
       }
-      if (s.review?.until <= clock()) s.review = null
       if (s.sourceReview?.until <= clock()) s.sourceReview = null
       if (s.until <= clock() && !s.busy) void drop(s).catch(() => {})
     }
@@ -500,8 +551,12 @@ export function createConsole({
         res.setHeader('Cross-Origin-Opener-Policy', 'unsafe-none')
       }
       const page = await readFile(new URL('./ui/' + file, import.meta.url))
-      res.writeHead(200, { 'Content-Type': mime + '; charset=utf-8' })
-      return res.end(page)
+      res.setHeader('Content-Type', mime + '; charset=utf-8')
+      res.setHeader('Vary', 'Accept-Encoding')
+      if (!acceptsGzip(req.headers['accept-encoding'])) return res.end(page)
+      const zipped = await zipFile(path, page)
+      res.setHeader('Content-Encoding', 'gzip')
+      return res.end(zipped)
     }
     if (read && hosted && path.startsWith('/oauth/client/')) {
       const metadata = oauth.metadata(url)
@@ -622,9 +677,7 @@ export function createConsole({
     requireThat(s && s.until > clock(), 401, 'Session expired. Refresh the page.')
     const principal = s.principal
     requireThat(!s.busy, 409, 'Another operation is in progress. Refresh and try again.')
-    const browsing = ['/api/history', '/api/memory', '/api/quote', '/api/access'].includes(
-      path,
-    )
+    const browsing = ['/api/history', '/api/quote', '/api/access'].includes(path)
     // The page repeats this read by itself, so it must not make any other request
     // fail, least of all the access check of an open history.
     const listing = path === '/api/sources'
@@ -707,6 +760,7 @@ export function createConsole({
               err?.error === 'SpaceNotFound'
             s.reauthorize = !info.missing
             info.problem =
+              noRefresh(err)?.message ??
               'Cannot verify access. Check the project, your membership and PDS availability.'
           }
         }
@@ -867,42 +921,65 @@ export function createConsole({
           )
         checkSession()
         const { space } = config
-        let result
+        let result, send
         try {
           if (hosted) await verifyService(principal, s.service)
-          const project = account.open(space)
+          const opened = account.open(space)
+          // For a person who sees what is missing. Without this, a limit on their own
+          // records would hide everyone else's too.
+          const partial = { partial: true }
+          const project = {
+            members: opened.members,
+            snapshotWithMembers: () => opened.snapshotWithMembers(partial),
+            snapshotWithCollections: (schemas, discover) =>
+              opened.snapshotWithCollections(schemas, discover, partial),
+          }
           const members = (await project.members()).map(({ did, read, write }) => ({
             did,
             read,
             write,
           }))
           requireThat(members.some((m) => m.did === principal && m.read === true))
-          if (s.invited && (!s.accepted || s.accepted !== guestAudience(config, members))) {
+          const audience = s.invited && guestAudience(config, members)
+          if (s.invited && (!s.accepted || s.accepted !== audience)) {
             s.accepted = null
+            // Without an audience, this is not the account that was invited.
+            requireThat(audience, 403, 'Cannot verify project access.')
             throw new RequestError(
               409,
-              'Review the current audience before opening history.',
+              'Refresh the page and review the audience before opening history.',
             )
           }
           checkSession()
           result = { reader: principal, space, members }
-          if (path === '/api/memory' || path === '/api/quote') {
-            // The projection and audience must describe the same read. No
-            // client parameter can choose a Space, lens file or source URL.
-            const lenses = lensFile ? await loadLenses(lensFile) : []
+          if (path === '/api/quote' || path === '/api/history') {
+            // The records, what is made of them and the audience must be of the same read.
+            // The access check above may have seen an earlier revision. No client
+            // parameter can choose a Space, lens file or source URL.
             const roster = (list) =>
               JSON.stringify(list.map((m) => [m.did, m.read, m.write]).sort())
+            let allRead = false
             const checkRead = (verified) => {
               checkSession()
+              // Whoever can write messages has read them all, so their size is no news.
+              allRead = verified.every((m) => !m.write || m.read)
+              const reviewed =
+                !s.invited || (s.accepted && s.accepted === guestAudience(config, verified))
+              if (!reviewed) s.accepted = null
               requireThat(
-                roster(verified) === roster(members) &&
-                  (!s.invited || s.accepted === guestAudience(config, verified)),
+                reviewed,
                 403,
-                'Audience changed. Refresh the project before opening memory.',
+                'Review the current audience before opening history.',
+              )
+              requireThat(
+                roster(verified) === roster(members),
+                403,
+                'Audience changed. Refresh the project before opening it.',
               )
               requireThat(verified.some((m) => m.did === principal && m.read))
             }
             if (path === '/api/quote') {
+              const lenses = lensFile ? await loadLenses(lensFile) : []
               // The tab resolves every other citation from its own snapshot. Say
               // only what that can't: the owner's choice holds this passage back.
               const checked = {
@@ -912,55 +989,61 @@ export function createConsole({
                   return read
                 },
               }
-              const { hit } = await quoteMemory(checked, space, lenses, data.citation)
+              const { hit, view } = await quoteMemory(checked, space, lenses, data.citation)
               const { heldBack, resource } = hit ?? {}
               result.found = heldBack ? { id: resource.id, heldBack } : null
+              if (view) Object.assign(result, forPeople({ incomplete: view.incomplete }))
               checkSession()
               return json(res, result)
             }
-            const view = await memory(project, space, lenses, checkRead)
-            const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
-            requireThat(view.resources.every((r) => writers.has(r.ref.repo)))
-            Object.assign(result, view)
-          } else if (path === '/api/history') {
-            // Compare the roster verified by the history read itself. The
-            // separate access check above may have seen an earlier revision.
-            const checkAudience = (verified) => {
-              checkSession()
-              if (
-                s.invited &&
-                (!s.accepted || s.accepted !== guestAudience(config, verified))
-              ) {
-                s.accepted = null
-                throw new RequestError(
-                  403,
-                  'Review the current audience before opening history.',
-                )
-              }
-            }
-            let state,
+            let read,
               shared = null
             try {
               const lenses = lensFile ? await loadLenses(lensFile) : []
-              const read = await memoryAndState(project, space, lenses, checkAudience)
-              state = read.state
+              read = await memoryAndState(project, space, lenses, checkRead)
               shared = sharedRecords(read.view)
             } catch (error) {
               // Messages stay readable if the apps' records are too large or
-              // cannot be mapped. The page then makes no claim about them.
+              // cannot be mapped. The page then says that a search lacks them.
               checkSession()
-              if (error instanceof RequestError) throw error
-              const read = await project.snapshotWithMembers()
-              checkAudience(read.members)
-              state = read.result
+              // The same read again would only meet the same limit.
+              if (error instanceof RequestError || noRefresh(error)) throw error
+              const { result, members } = await project.snapshotWithMembers()
+              const messages = { result, members, additional: [], invalid: 0 }
+              const only = { snapshotWithCollections: async () => messages }
+              read = await memoryAndState(only, space, [], checkRead)
             }
+            const { view, cited, state } = read
+            const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
+            requireThat(view.resources.every((r) => writers.has(r.ref.repo)))
+            const { resources, catalog, apps, ...memory } = view
+            const pairs = cited().map((c) => ({
+              message: c.message,
+              resource: c.resource.id,
+            }))
             checkSession()
-            Object.assign(result, browserHistory(state, space, members), { shared })
+            Object.assign(result, browserHistory(state, space, members, resources), {
+              shared,
+              lens: builtinLens('droidspace'),
+              memory: forPeople(memory),
+            })
+            const more = {
+              resources: resources.filter((r) => r.source !== 'droidspace'),
+              cited: pairs,
+              catalog,
+              apps,
+            }
+            const zip = allRead && acceptsGzip(req.headers['accept-encoding'])
+            send = await inTwo(result, more, zip)
           }
         } catch (error) {
           checkSession()
           if (s.invited) s.accepted = null
-          if (error instanceof RequestError && error.status === 403) throw error
+          if (error instanceof RequestError && [403, 409].includes(error.status))
+            throw error
+          const review = ' After that, refresh the page and review the audience again.'
+          const busy = noRefresh(error, s.invited ? review : '')
+          if (busy) throw busy
           if (result)
             throw new RequestError(502, 'History unavailable. Refresh to check access.')
           throw new RequestError(
@@ -969,7 +1052,7 @@ export function createConsole({
           )
         }
         checkSession()
-        return json(res, result)
+        return send ? send(res) : json(res, result)
       }
       if (path === '/api/switch') {
         exact(data)
@@ -1170,7 +1253,9 @@ export function createConsole({
           exact(data, 'action', 'space')
           result = integrations ? await integrations.list(space) : { sources: [] }
           if (SpaceRef.parse(space).spaceType === namespace) {
-            result.apps = await appCommand(account, config, ['list'])
+            result.apps = await appCommand(account, config, ['list']).catch((error) => {
+              throw noRefresh(error) ?? error
+            })
             if (result.apps.installations.some((app) => !app.report)) {
               // The list is complete without the count.
               const view = await Promise.resolve(lensFile ? loadLenses(lensFile) : [])
@@ -1271,8 +1356,8 @@ export function createConsole({
         }
         requireThat(did !== account.did, 400, 'The owner always has access.')
         const args = data.access === 'none' ? ['remove', did] : ['grant', did, data.access]
-        const preview = await act(...args)
-        s.review = { approval: preview.approval, args, until: clock() + 2 * minute }
+        const preview = await command(args, account, config, { whole: true })
+        s.review = { approval: preview.approval, args, until: clock() + 10 * minute }
         let handle
         if (hosted && oauth.resolve) {
           try {
@@ -1298,10 +1383,11 @@ export function createConsole({
         exact(data, 'approval')
         const review = s.review
         s.review = null
+        requireThat(data.approval === review?.approval, 409, 'Review the change again.')
         requireThat(
-          review && review.until > clock() && data.approval === review.approval,
+          review.until > clock(),
           409,
-          'Review the change again.',
+          'Nothing was changed. This review was open for too long. Open it again.',
         )
         try {
           const [operation, did, role] = review.args
@@ -1347,8 +1433,9 @@ export function createConsole({
       res.setHeader('Referrer-Policy', 'no-referrer')
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
       if (hosted) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
-      handle(req, res).catch((error) => {
+      handle(req, res).catch((caught) => {
         if (res.headersSent) return res.destroy()
+        const error = caught instanceof SpaceStopped ? noRefresh(caught) : caught
         if (error instanceof IntegrationError)
           return json(res, { error: error.message }, 409)
         if (error instanceof RequestError)

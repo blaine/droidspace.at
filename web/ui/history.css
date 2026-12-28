@@ -27,3 +27,9 @@
   color: var(--accent);
   font-size: 1rem;
 }
+.ds-history-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}

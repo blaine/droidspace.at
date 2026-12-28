@@ -5,7 +5,7 @@ import {
   collectionsFor,
 } from './namespace.mjs'
 import { l } from '@atproto/lex-schema'
-import { identity, reconstruct } from './model.mjs'
+import { cut, edges, identity, isCut, reconstruct } from './model.mjs'
 
 const string = l.string()
 const reference = {
@@ -58,15 +58,12 @@ function schemaFor(type) {
 // revision to silently repair a stale reference at send time.
 export function pin(value, revisions) {
   const result = structuredClone(value)
-  for (const target of edges(result)) {
+  for (const { target } of edges(result)) {
     const cid = revisions.get(identity(target))
     if (!cid || target.cid) throw Error('Expected reviewed revision')
     target.cid = cid
   }
   return result
-}
-function edges(value) {
-  return [...(value.citations ?? []), ...(value.replyTo ? [value.replyTo] : [])]
 }
 
 // Find the records that cannot be shown beside the rest. A record is judged by
@@ -93,7 +90,8 @@ function unusable(space, records) {
 }
 
 // The local tools expect logical references. Project to that format only
-// after checking every historical edge against this authorized snapshot.
+// after checking every historical edge against this authorized snapshot. An edge
+// to a revision that isn't there any more is cut, and its record stays.
 // Records that fail are left out and listed. A publication reads the same view
 // with its new records in it, and requires those and their targets to be there.
 export async function readProject(client, { signal } = {}) {
@@ -120,10 +118,12 @@ export async function readProject(client, { signal } = {}) {
     else omitted.set(id, 'invalid')
   }
   for (const row of records) {
-    for (const target of edges(row.value)) {
+    for (const { target } of edges(row.value)) {
       const actual = revisions.get(identity(target))
-      if (!cidString.matches(target.cid) || (actual && actual !== target.cid))
-        omitted.set(identity({ space, ...row }), 'revision')
+      // Only this reader cuts, never whoever wrote the record.
+      if (!cidString.matches(target.cid) || isCut(target))
+        omitted.set(identity({ space, ...row }), 'invalid')
+      else if (actual && actual !== target.cid) Object.assign(target, cut(target))
       delete target.cid
     }
   }

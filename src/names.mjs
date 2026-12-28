@@ -16,6 +16,18 @@ export async function names(resolve, dids) {
   )
   return Object.fromEntries(found.filter(Boolean))
 }
+// The accounts that shared something in an answer, each once.
+export function sharers(answer) {
+  const found = new Set()
+  const visit = (value) => {
+    if (!value || typeof value !== 'object') return
+    for (const [key, child] of Object.entries(value))
+      if (key === 'sharedBy' && typeof child === 'string') found.add(child)
+      else visit(child)
+  }
+  visit(answer)
+  return [...found]
+}
 // For a preview, beside its DIDs and outside its approval.
 export async function named(resolve, dids) {
   const found = await names(resolve, dids)

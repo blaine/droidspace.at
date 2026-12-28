@@ -70,8 +70,10 @@ test('the port sends JSON, hides the environment and reads the exit code', async
 const input = require('node:fs').readFileSync(0, 'utf8')
 const args = process.argv.slice(2)
 if (args[2] === 'fail') {
-  console.error('Because.\\u001b[2J')
-  process.exit(Number(args[3]))
+  console.error('Warning: /private/none.pem\\n' + (args[5] ?? ''))
+  if (args[4]) console.log(args[4])
+  process.exitCode = Number(args[3])
+  return
 }
 if (args[2] === 'garbled') console.log('{')
 else console.log(JSON.stringify({ args, input, secret: process.env.SOURCE_TOKEN ?? null }))
@@ -87,14 +89,38 @@ else console.log(JSON.stringify({ args, input, secret: process.env.SOURCE_TOKEN 
     secret: null,
   })
   const failure = (...args) => call(args).then(assert.fail, (e) => e)
-  const refused = await failure('fail', '2')
+  const marked = JSON.stringify({ refused: 'Because.\u001b[2J' })
+  const refused = await failure('fail', '2', marked)
   assert.deepEqual([refused.refused, refused.message], [true, 'Because. [2J'])
-  const unknown = await failure('fail', '1')
+  const unknown = await failure('fail', '1', marked)
   assert.deepEqual([unknown.refused, unknown.withdrawn], [false, false])
+  assert.doesNotMatch(unknown.message, /Because/)
   const gone = await failure('fail', '3')
   assert.deepEqual([gone.refused, gone.withdrawn, gone.left], [false, true, false])
-  const left = await failure('fail', '4')
+  assert.match(gone.message, /was withdrawn/)
+  const id = '0123abcd'.repeat(8)
+  const left = await failure(
+    'fail',
+    '4',
+    '',
+    `its writer runs droidspace withdraw ${id} with`,
+  )
   assert.deepEqual([left.refused, left.withdrawn, left.left], [false, true, true])
+  assert(left.message.includes('droidspace withdraw ' + id), left.message)
+  assert.match(left.message, /can't tell whether somebody withdrew the item/)
+  const busy = await failure('fail', '5', '', 'Wait about 4 minutes, then repeat this.')
+  assert.match(busy.message, /no more requests for now.*Wait about 4 minutes/)
+  assert.match((await failure('fail', '5')).message, /Wait a few minutes/)
+  // An older Droidspace marks nothing. Its other output can have a path of this computer.
+  const older = [await failure('fail', '2')]
+  for (const out of ['{', 'null', '[]', '{"refused":7}'])
+    older.push(await failure('fail', '2', out))
+  for (const e of older) {
+    assert.equal(e.refused, true)
+    assert.match(e.message, /refused.*no reason/)
+  }
+  for (const e of [refused, unknown, gone, left, busy, ...older])
+    assert.doesNotMatch(e.message, /private|Warning/)
   assert.equal((await failure('garbled')).refused, false)
   const missing = port('worker', { ...env, DROIDSPACE_CLI: file + '-none' })
   await assert.rejects(missing(['whoami']), /DROIDSPACE_CLI/)

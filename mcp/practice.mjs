@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process'
 import { isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { ProfileError } from '../src/profile.mjs'
-import { refusal, retryable, UsageError } from '../src/refusal.mjs'
+import { NoCitation, refusal, retryable, UnknownKind, UsageError } from '../src/refusal.mjs'
 import { answer } from './server.mjs'
 
 const [reader] = process.argv.slice(2)
@@ -27,7 +27,12 @@ function failure({ code, stderr = '' }) {
   if (text === 'This practice Space has stopped.') return new ProfileError(text)
   const known = [1, 2].includes(code) && /^[^\n]+$/.test(text)
   const general = /^(Request failed|Space unavailable)\./.test(text)
-  const error = known && !general ? new UsageError(text) : Error('Practice command failed')
+  const Known = /Nothing was listed, because there is no kind /.test(text)
+    ? UnknownKind
+    : /"dsc1_\S+" (is cut short|isn't a citation)/.test(text)
+      ? NoCitation
+      : UsageError
+  const error = known && !general ? new Known(text) : Error('Practice command failed')
   return code === 2 ? refusal(error) : retryable(error)
 }
 await answer(async ([name, ...rest]) => {

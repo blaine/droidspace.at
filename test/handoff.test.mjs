@@ -211,6 +211,9 @@ test('a repeated handoff gives the one that is there, and writes nothing', async
           assert.match(notice, /already published.*Nothing new was written/)
         }
         await settle()
+        // Nobody has to open the record to cite it.
+        const { passage, resource } = await reader(['quote', sent.citation])
+        assert.deepEqual([passage.text, resource.id], [text, sent.id])
         assert.equal(await total(), before)
         assert.equal((await reader(['handoff', 'check', sent.id])).text, text)
         // Other words are another handoff, and not under the old approval.

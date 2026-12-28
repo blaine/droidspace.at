@@ -9,11 +9,8 @@ import {
   resolveMirrors,
 } from './mirrors.ts'
 import { collectionsFor } from '../src/namespace.mjs'
-import { conversationActions, request } from './actions.ts'
+import { conversationActions, request, Stopped } from './actions.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { createSafeFetch } from '@atproto-labs/fetch-node'
-import { createIdentityResolver } from '@atproto-labs/identity-resolver'
-import { createHandleResolverNode } from '@atproto-labs/handle-resolver-node'
 import { pairing, pairContract } from './pair.ts'
 import { loginTarget, pairedConsole } from '../src/profile.mjs'
 import { consoleRequest, quickUpdates } from '../src/updates.mjs'
@@ -21,13 +18,16 @@ import { invitations, invitation, result as invitationResult } from './invite.ts
 import { defineRpcContract, type BbPluginApi } from '@get-bb/plugin-sdk'
 import { z } from 'zod'
 import { beginRepair } from '../src/repair.mjs'
-import { bounded } from '../src/bounded.mjs'
 import { build } from '../src/build.mjs'
 import { openProject } from '../src/client.mjs'
+import { identityLookup } from '../src/identities.mjs'
 import { cacheKey, snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
+import { mayHaveWritten } from '../src/refusal.mjs'
+import { noRoom, SpaceStopped } from '../src/room.mjs'
 import {
   groups,
+  pauses,
   sharedKey,
   destination as scope,
   type Client,
@@ -51,46 +51,86 @@ const policy = z.strictObject({
 })
 const target = z.object({ connectionId: str, space: str, did: str })
 const shortcut = z.object({ id: str, space: str, identifier: str })
+// By account ID. A name that can't be looked up is empty, and the panel then shows the ID.
+const handles = z.record(str, z.string())
 const review = z.object({
   manage: z.boolean().optional(),
   token: str,
   readers: z.array(str),
   writer: z.boolean(),
-  handles: z.record(str, str),
+  handles,
 })
+const widened = z.object({ id: str, at: z.number() })
+const turnedOnGroups = z.array(
+  z.object({
+    projectId: str,
+    space: str,
+    did: str,
+    name: str,
+    sectionId: str,
+    enabled: z.boolean(),
+    anyProject: z.boolean().optional(),
+    // When it was turned on, if that was recorded.
+    since: z.number().optional(),
+    // Changes after which more is shared than before, as long as that is so.
+    opened: widened.optional(),
+    loosened: z.array(widened.extend({ from: policy.partial() })).optional(),
+    // Why nothing is shared now although it is on, if we know.
+    paused: z.enum(pauses).optional(),
+    note: z.string(),
+    policy: policy.optional(),
+    recent: z
+      .array(
+        z.object({
+          state: str,
+          updatedAt: z.number(),
+          turnKey: str,
+          reason: z.string().optional(),
+          more: z.number().optional(),
+          removed: z.array(z.string()).optional(),
+        }),
+      )
+      .optional(),
+  }),
+)
+// Projects whose agents may read a Space from any thread.
+const turnedOnLookups = z.array(
+  target.extend({ projectId: str, id: str, since: z.number().optional() }),
+)
+// Sections that were on lately and may have shared something.
+const ended = z.array(
+  z.object({
+    projectId: str,
+    sectionId: str,
+    space: str,
+    did: str,
+    since: z.number(),
+    until: z.number(),
+    // Whether one message at least is known to have arrived.
+    confirmed: z.boolean(),
+    // How many, if that is certain.
+    count: z.number().optional(),
+    // The last one.
+    last: str.optional(),
+  }),
+)
+const onNow = z.object({
+  groups: turnedOnGroups,
+  lookups: turnedOnLookups,
+  ended: ended.optional(),
+})
+export type OnNow = z.infer<typeof onNow>
 const view = z.object({
   canManage: z.boolean().optional(),
   saved: z.array(shortcut).optional(),
   target: target.optional(),
-  handles: z.record(str, str).optional(),
+  handles: handles.optional(),
   status: z.enum(['connected', 'setup', 'unavailable']),
-  groups: z.array(
-    z.object({
-      projectId: str,
-      space: str,
-      did: str,
-      name: str,
-      sectionId: str,
-      enabled: z.boolean(),
-      anyProject: z.boolean().optional(),
-      note: z.string(),
-      policy: policy.optional(),
-      recent: z
-        .array(
-          z.object({
-            state: str,
-            updatedAt: z.number(),
-            turnKey: str,
-            reason: z.string().optional(),
-            removed: z.array(z.string()).optional(),
-          }),
-        )
-        .optional(),
-    }),
-  ),
+  // Why it is unavailable, if neither the account nor another try is the answer.
+  problem: z.string().optional(),
+  groups: turnedOnGroups,
   account: z.object(destination).nullable(),
-  // Projects whose agents may read a Space from any thread.
-  lookups: z.array(target.extend({ projectId: str })).optional(),
+  lookups: turnedOnLookups.optional(),
   mirrors: z
     .array(
       z.object({
@@ -109,11 +149,22 @@ const view = z.object({
     }),
   ),
   snapshot: z
-    .object({ space: str, omitted: z.number().optional(), records: z.array(z.json()) })
+    .object({
+      space: str,
+      omitted: z.number().optional(),
+      formerWriters: z
+        .object({ total: z.number(), about: z.string(), accounts: z.array(str).optional() })
+        .optional(),
+      records: z.array(z.json()),
+    })
     .nullable(),
 })
 const output = view.extend({ spaces: z.array(view).optional() })
 export type State = z.infer<typeof view>
+// The ID of what was turned on or widened, so that the browser that asked can tell its own
+// change from others. Always made here: with an ID of the caller's choice, a
+// request could pass for a change that the browser already knows.
+const turnedOn = z.union([z.boolean(), str])
 export const contract = defineRpcContract({
   syncMirror: {
     input: z.strictObject({
@@ -167,6 +218,8 @@ export const contract = defineRpcContract({
     output: invitationResult,
   },
   state: { input: z.null(), output },
+  // What is turned on, from bb's own storage. It never waits for a Space.
+  sharing: { input: z.null(), output: onNow },
   disconnect: {
     input: target.extend({ remember: z.boolean().optional() }).strict(),
     output: z.boolean(),
@@ -185,7 +238,7 @@ export const contract = defineRpcContract({
       projectId: str,
       consent: z.literal(true),
     }),
-    output: z.boolean(),
+    output: turnedOn,
   },
   scope: {
     input: z.strictObject({
@@ -195,17 +248,20 @@ export const contract = defineRpcContract({
       anyProject: z.boolean(),
       consent: z.literal(true),
     }),
-    output: z.boolean(),
+    output: turnedOn,
   },
   filter: {
     input: z.strictObject({
       ...destination,
       projectId: str,
       sectionId: str,
-      policy,
+      // Only the kinds to change. The panel may not know what the others are by now.
+      policy: policy.partial(),
+      // Change none of them to something looser than it is.
+      tighten: z.literal(true).optional(),
       consent: z.literal(true),
     }),
-    output: z.boolean(),
+    output: turnedOn,
   },
   lookups: {
     input: z.discriminatedUnion('on', [
@@ -218,7 +274,7 @@ export const contract = defineRpcContract({
       }),
       z.strictObject({ on: z.literal(false), projectId: str }),
     ]),
-    output: z.boolean(),
+    output: turnedOn,
   },
   stop: {
     input: z.strictObject({ projectId: str, sectionId: str.optional() }),
@@ -280,9 +336,13 @@ type Session = Omit<Client, 'history'> & {
   ) => Promise<z.infer<typeof invitationResult>>
   registration: Awaited<ReturnType<typeof openProject>>['registration']
   perform: (input: z.infer<typeof request>) => Promise<unknown>
-  history: (
-    probe?: Parameters<NonNullable<Client['history']>>[0],
-  ) => Promise<{ space: string; omitted?: number; unavailable?: number; records: any[] }>
+  history: (probe?: Parameters<NonNullable<Client['history']>>[0]) => Promise<{
+    space: string
+    omitted?: number
+    unavailable?: number
+    formerWriters?: { total: number; about: string; accounts?: string[] }
+    records: any[]
+  }>
   close?: () => Promise<void> | void
 }
 export default function plugin(bb: BbPluginApi) {
@@ -303,32 +363,18 @@ export function register(
     const people = [...new Set(ids)].slice(0, 24)
     const missing = people.filter((id) => (names.get(id)?.until ?? 0) <= Date.now())
     if (missing.length) {
-      const safe = createSafeFetch({ responseMaxSize: 256 * 1024 })
-      try {
-        const fetcher: typeof fetch = bounded(
-          (url: Parameters<typeof fetch>[0], init?: RequestInit) =>
-            safe(url, { ...init, redirect: 'error' }),
-        )
-        const resolver = createIdentityResolver({
-          fetch: fetcher,
-          handleResolver: createHandleResolverNode({ fetch: fetcher }),
-        })
-        await Promise.all(
-          missing.map(async (id) => {
-            let name = ''
-            try {
-              const info = await resolver.resolve(id, {
-                signal: AbortSignal.timeout(2500),
-              })
-              if (info.did === id && info.handle !== 'handle.invalid')
-                name = '@' + info.handle
-            } catch {}
-            names.set(id, { name, until: Date.now() + 60000 })
-          }),
-        )
-      } finally {
-        await safe[Symbol.asyncDispose]()
-      }
+      const resolve = identityLookup({ limit: 2500 })
+      await Promise.all(
+        missing.map(async (id) => {
+          let name = ''
+          try {
+            const info = await resolve(id)
+            if (info.did === id && info.handle !== 'handle.invalid')
+              name = '@' + info.handle
+          } catch {}
+          names.set(id, { name, until: Date.now() + 60000 })
+        }),
+      )
     }
     return Object.fromEntries(people.map((id) => [id, names.get(id)?.name || '']))
   }
@@ -351,9 +397,15 @@ export function register(
   let disposed = false,
     epoch = 0
   let stateVersion = 0
+  // Only if a connection, its readers or this account's access may be different now. Every
+  // panel then drops at once what it shows, and with it the field that somebody types in.
   const changed = () => {
     stateVersion++
     if (!disposed) bb.realtime.publish('changed', {})
+  }
+  // For anything else that is new. Panels keep what they show until they have read it.
+  const updated = () => {
+    if (!disposed) bb.realtime.publish('updated', {})
   }
   const read = async () => connections((await settings.get()).connection)
   const perform = conversationActions()
@@ -396,7 +448,7 @@ export function register(
         // Opening the connection also renews the registration.
         await connect(async () => {}, address(config))
       }
-      if (!disposed && revision === epoch) bb.realtime.publish('updated', {})
+      if (revision === epoch) updated()
     },
     request: (...args) => {
       if (!consoles) throw Error()
@@ -483,6 +535,7 @@ export function register(
           ),
         registration: api.registration,
         history: (probe) => api.history(probe),
+        requireRoom: api.requireRoom,
         append: (draft, allowed) =>
           api.append(draft, async (roster: Member[]) => {
             if (!(await read()).some((c) => matches(c, address(config)))) return false
@@ -626,7 +679,7 @@ export function register(
     }
     return rows
   }
-  const sharing = groups(bb, connect, changed)
+  const sharing = groups(bb, connect, updated, changed)
   // A lookup gets the view that cannot write, and nothing else of a connection.
   function look<T>(
     use: (reader: Reader, roster: Member[]) => Promise<T>,
@@ -651,7 +704,7 @@ export function register(
       return () => !disposed && !editing && revision === epoch
     },
     sharing.publishesTo,
-    changed,
+    updated,
   )
   async function prepareRepair(api: Session, signal: AbortSignal) {
     let stage = 'registration'
@@ -735,7 +788,9 @@ export function register(
       const [name] = argv
       if (name === 'check-repair' && argv.length === 1 && ctx.projectId && ctx.threadId) {
         try {
-          const signal = ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000)
+          const signal = ctx.signal
+            ? AbortSignal.any([ctx.signal, AbortSignal.timeout(60000)])
+            : AbortSignal.timeout(60000)
           const result = await sharing.inspect(
             ctx.projectId,
             ctx.threadId,
@@ -886,7 +941,7 @@ export function register(
               threadId: id,
               set: { native: true },
             })
-            changed()
+            updated()
           }
           const names: Record<string, string> = api.readers.includes(row.target.repo)
             ? await labels([row.target.repo])
@@ -912,7 +967,7 @@ export function register(
       if (!w || w.projectId !== projectId || w.connectionId !== binding.connectionId)
         return false
       await watches.stop(id)
-      changed()
+      updated()
       return true
     },
     async mirror(input, ctx) {
@@ -951,7 +1006,7 @@ export function register(
           }
           return row
         }, input.binding)
-        if (result.created || input.watch) changed()
+        if (result.created || input.watch) updated()
         return result
       } catch {
         return null
@@ -983,9 +1038,13 @@ export function register(
       try {
         const result = await connect((api) => api.perform(request), binding)
         const json = z.json().parse(JSON.parse(JSON.stringify(result)))
-        if (result && typeof result === 'object' && 'published' in result) changed()
+        if (result && typeof result === 'object' && 'published' in result) updated()
         return json
-      } catch {
+      } catch (error) {
+        if (error instanceof Stopped)
+          return { refused: error.message, reason: error.reason }
+        if (noRoom(error) && error instanceof Error && !mayHaveWritten(error))
+          return { refused: error.message }
         return null
       }
     },
@@ -1084,20 +1143,11 @@ export function register(
           }
           const stamp = JSON.stringify(access)
           await savedConfig(id)
-          if (
-            disposed ||
-            editing ||
-            revision !== epoch ||
-            ctx.experimental_signal.aborted
-          )
+          if (disposed || editing || revision !== epoch || ctx.experimental_signal.aborted)
             return false
           if (input.action === 'review') {
             const token = randomUUID()
-            const handles = await labels([
-              ...readers,
-              c.identifier,
-              c.space.split('/')[1],
-            ])
+            const handles = await labels([...readers, c.identifier, c.space.split('/')[1]])
             if (
               disposed ||
               editing ||
@@ -1142,6 +1192,14 @@ export function register(
         return true
       } catch {
         return false
+      }
+    },
+    async sharing(_, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return { groups: [], lookups: [] }
+      return {
+        groups: await sharing.list(),
+        lookups: await reading.list(),
+        ended: await sharing.ended().catch(() => []),
       }
     },
     async state(_, ctx): Promise<z.infer<typeof output>> {
@@ -1238,6 +1296,7 @@ export function register(
               account.space.split('/')[1],
               ...account.readers,
               ...(account.writers ?? []),
+              ...(snapshot.formerWriters?.accounts ?? []),
             ])
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
               return empty
@@ -1261,8 +1320,15 @@ export function register(
               groups: enabled,
               lookups: empty.lookups,
             })
-          } catch {
-            spaces.push({ ...empty, saved, target, groups: await sharing.list() })
+          } catch (error) {
+            const problem = error instanceof SpaceStopped ? { problem: error.message } : {}
+            spaces.push({
+              ...empty,
+              ...problem,
+              saved,
+              target,
+              groups: await sharing.list(),
+            })
           }
         }
         const groups = await sharing.list()
@@ -1284,8 +1350,7 @@ export function register(
       if (ctx.experimental_caller.kind !== 'client') return false
       try {
         if (input.consent !== true || editing) return false
-        await sharing.enable(input.projectId, input)
-        return true
+        return await sharing.enable(input.projectId, input)
       } catch {
         return false
       }
@@ -1294,8 +1359,12 @@ export function register(
       if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
         return false
       try {
-        await sharing.scope(input.projectId, input.sectionId, input, input.anyProject)
-        return true
+        return await sharing.scope(
+          input.projectId,
+          input.sectionId,
+          input,
+          input.anyProject,
+        )
       } catch {
         return false
       }
@@ -1303,9 +1372,16 @@ export function register(
     async filter(input, ctx) {
       if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
         return false
+      // Nothing to change must not look like a change that was saved.
+      if (!Object.keys(input.policy).length) return false
       try {
-        await sharing.filter(input.projectId, input.sectionId, input, input.policy)
-        return true
+        return await sharing.filter(
+          input.projectId,
+          input.sectionId,
+          input,
+          input.policy,
+          input.tighten,
+        )
       } catch {
         return false
       }
@@ -1315,7 +1391,7 @@ export function register(
       try {
         if (!input.on) await reading.disable(input.projectId)
         else if (editing || input.consent !== true) return false
-        else await reading.enable(input.projectId, input.target, input.writers)
+        else return await reading.enable(input.projectId, input.target, input.writers)
         return true
       } catch {
         return false

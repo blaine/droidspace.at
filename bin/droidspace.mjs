@@ -21,7 +21,8 @@ import {
   exitCode,
   explain,
   groupHelp,
-  manual,
+  helpFor,
+  refused,
   statusOf,
 } from '../src/dispatch.mjs'
 import { githubSync, localGithub } from '../src/github-sync.mjs'
@@ -71,7 +72,8 @@ async function main(args) {
   if (!profile || args.includes('--profile'))
     throw new UsageError('Specify one profile name.')
   const [op, service, target, role] = args
-  if (!op || ['help', '-h', '--help'].includes(op)) return console.log(manual)
+  const help = helpFor(args)
+  if (help) return console.log(help)
   if (op === 'lenses') {
     const lenses = await reviewedLenses()
     if (args.length === 2 && service === 'preview') {
@@ -165,5 +167,7 @@ try {
     )
 } catch (error) {
   console.error(explain(error))
+  const reason = refused(error)
+  if (reason && !process.stdout.isTTY) console.log(JSON.stringify(reason))
   process.exitCode = exitCode(error)
 }

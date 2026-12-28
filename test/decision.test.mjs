@@ -52,6 +52,7 @@ test('review binds exact sources, writer, readers, kind and thread through dispa
   const open = () => ({
     snapshot: async () => ({ snapshot, revisions }),
     members: async () => roster,
+    requireRoom() {},
     async publish(rows, allowed) {
       if (!(await allowed(roster, projected))) throw Error('Dispatch rejected')
       assert.fail('Unexpected write')

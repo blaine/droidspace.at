@@ -63,6 +63,7 @@ const response = z.object({
     'mismatch',
     'declined',
     'membership',
+    'stopped',
     'interrupted',
     'connected',
     'manual',
@@ -393,7 +394,8 @@ export function pairing(
         (reason === 'expired' ||
           reason === 'declined' ||
           reason === 'mismatch' ||
-          reason === 'membership')
+          reason === 'membership' ||
+          reason === 'stopped')
       )
         return { stage: reason }
       if (checking) return { stage: 'denied' }

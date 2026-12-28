@@ -81,6 +81,7 @@ test('Incoming follows collaborators across thread ownership and jumps to their 
       useRpc: () => ({
         call: async (method, input) => {
           if (method === 'state') return state
+          if (method === 'sharing') return { groups: state.groups, lookups: [] }
           requests.push({ method, input })
           return { id: 'watched', archived: false, created: true }
         },

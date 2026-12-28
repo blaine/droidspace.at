@@ -38,7 +38,7 @@ when a connected Space changes: the Space's address, which account wrote, when, 
 the address of the bb server that asks. It keeps only digests and numbers in memory
 and gets no access to the Space or its text. Turning the setting off stops bb's
 requests. Changes can still be reported to the console for up to an hour. After a
-member is removed, their bb can also still learn *that* the Space changed for up to
+member is removed, their bb can also still learn _that_ the Space changed for up to
 an hour, or until its next request to the Space is refused. It cannot read what changed.
 
 ## Trust boundaries
@@ -72,14 +72,18 @@ an hour, or until its next request to the Space is refused. It cannot read what 
   separate read-only account and deny access to writers' files. Do not pipe
   incoming records into a shell or automatically submit them to a model.
   Adding quoted text to a shared thread can leak that text in later replies.
+- A confirmation in bb doesn't prove that a person gave it. bb can't tell its user from
+  an agent or the `bb` command on the same server, so an agent there could also confirm a
+  question or a reply, or turn on sharing and lookups. Our skill tells agents not to. That is
+  a rule, not a lock. Connect a Space only to a server whose agents you trust with this.
 - Reads leave out and count unusable records and unavailable writers, so shared
   history can be incomplete. They don't stop anyone else from publishing. Problems
   in the authority's repository block both reading and publishing.
 - The owner's choice for a [Space app](docs/apps.md) limits what Droidspace shows, not
   what an app can store. The whole record is in its writer's repository, where another
   program with access can read it. An app can put other text in an allowed part.
-- [Lookups](plugin/README.md#let-agents-look-things-up) in bb are off until someone turns
-  them on for a project. Then text that anyone in the Space wrote reaches the models in
+- [Lookups](plugin/README.md#let-agents-look-things-up) in bb are off until they are
+  turned on for a project. Then text that anyone in the Space wrote reaches the models in
   that project's threads. It is marked as untrusted, but a model can still follow it.
 - Withdrawing a record deletes it for Droidspace readers at their next read. Copies and
   quotations that people already made may remain.

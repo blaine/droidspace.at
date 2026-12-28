@@ -53,13 +53,17 @@ function validate(schema, v) {
   switch (schema.type) {
     case 'ref':
       // wire.mjs has already verified and separated CIDs from logical edges.
+      // Only an edge that names a revision can be cut.
       check(
         [
           'at.droidspace.project.defs#recordRef',
           'at.droidspace.project.defs#pinnedRef',
         ].includes(schema.ref),
       )
-      return validate(reference, v)
+      return validate(
+        reference,
+        schema.ref.endsWith('#pinnedRef') && isCut(v) ? whole(v) : v,
+      )
     case 'object':
       exact(v, Object.keys(schema.properties), schema.required)
       for (const [k, field] of Object.entries(v)) validate(schema.properties[k], field)
@@ -116,6 +120,22 @@ export function ref(space, { repo, collection, rkey }) {
 export function identity({ space, repo, collection, rkey }) {
   return JSON.stringify([space, repo, collection, rkey])
 }
+// A link to a message that is there at another revision than the link names. No record key
+// can have this mark, so the link fits no record, whoever follows it. A reader that knows
+// nothing of this sees a source that is gone, and never the words that are there now.
+const mark = '#changed'
+export const isCut = (target) =>
+  typeof target?.rkey === 'string' && target.rkey.endsWith(mark)
+export const cut = (target) => ({ ...target, rkey: target.rkey + mark })
+/** The place that a cut link named. What is there now isn't what the link is about. */
+export const whole = (target) => ({ ...target, rkey: target.rkey.slice(0, -mark.length) })
+/** The links of a record that name a revision. */
+export const edges = ({ replyTo, citations = [] }) => [
+  ...(replyTo ? [{ kind: 'replyTo', target: replyTo }] : []),
+  ...citations.map((target) => ({ kind: 'cites', target })),
+]
+export const hasCut = (value) => edges(value).some(({ target }) => isCut(target))
+
 export const recordId = (target) =>
   createHash('sha256')
     .update(JSON.stringify(identity(target)))
@@ -141,6 +161,13 @@ export function cite(location, lens, { anchor, field, text }) {
     ])
   )
 }
+// How project memory cites a conversation, a message or a Git link. `location` has its CID.
+export const citeNative = (location, { title, text, kind, repository, oid }) =>
+  cite(location, builtinLens('droidspace'), {
+    anchor: recordId(location),
+    field: kind ?? location.collection.split('.').at(-1),
+    text: String(title ?? text ?? [repository, oid].join(' ')),
+  })
 function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }

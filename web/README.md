@@ -14,22 +14,26 @@ the same repository pull. Membership views discard them. The history panel
 reads and displays them to authorized members. Neither prevents an operator
 from reading them. Use dedicated accounts and synthetic data for evaluation.
 
-## Explore project memory
+## Search a Space
 
-In this checkout, open a Space and choose **Explore project memory** in
-Project history. Search locally, follow links or paste a passage citation.
-**Reload memory** requests a fresh authorized snapshot. Switching views
-or hiding the tab clears the display. While open, the console rechecks
-access every 30 seconds. Source records and lens changes appear on reload.
+Open a Space. Under **Search this Space** is one box for messages and for records
+of apps and linked sources. Enter words, the name of an account, a repository or a
+commit ID, or paste a citation. While the box is empty, conversations, decisions and
+the other lists stand below it. Follow links from there. **Reload** requests a
+fresh authorized snapshot. Hiding the tab clears the display. While open, the
+console rechecks access every 30 seconds. Source records and lens changes appear
+on reload.
 
 Open **Lenses** for mapping provenance and availability. The [owner's
 catalog selections](../docs/catalog.md) are picked up on the next read.
 The console never accepts a release from an arbitrary writer automatically.
 
-Records from apps and linked sources aren't messages, so the history views
-leave them out. **Sources** lists how many each app has shared and opens them
-in project memory. An empty view says when the Space has such records. An app
-that has shared records but sent no report of a run says so on its card.
+Records from apps and linked sources aren't messages, so the lists leave them
+out. **Sources** says how many each app has shared, and **Show them** lists them.
+An empty list says when the Space has such records. If they can't be read, for
+example because they are too large, the page says that a search doesn't find
+them, and messages stay readable. An app that has shared records but sent no
+report of a run says so on its card.
 
 If the owner's choice for an app holds back part of a record, the console never
 receives those words. The record says which passages are held back. A pasted
@@ -48,7 +52,7 @@ connectors and enabled project lenses. For an offline sample, run
 Open a Space as its owner and choose **Sources → Manage sources**. A
 console operator decides which items are available. The browser never
 needs a source token, profile name or command line. Ordinary members
-can read shared records in **Explore project memory**.
+find shared records under **Search this Space**.
 
 - **GitHub** offers ongoing sync for one repository per Space. Select
   **New and changed conversations** to skip the existing backlog, or
@@ -58,8 +62,8 @@ can read shared records in **Explore project memory**.
 - **Linear, Notion and Slack** offer one-time links. Choose an item, a
   shared message and how much to share. Reference only is the default.
   Review the complete record before sharing. Optional Linear comments
-  and Slack threads can include additional contributors. Return to
-  project memory and reload to search the result.
+  and Slack threads can include additional contributors. Choose **Reload**
+  under **Search this Space** to find the result.
 - **Sync now** runs another GitHub batch. The panel shows the last
   completed run, imported conversations, outstanding items and failures.
   Refresh status to check for scheduled changes. If access, audience or
@@ -77,7 +81,11 @@ the Space owner with the dedicated `manager` role. Add one entry in
 
 ```json
 [
-  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"manager","profile":"maps-manager"}
+  {
+    "space": "at:space/did:web:team.example/at.droidspace.project/maps",
+    "kind": "manager",
+    "profile": "maps-manager"
+  }
 ]
 ```
 
@@ -85,7 +93,7 @@ The console needs no per-app registration, worker login or GitHub credentials
 for these apps. Keep the manager profile private. It can change app and
 lens selections. Without it the dashboard can inspect offers and status,
 and the owner can use the CLI instead. Every reader can see each app's
-status and last reported run under **Apps** in project memory. The console-hosted connectors below
+status and last reported run under **Apps** below the search box. The console-hosted connectors below
 operate independently. Avoid running two sync jobs for the same repository.
 
 ### Configure a trusted console
@@ -114,10 +122,30 @@ profile names and allowed selectors. Omit unused integrations.
 
 ```json
 [
-  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"github","profile":"maps-gh","items":["orchard/maps"]},
-  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"linear","profile":"maps-linear","items":["MAP-42"]},
-  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"notion","profile":"maps-notes","items":["10000000-0000-4000-8000-000000000010"]},
-  {"space":"at:space/did:web:team.example/at.droidspace.project/maps","kind":"slack","profile":"maps-chat","items":["https://example.slack.com/archives/CEXAMPLE/p1796126400000001"]}
+  {
+    "space": "at:space/did:web:team.example/at.droidspace.project/maps",
+    "kind": "github",
+    "profile": "maps-gh",
+    "items": ["orchard/maps"]
+  },
+  {
+    "space": "at:space/did:web:team.example/at.droidspace.project/maps",
+    "kind": "linear",
+    "profile": "maps-linear",
+    "items": ["MAP-42"]
+  },
+  {
+    "space": "at:space/did:web:team.example/at.droidspace.project/maps",
+    "kind": "notion",
+    "profile": "maps-notes",
+    "items": ["10000000-0000-4000-8000-000000000010"]
+  },
+  {
+    "space": "at:space/did:web:team.example/at.droidspace.project/maps",
+    "kind": "slack",
+    "profile": "maps-chat",
+    "items": ["https://example.slack.com/archives/CEXAMPLE/p1796126400000001"]
+  }
 ]
 ```
 
@@ -206,7 +234,7 @@ host-only cookies and HTTP Strict Transport Security.
   origin. Opening the page uses no session. The process holds at most 128
   unfinished sign-ins and 128 signed-in sessions. Sign-in must finish in three
   minutes. Access to a project lasts
-  thirty minutes. Membership review expires after two minutes and can be
+  thirty minutes. Membership review expires after ten minutes and can be
   used once. A roster change invalidates an outstanding review.
 - Set `DROIDSPACE_DIRECTORY` to a writable SQLite path to keep account sign-ins
   for up to 30 days, including across restarts, and to list the Spaces each
@@ -272,12 +300,12 @@ A Space's server can tell an HTTPS address that a Space changed. Most bb servers
 have no public address, so a hosted console takes these notifications and bb asks
 it whether anything changed. Then bb reads the Space itself, with its own access.
 
-| Route | Caller | Purpose |
-| --- | --- | --- |
-| `POST /notify/token` | bb | Get a token for one Space |
-| `POST /notify/wait` | bb | Wait up to 25 seconds for a change to at most 16 Spaces |
-| `POST /xrpc/com.atproto.space.confirmRegistration` | the Space's server | Check that this console issued the token |
-| `POST /xrpc/com.atproto.space.notifySpaceUpdate` | the Space's server | Report a change |
+| Route                                              | Caller             | Purpose                                                 |
+| -------------------------------------------------- | ------------------ | ------------------------------------------------------- |
+| `POST /notify/token`                               | bb                 | Get a token for one Space                               |
+| `POST /notify/wait`                                | bb                 | Wait up to 25 seconds for a change to at most 16 Spaces |
+| `POST /xrpc/com.atproto.space.confirmRegistration` | the Space's server | Check that this console issued the token                |
+| `POST /xrpc/com.atproto.space.notifySpaceUpdate`   | the Space's server | Report a change                                         |
 
 - Route all four to the console without the browser access gate. They refuse
   requests with cookies, an Origin header or a query. Give them their own rate

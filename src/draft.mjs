@@ -2,16 +2,20 @@
 // words in the passages cited for them? This compares text only. The caller reads the
 // Space, and nothing from the draft leaves this computer.
 
+import { cutCitations, noted, onlyEnd } from './recall.mjs'
+import { adviceFor, likelySecrets } from './secrets.mjs'
+import { open } from './signpost.mjs'
+
 const about =
-  "This compares words only. It doesn't judge whether a passage supports a claim, or who said it. Nothing was shared."
+  "This compares words only. It doesn't judge whether a passage supports a claim, or who said it. It also looks for likely secrets, but it misses some. Nothing was shared."
 
 const whole = /^dsc1_[0-9a-f]{64}$/
-const token = /(?<![A-Za-z0-9_])dsc1_[0-9A-Za-z]+/g
+const token = RegExp(`(?<![A-Za-z0-9_])(?:dsc1_[0-9A-Za-z]+|${onlyEnd})`, 'g')
 export const citedIn = (text) => [
   ...new Set((text.match(token) ?? []).filter((c) => whole.test(c))),
 ]
 // Not a placeholder such as dsc1_CITATION.
-const meant = (t) => /^dsc1_[0-9a-f]+$/i.test(t) || t.length > 36
+const meant = (t) => /^dsc1_[….]*[0-9a-f]+$/i.test(t) || t.length > 36
 const tidy = (s) => s.replace(/\s+/g, ' ').trim()
 const short = (s, size) => {
   const chars = Array.from(s)
@@ -245,8 +249,10 @@ function labelsOf(text, tokens, blocks) {
  * @param {Map<string, { text?: string, heldBack?: unknown }>} passages
  *   What each whole citation opens. One that doesn't open is missing.
  * @param {number} [omitted] How many records the read left out.
+ * @param {Map<string, { citation?: string, problem?: string, record?: { id: string } }>} [stands]
+ *   What stands in the text for a whole citation, such as one that is cut short.
  */
-export function checkDraft(text, passages, omitted = 0) {
+export function checkDraft(text, passages, omitted = 0, stands = new Map()) {
   const lines = [0]
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines.push(i + 1)
   function lineAt(at) {
@@ -261,16 +267,32 @@ export function checkDraft(text, passages, omitted = 0) {
   const tokens = [...text.matchAll(token)].map((m) => ({ citation: m[0], at: m.index }))
   const full = citedIn(text)
   const completions = new Map()
-  function complete(citation) {
-    if (whole.test(citation)) return citation
+  // By another citation of this text.
+  function inText(citation) {
     if (!completions.has(citation)) {
-      const rest = full.filter((c) => c.startsWith(citation))
+      const [start, end = ''] = citation.split(/…|\.+/)
+      const rest = full.filter((c) => c.startsWith(start) && c.endsWith(end))
       completions.set(citation, rest.length === 1 ? rest[0] : undefined)
     }
     return completions.get(citation)
   }
+  // By the Space. The end that can follow an ellipsis isn't in the token.
+  const forms = Map.groupBy(cutCitations(text), (cut) => cut.split(/…|\./)[0])
+  function here(citation) {
+    const [first, ...more] = (forms.get(citation) ?? [citation]).map((c) => stands.get(c))
+    return more.every((other) => other?.citation === first?.citation) ? first : undefined
+  }
+  const complete = (citation) =>
+    whole.test(citation)
+      ? (here(citation)?.citation ?? citation)
+      : (inText(citation) ?? here(citation)?.citation)
 
-  const problems = []
+  // First, because the commands that share refuse these.
+  const problems = likelySecrets(text).map((found) => ({
+    problem: 'possible-secret',
+    line: found.line,
+    about: `This may be ${found.what}. ${adviceFor([found])}`,
+  }))
   const lists = new Map()
   for (const { citation, at } of tokens) {
     if (lists.has(citation)) {
@@ -280,26 +302,42 @@ export function checkDraft(text, passages, omitted = 0) {
       continue
     }
     const passage = passages.get(citation)
+    const { citation: use, problem: fit, record } = here(citation) ?? {}
     const [problem, why] = !whole.test(citation)
-      ? !meant(citation) || complete(citation)
+      ? !meant(citation) || inText(citation)
         ? []
         : [
             'incomplete-citation',
-            'This is not a whole citation, which has 64 characters after dsc1_. Copy it again from the result.',
+            use
+              ? 'This is cut short. Only the citation in use fits here. If it has the words that you mean, put it in the text, because this one can stop opening.'
+              : `This is not a whole citation, which has 64 characters after dsc1_. ${fit === 'several' ? 'More than one here fits. ' : ''}Copy it again from the result.`,
           ]
-      : !passage
+      : record
         ? [
             'unavailable-citation',
-            omitted
-              ? "This doesn't open. Part of the Space is left out of this read, so try again later."
-              : "This doesn't open. Search again and cite the result.",
+            'This has the ID of a record after dsc1_, so it is no citation. ' +
+              (use
+                ? 'Put the one in use in its place.'
+                : `Each passage of the record has a citation of its own. See them ${open(record.id)}`),
           ]
-        : passage.heldBack
-          ? ['held-back-citation', 'The owner chose not to show these words to readers.']
-          : []
+        : !passage
+          ? [
+              'unavailable-citation',
+              omitted
+                ? "This doesn't open. Part of the Space is left out of this read, so try again later."
+                : "This doesn't open. If your text says that it can't be read, that's fine. Otherwise search again and cite the result.",
+            ]
+          : passage.heldBack
+            ? ['held-back-citation', 'The owner chose not to show these words to readers.']
+            : []
     const at_ = [lineAt(at)]
     lists.set(citation, problem && at_)
-    if (problem) problems.push({ problem, line: at_[0], lines: at_, citation, about: why })
+    if (problem)
+      problems.push({
+        ...{ problem, line: at_[0], lines: at_, citation },
+        ...(use && { use }),
+        about: why,
+      })
   }
 
   const blocks = blocksOf(text)
@@ -572,6 +610,18 @@ export function checkDraft(text, passages, omitted = 0) {
   }
   let compared = 0
   const unchecked = []
+  // Words before the note can be exact, and what was cut can still reverse them.
+  function cutOff(at, quotation) {
+    if (!noted.test(quotation)) return false
+    problems.push({
+      problem: 'cut-off-quotation',
+      line: lineAt(at),
+      quotation: short(tidy(quotation), 300),
+      about:
+        'Droidspace added the note in brackets, because it showed only a part. It is not in the source. Open the record, read the rest, and quote it without the note.',
+    })
+    return true
+  }
   function wrong(at, quotation, citations) {
     problems.push({
       problem: 'words-not-found',
@@ -648,6 +698,7 @@ export function checkDraft(text, passages, omitted = 0) {
     const sources = pairUp(quotes, block)
     for (const [i, quote] of quotes.entries()) {
       const { at, quotation } = quote
+      if (cutOff(at, quotation)) continue
       quote.neighbours = [quotes[i - 1], quotes[i + 1]]
       if (judge(quote, sources[i])) continue
       // Nothing beside it. The same paragraph may still cite its words, exactly or
@@ -706,7 +757,7 @@ export function checkDraft(text, passages, omitted = 0) {
       .replace(/(?:^|\n)\s*(?:[—–]|--)[^\n]*$/, '')
       .trim()
     const parts = [quotation, quotation.replace(/^[^:\n]{1,60}:\s+/, '')].map(pieces)
-    if (!parts[0].length) continue
+    if (!parts[0].length || cutOff(block.start, quotation)) continue
     const quote = { at: block.start, quotation, parts }
     // More text beside the reference can mean that it is about something else.
     if (!source) unchecked.push(quote)
@@ -715,6 +766,7 @@ export function checkDraft(text, passages, omitted = 0) {
       judge(quote, { own: [{ refs: [undefined], loose: [] }], maybe: [source], loose: [] })
   }
   const unfollowed = unchecked.filter((u) => u.unfollowed).length
+  const length = lineAt(text.trimEnd().length)
   return {
     outcome: problems.length
       ? 'problems'
@@ -723,6 +775,10 @@ export function checkDraft(text, passages, omitted = 0) {
         : full.length || compared
           ? 'no-problems'
           : 'nothing-to-check',
+    // A report is often checked first and sent with a list that nobody checked.
+    covers:
+      `Only the text given here, ${length === 1 ? '1 line' : length + ' lines'}. ` +
+      'If you send more, such as a list of citations, check the whole text again.',
     ...(unchecked.length && {
       note:
         `Not checked: ${unchecked.length} of ${unchecked.length + compared} quotations. ` +

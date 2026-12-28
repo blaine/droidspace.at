@@ -291,10 +291,13 @@ test('an unlisted writer can have a committed thread missing from history', asyn
   assert.deepEqual(history.discovery, {
     listed: false, readable: true, threadFound: true, pairs: [true, false],
   })
-  await assert.rejects(api.append({ ...draft, turnKey: 'second' }, () => true), {
-    error: 'RecordAlreadyExists',
-  })
+  // The next exchange still continues it, and doesn't send its title again.
+  const second = { ...draft, turnKey: 'second' }
+  assert.equal((await api.append(second, () => true)).created, true)
+  assert.equal((await api.append(second, () => true)).created, false)
   mock.mock.restore()
   assert.equal((await api.history(probe)).discovery.listed, true)
-  assert.equal((await api.history()).records.length, 3)
+  const { records } = await api.history()
+  assert.equal(records.length, 5)
+  assert.equal(records.filter((r) => r.collection.endsWith('.thread')).length, 1)
 })

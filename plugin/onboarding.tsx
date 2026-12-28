@@ -258,7 +258,7 @@ export function Invitation({
           </div>
           <p>
             Access to earlier history starts immediately. Adding a reader pauses automatic
-            sharing until you review the new audience.
+            sharing until the new audience is reviewed.
           </p>
           <small>
             Current readers ·{' '}
@@ -292,6 +292,7 @@ export function Invitation({
                 spellCheck={false}
                 autoComplete="off"
                 maxLength={254}
+                data-field="teammate"
                 placeholder="@teammate.example.org"
                 value={handle}
                 onChange={(e) => update({ handle: e.target.value })}

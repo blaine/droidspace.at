@@ -5,12 +5,16 @@ import { check } from './check.mjs'
 // The owner chooses one. Say what each shares, and list every passage in lens.json
 // that it allows as fields. Droidspace then holds back the rest from every reader.
 // Without fields it can't, and the owner is told so. Always keep source.
+// namesSource lets each report give readers the name that open() returns. The offer
+// below names the source anyway. If a preset must not tell readers what the source is
+// called, leave it out there, and leave the name out of the offer too.
 export const presets = [
   {
     id: 'summary',
     label: 'Title and state',
     description: 'The ID, title, state and update time of each task.',
     fields: ['source', 'state'],
+    namesSource: true,
   },
   {
     id: 'full',
@@ -18,6 +22,7 @@ export const presets = [
     description:
       'The summary, and the description and all comments, with their authors if known.',
     fields: ['source', 'state', 'description', 'comment'],
+    namesSource: true,
   },
 ]
 
@@ -27,7 +32,12 @@ export const offer = (source) => ({
   app: 'example.orchard.tasks',
   version: 1,
   name: 'Task list',
-  summary: 'Tasks from ' + source.name + ' (' + source.id + '), shared on each sync.',
+  summary:
+    'Tasks from ' +
+    source.name +
+    ' (' +
+    source.id +
+    '), shared on each sync. Reports of the app name this source.',
   choices: presets,
 })
 
