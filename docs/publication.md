@@ -54,7 +54,8 @@ re-enabling sharing or restoring access.
 The single local KV entry retains the 100 most recently updated receipts
 across bindings, newest first. If there is no room for new shares, or the Space has stopped, one
 receipt counts all exchanges of a conversation that were skipped for that reason in a row. It has
-the time and turn of the last one, and `more` says how many came before it. An exchange whose
+the time and turn of the last one, and `more` says how many came before it. Messages that no person
+wrote have one such receipt for the whole conversation, and are never counted as lost. An exchange whose
 start could not be checked gets a receipt too. If the write refuses an exchange before anything is
 sent, `await receipts.refused(b, turnKey, stage, reason)` turns **unconfirmed** into **skipped**. Each stores a scope digest, opaque group
 turn key including sequence, state and timestamp. A skipped receipt can add its

@@ -53,6 +53,11 @@ audience:"All Space readers", readers, draft, sources, approval}`.
   `total`, the latest 50 with their words, and `missing` if a writer can't be read now.
 - `formerWriters` is there if an account that shared here lost write access. Its `about` says
   that a later correction may be missing. That lasts, so it doesn't void a confirmation.
+- `keptWriters` is there if an account that can no longer share here can't be read now, although
+  what it shared stays readable. Its `about` says so. That doesn't void a confirmation either.
+- `comesBack` is there if this share would make hidden records of the same account readable
+  again. Show its `about` above the button. The confirmation covers it. If that is only true since
+  the preview, the reason is `changed`.
 - `goesOn` counts the messages after the source in its own conversation. An ordinary message
   cites nothing, so it is never among the later messages, even if it changes everything.
 - The confirmation counts for these later messages too. If another one is there, or one is
@@ -100,9 +105,10 @@ shared, your text stays, and you see a new preview first. Your text, your choice
 and the cursor also stay if the panel loses its connection or reads everything again, but only until you leave the
 panel.
 
-"We can't tell whether it was shared" means that the answer was lost: look under
+"We can't tell whether your decision was shared" means that the answer was lost: look under
 **Decisions**, or preview the same words again. If the decision is there, the preview says so
-and writes nothing. bb can't take a decision back. The writer can do that
+and writes nothing. If you cite other messages now, bb can't recognise it, so look under
+**Decisions**. bb can't take a decision back. The writer can do that
 [with the command](interfaces.md#11-a-writer-can-withdraw-what-they-shared).
 
 ### Ask or reply
@@ -117,8 +123,13 @@ Edits discard approval. The server accepts a preview once within five minutes
 on the same connection and checks the current snapshot and audience again.
 Nothing is shared until this preview is confirmed. In the panel, that is **Approve and publish to Space**.
 The record shows whose account shared it, not who pressed the button.
-If confirmation fails, refresh history before retrying. Future members may
-see earlier records and former members may retain copies.
+"We can't tell whether your question was shared" means that the answer was lost: look in the
+conversation before you try again. Future members may see earlier records and former members
+may retain copies.
+
+If the message on which you started a question can't be read any more, you can go on in the
+same conversation. The question then cites no message, and you choose a recipient again if
+the first one can't read here any more. Say in your text what it's about. A reply needs its question, so you can only copy it.
 
 Readers and writers can choose **Review local fork context**. This uses
 read, without claiming an inbox item. Inspect the quoted JSON including

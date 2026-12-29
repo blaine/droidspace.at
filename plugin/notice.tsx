@@ -4,9 +4,10 @@
 // browser: if a request to the server could mark it, an agent could do that too.
 import { useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useAppeared } from './appeared.ts'
 import { projectCollections } from './conversation.tsx'
 import { panel, route } from './history.tsx'
-import { handle, owns, spaceName } from './settings.tsx'
+import { conjunction, handle, owns, projectNames, spaceName } from './settings.tsx'
 import {
   filterKinds,
   kindLabels,
@@ -67,18 +68,25 @@ function subscribe(notify: () => void) {
 const snapshot = () => (running ? null : JSON.stringify(expected()))
 
 /** Turn something on, or widen it, from this browser, which then needs no notice about it. */
-export async function own<T extends string | boolean>(change: () => Promise<T>) {
+export async function own<T>(
+  change: () => Promise<T>,
+  // The IDs of what changed.
+  ids: (said: T) => string[] = (said) => (typeof said === 'string' ? [said] : []),
+) {
   running++
   tell()
   try {
-    const id = await change()
-    if (typeof id === 'string') expect(id)
-    return id
+    const said = await change()
+    ids(said).forEach(expect)
+    return said
   } finally {
     running--
     tell()
   }
 }
+
+/** One confirmation covers many projects, and each can still have a notice of its own. */
+export const letIn = (id: string, sectionId: string) => id + '/' + sectionId
 
 const stopping = new Set<string>()
 /** Stop a section from this browser, which then needs no notice that it was on. */
@@ -112,6 +120,8 @@ type News = {
   | { kind: 'lookups' }
   // Nothing is left to undo. `again` if the project has another section by now.
   | { kind: 'ended'; section: Ended; again: boolean }
+  // One confirmation, in every project where this browser hasn't seen it.
+  | { kind: 'readers'; groups: Group[]; readers: string[] }
   | {
       kind: 'sharing' | 'opened' | 'filter'
       group: Group
@@ -155,6 +165,7 @@ export function useNews(views: State[] | null, on: OnNow | null): News[] {
   }
   for (const group of groups) {
     const { sectionId: of, since, projectId, space, opened, loosened = [] } = group
+    const joined = (group.joined ?? []).map((row) => ({ ...row, key: letIn(row.id, of) }))
     const view = views?.find((v) => v.account && owns(v, group))
     const enabled = !!view?.groups.some((g) => g.sectionId === of && g.enabled)
     const fresh = loosened.filter(({ id }) => !known.has(id))
@@ -168,13 +179,26 @@ export function useNews(views: State[] | null, on: OnNow | null): News[] {
     if (since && !known.has(of)) {
       // One notice for each section. This one covers whatever came after it, so it
       // has to name all of that: `follows` does.
-      const ids = [of, ...(opened ? [opened.id] : []), ...loosenedIds]
+      const joins = joined.map(({ key }) => key)
+      const ids = [of, ...(opened ? [opened.id] : []), ...loosenedIds, ...joins]
       news.set(of, { ...about, kind: 'sharing', id: of, ids, changes: [of], since })
       continue
     }
     if (opened && !known.has(opened.id)) {
       const { id, at } = opened
       news.set(id, { ...about, kind: 'opened', id, ids: [id], changes: [id], since: at })
+    }
+    for (const { id, at, key, readers } of joined) {
+      if (known.has(key)) continue
+      const row = news.get(id)
+      if (row?.kind === 'readers') {
+        row.ids.push(key)
+        row.groups.push(group)
+        row.readers = [...new Set([...row.readers, ...readers])]
+        continue
+      }
+      const one = { of, ids: [key], changes: [id], projectId, space, view, readers }
+      news.set(id, { ...one, kind: 'readers', id, since: at, groups: [group] })
     }
     const last = fresh.at(-1)
     if (last) {
@@ -209,11 +233,19 @@ const applies = ({ kind, of }: Undone, { groups }: OnNow) =>
   kind === 'lookups' || kind === 'sharing' || groups.some((g) => g.sectionId === of)
 
 type Projects = readonly { id: string; name: string }[]
-const projectName = (id: string, projects: Projects) =>
-  projects.find((p) => p.id === id)?.name ?? 'an unavailable project'
-function headline({ kind, projectId }: News, projects: Projects) {
-  const name = projectName(projectId, projects)
-  switch (kind) {
+const about = (news: News, projects: Projects) =>
+  projectNames(
+    news.kind === 'readers' ? news.groups.map((g) => g.projectId) : [news.projectId],
+    projects,
+  )
+function headline(news: News, projects: Projects) {
+  const name = about(news, projects)
+  switch (news.kind) {
+    case 'readers': {
+      const { view, readers } = news
+      const people = readers.map((id) => (view && handle(view, id)) ?? id)
+      return `New readers were confirmed for ${name}: ${conjunction(people)}`
+    }
     case 'sharing':
       return `Sharing was turned on for ${name}`
     case 'lookups':
@@ -240,7 +272,7 @@ export function date(time: number) {
   const { day, hour } = moment(time)
   return `${day} at ${hour}`
 }
-function when(time: number) {
+export function when(time: number) {
   const { hour, today } = moment(time)
   return today ? `today at ${hour}` : date(time)
 }
@@ -265,15 +297,15 @@ function looser({ from, group: { policy } }: Section) {
   return { shared: labels('share'), removed: labels('redact') }
 }
 /** What leaves this bb now and didn't before. */
-function letsThrough(news: Section) {
-  const { group, paused } = news
+function letsThrough(news: Section, when: string) {
+  const { group } = news
   const { name } = group
   const kinds = looser(news)
   const [shared, removed] = [list(kinds.shared), list(kinds.removed)]
   return [
     shared &&
-      (paused
-        ? `When it does, new messages in the section “${name}” are shared with ${shared}.`
+      (when
+        ? `${when}new messages in the section “${name}” are shared with ${shared}.`
         : `New messages in the section “${name}” are now shared with ${shared}.`),
 
     removed &&
@@ -313,19 +345,37 @@ const noRecord = (kind: News['kind']) =>
       lookups: 'turned lookups on',
       opened: 'opened it to other projects',
       filter: 'changed the filter',
+      readers: 'confirmed them',
     }[kind]
   }.`
 
 /** What follows from sharing that is on. */
 function follows(news: Section) {
   const { kind, group, view, paused } = news
+  // Only the read of the Space knows this.
+  const now = view?.groups.find((g) => g.sectionId === group.sectionId)?.paused
   const space = 'the Space ' + spaceName(news.space)
+  const when = !paused
+    ? ''
+    : now === 'readers'
+      ? // Something else can still wait after that.
+        'When it goes on, '
+      : now === 'returning'
+        ? 'When you do, '
+        : 'When it does, '
   const where = `${kind === 'opened' ? 'every thread of ' : ''}the section “${group.name}”`
   return [
-    paused && 'Sharing is paused until access is verified, and can go on by itself.',
+    paused &&
+      (now === 'agreement'
+        ? 'Sharing is paused, and goes on by itself once you agree to what stays readable if you are removed or made a reader.'
+        : now === 'returning'
+          ? 'Sharing is paused until you confirm that what you shared before becomes readable again.'
+          : now === 'readers'
+            ? 'Sharing is paused until you confirm who can read.'
+            : 'Sharing is paused until access is verified, and can go on by itself.'),
     kind === 'filter'
-      ? `${letsThrough(news)} They go to ${space}.`
-      : `${paused ? 'When it does, new' : 'New'} messages in ${where} go to ${space}.`,
+      ? `${letsThrough(news, when)} They go to ${space}.`
+      : `${when ? when + 'new' : 'New'} messages in ${where} go to ${space}.`,
     kind === 'sharing' &&
       group.anyProject &&
       'Threads of other projects in this section share too.',
@@ -416,7 +466,7 @@ function Item({
   const { kind, projectId, view, id, of, ids, changes } = news
   const { day, hour, today } = moment(news.since)
   const space = 'the Space ' + spaceName(news.space)
-  const name = projectName(projectId, projects)
+  const name = about(news, projects)
   const stays = `What was shared stays in ${space}.`
   // The way back that belongs to this change. Stopping needs no Space, and what
   // changes a section does, so there it stops while the section can't share.
@@ -429,6 +479,26 @@ function Item({
         run: () => rpc.call('lookups', { on: false, projectId }),
         done: `Lookups are off for ${name}.`,
         failed: 'Could not turn lookups off. They may still be on. Try again.',
+      }
+    // Nobody can be taken off the list here, only by the owner of the Space.
+    if (news.kind === 'readers')
+      return {
+        ends: 'sharing' as const,
+        here: 'stop it',
+        press:
+          news.groups.length > 1
+            ? `Stop sharing from these ${news.groups.length} projects`
+            : 'Stop sharing',
+        run: async () => {
+          const rows = await Promise.all(
+            news.groups.map(({ projectId, sectionId }) =>
+              ownStop(sectionId, () => rpc.call('stop', { projectId, sectionId })),
+            ),
+          )
+          return rows.every(Boolean)
+        },
+        done: `Sharing stopped for ${name}. ${stays}`,
+        failed: 'Could not stop sharing. It may still be on. Try again.',
       }
     const account = view?.account
     if (news.kind !== 'sharing' && account && news.enabled) {
@@ -493,6 +563,13 @@ function Item({
             ? names(view, view.account.writers) + ' can write there now.'
             : 'Who can write there can’t be checked right now.'}{' '}
           Your agents will read what is written there. {noRecord(news.kind)}
+        </p>
+      ) : news.kind === 'readers' ? (
+        <p>
+          {news.readers.every((id) => view?.account?.readers.includes(id)) &&
+            `What is shared from ${news.groups.length > 1 ? 'these projects' : 'this project'} reaches them too. `}
+          {canRead(view, 'what is in ' + space)} What was shared stays there.{' '}
+          {noRecord(news.kind)}
         </p>
       ) : (
         <p>{follows(news)}</p>
@@ -581,6 +658,8 @@ export function Changes({
   news,
   projects,
 }: ReturnType<typeof useNotices> & { projects: Projects }) {
+  // The next notice moves up to where the last one was.
+  useAppeared([...done, ...news].map((row) => row.id).join() || undefined)
   const left = useRef<Element | null>(null)
   // From a notice that goes, on to the next one, and at last to the open tab.
   useEffect(() => {

@@ -1,6 +1,7 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
-import { useKept } from './kept.ts'
+import { useAppeared } from './appeared.ts'
+import { begun, changed, ended, reason, says, type Sent, type Step } from './sent.ts'
 
 const modern = [
   'at.droidspace.project.thread',
@@ -48,12 +49,18 @@ export const envelope = z.object({
   automaticSharing: z.literal(false),
   space: token,
 })
+// What somebody agrees to with their first share. The approval covers it.
+export const agreement = z.object({ lead: z.string(), text: z.string() })
+// Shown if hidden records of this account become readable again with this share.
+export const comesBack = z.object({ about: z.string() })
 const preview = envelope.extend({
   preview: z.literal(true),
   writer: did,
   audience: z.literal('All Space readers'),
   readers: z.array(did),
   approval: digest,
+  agreement: agreement.optional(),
+  comesBack: comesBack.optional(),
   sources: z.array(item),
   draft: z.strictObject({
     $type: z.enum([modern[1], legacy[1]]),
@@ -87,12 +94,29 @@ export type DecisionRequest = Base & {
 }
 export type ConversationRequest = Request | DecisionRequest
 export type ConversationResult = z.infer<typeof result>
+// A question or a reply that somebody is writing.
+export type Ask = {
+  text: string
+  to: string
+  reply: boolean
+  sent?: Sent
+  // Whether what may have been shared was a reply. Somebody can write something else since.
+  replied?: boolean
+}
 type Props = {
   target: Place
   me: string
   handles: Record<string, string>
   writer: boolean
   run: (request: ConversationRequest) => Promise<unknown>
+  // The panel keeps it, because the form can go away before somebody is finished, or
+  // before the answer to a share comes.
+  ask?: Ask
+  onAsk?: (next: (before?: Ask) => Ask) => void
+  // The message that it was about is gone. The panel says so above the form.
+  moved?: boolean
+  // Tells its field from the one of another question.
+  name?: string
 }
 
 export type Place = { space: string; repo: string; collection: string; rkey: string }
@@ -155,10 +179,91 @@ function matches(p: Preview, r: Draft) {
 // preview can help. Otherwise the message says who can do what about it.
 export class Refused extends Error {
   readonly reason?: string
-  constructor(message: string, reason?: string) {
+  // Where the person can agree, if that is what is missing and this sign-in can't save it.
+  readonly page?: string
+  constructor(message: string, reason?: string, page?: string) {
     super(message)
     this.reason = reason
+    this.page = page
   }
+}
+
+/** The text that somebody agrees to, right above the button or the box that does it. */
+export function Agreement({ lead, text }: { lead?: string; text: string }) {
+  return (
+    <>
+      {lead && <strong>{lead}</strong>}
+      <div className="ds-agreement ds-stack">
+        {text.split('\n\n').map((words) => (
+          <p key={words}>{words}</p>
+        ))}
+      </div>
+    </>
+  )
+}
+/**
+ * What becomes readable again, above the button that does it and above any agreement. Its
+ * first two sentences say what happens, and the rest what somebody can do about it.
+ */
+export function ComesBack({ about }: { about: string }) {
+  const [, what = '', rest = about] = /^(.*?\. .*?\.) (.*)$/s.exec(about) ?? []
+  return (
+    <>
+      {what && (
+        <p>
+          <strong>{what}</strong>
+        </p>
+      )}
+      <p>{rest}</p>
+    </>
+  )
+}
+/**
+ * For a sign-in that can't save the agreement. Never tell anybody to connect again, because
+ * that would stop sharing for all their projects.
+ */
+export function AgreeElsewhere({
+  page,
+  space,
+  next,
+}: {
+  page?: string
+  space: string
+  next: string
+}) {
+  const first = 'Your sign-in in this bb can’t store your agreement.'
+  const last = `Your connection here stays as it is. Once you have agreed, ${next}`
+  return page ? (
+    <>
+      {first} The web console asks you to sign in once, only for this. {last}
+    </>
+  ) : (
+    <>
+      {first} Agree on the command line:{' '}
+      <code>droidspace --profile agree login HTTPS_PDS {space} agreement</code>, and then{' '}
+      <code>droidspace --profile agree agree</code>. Put the address of your account’s
+      server in place of HTTPS_PDS. {last}
+    </>
+  )
+}
+/** The way to that page. In a row of buttons, it is the main one. */
+export function AgreementLink({ page, className }: { page?: string; className: string }) {
+  return (
+    page && (
+      <a className={className} href={page} target="_blank" rel="noopener noreferrer">
+        Agree in the web console ↗
+      </a>
+    )
+  )
+}
+/** Both for a preview, which stands in a status line. */
+export function AgreeBeforeSharing({ page, space }: { page?: string; space: string }) {
+  return (
+    <>
+      <AgreeElsewhere {...{ page, space }} next="preview it again. Your text stays here." />
+      <AgreementLink page={page} className="ds-away" />
+    </>
+  )
 }
 
 // Quote data literally, including invisible direction controls.
@@ -183,32 +288,73 @@ export function Conversation(props: Props) {
   )
 }
 
-function Selection({ me, target, writer, handles, run }: Props & { target: Target }) {
-  const kept = (what: string) => JSON.stringify([what, me, target])
-  const [text, setText] = useKept(kept('text'), '')
+/** After a share without an answer, wherever the conversation can be read. */
+export const lookFirst = 'Look in the conversation first.'
+
+// Whoever writes after a success starts the next one.
+const edited: Step = (before) => (before?.status?.made ? undefined : changed(before))
+
+function Selection({
+  me,
+  target,
+  writer,
+  handles,
+  run,
+  ask: kept,
+  onAsk,
+  moved,
+  name: field,
+}: Props & { target: Target }) {
   const name = (id: string) => handles[id] || 'Unresolved account · ' + id
   const recipients = Object.keys(handles).filter(
     (id) => id !== me && did.safeParse(id).success,
   )
+  const suggested = recipients.includes(target.repo) ? target.repo : ''
+  const first: Ask = { text: '', to: suggested, reply: false }
+  const [own, setOwn] = useState<Ask>()
+  const ask = (onAsk ? kept : own) ?? first
+  const { text, reply, sent } = ask
+  const edit = (next: (before: Ask) => Ask) =>
+    (onAsk ?? setOwn)((before) => next(before ?? first))
+  const step = (next: Step) => edit((before) => ({ ...before, sent: next(before.sent) }))
   const [, message] = projectCollections(target.space)
-  const [to, setTo] = useKept(kept('to'), target.repo === me ? '' : target.repo)
-  const [reply, setReply] = useKept(kept('reply'), false)
+  // Somebody chosen before may have lost access since. Without the readers, nobody knows.
+  const to = recipients.includes(ask.to) ? ask.to : ''
+  const unreachable = !!ask.to && !to && me in handles
   const [review, setReview] = useState<{ request: Draft; value: Preview }>()
   const [context, setContext] = useState<Item>()
+  useAppeared(review ?? context)
   const [accepted, setAccepted] = useState(false)
-  const [status, setStatus] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [working, setBusy] = useState(false)
+  const busy = working || !!sent?.sending
+  const line = busy
+    ? 'Working…'
+    : sent &&
+      (moved || review
+        ? reason(sent)
+        : [says(sent), sent.unsure && lookFirst].filter(Boolean).join(' '))
   const lock = useRef(false)
   const quoted = useRef<HTMLTextAreaElement>(null)
-  function reset() {
+  function change(to: Partial<Ask>) {
     setReview(undefined)
-    setStatus('')
+    edit((before) => ({ ...before, ...to, sent: edited(before.sent) }))
   }
+  // What a closed form was only reading or previewing doesn't matter to the next one.
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+    }
+  }, [])
   async function execute(request: Request) {
-    if (lock.current) return
+    if (lock.current || sent?.sending) return
     lock.current = true
     setBusy(true)
-    reset()
+    setReview(undefined)
+    const approved = request.action !== 'read' && !!request.approval
+    step(approved ? begun : edited)
+    const what = reply ? 'reply' : 'question'
     setContext(undefined)
     setAccepted(false)
     try {
@@ -227,23 +373,39 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
           data.ref.space !== target.space ||
           data.ref.repo !== me ||
           data.ref.collection !== message ||
-          data.ref.rkey !== 'review_' + request.approval
+          // The key comes from the message alone, and this approval covers more.
+          (review?.value.agreement || review?.value.comesBack
+            ? !/^review_[a-f0-9]{64}$/.test(data.ref.rkey)
+            : data.ref.rkey !== 'review_' + request.approval)
         )
           throw Error()
-        setText('')
-        setStatus('Published to the Space.')
+        const status = { says: 'Published to the Space.', made: data.ref }
+        edit((before) => ({ ...before, text: '', sent: ended(status)(before.sent) }))
       } else {
         if (!('preview' in data) || !matches(data, request)) throw Error()
         setReview({ request, value: data })
       }
     } catch (error) {
-      setStatus(
-        error instanceof Refused
-          ? error.message
-          : request.action !== 'read' && request.approval
-            ? 'Publication unconfirmed. Refresh history before trying again.'
-            : 'Unavailable. Check access, recipient and record eligibility, then try again.',
-      )
+      if (gone.current && !approved) return
+      if (error instanceof Refused)
+        step(
+          ended({
+            says: error.message,
+            ...(error.reason === 'agreement' && { elsewhere: { page: error.page } }),
+          }),
+        )
+      else if (approved)
+        edit((before) => ({
+          ...before,
+          replied: reply,
+          sent: ended({ says: `We can’t tell whether your ${what} was shared.` }, true)(),
+        }))
+      else
+        step(
+          ended({
+            says: 'Unavailable. Check access, recipient and record eligibility, then try again.',
+          }),
+        )
     } finally {
       lock.current = false
       setBusy(false)
@@ -255,7 +417,7 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
       className="ds-stack"
       style={{ overflowWrap: 'anywhere' }}
     >
-      {writer && (
+      {writer && !(moved && sent?.status?.made) && (
         <fieldset disabled={busy}>
           <legend>Ask or reply</legend>
           {/* bb draws no frame around the form, so the first gap has to be here. */}
@@ -269,9 +431,7 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
               <select
                 value={reply ? 'reply' : 'ask'}
                 onChange={(e) => {
-                  reset()
-                  setText('')
-                  setReply(e.target.value === 'reply')
+                  change({ text: '', reply: e.target.value === 'reply' })
                 }}
               >
                 <option value="ask">
@@ -288,13 +448,7 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
             ) : (
               <label>
                 Recipient
-                <select
-                  value={to}
-                  onChange={(e) => {
-                    reset()
-                    setTo(e.target.value)
-                  }}
-                >
+                <select value={to} onChange={(e) => change({ to: e.target.value })}>
                   <option value="">Choose a reader</option>
                   {recipients.map((id) => (
                     <option key={id} value={id}>
@@ -304,28 +458,25 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
                 </select>
               </label>
             )}
+            {!reply && unreachable && (
+              <p>The person you chose can’t read here any more. Choose somebody else.</p>
+            )}
             <p>Omit credentials, local paths and private context.</p>
             <label>
               Message{' '}
               <textarea
                 data-field="message"
+                data-name={field}
                 rows={4}
                 maxLength={16384}
                 value={text}
-                onChange={(e) => {
-                  reset()
-                  setText(e.target.value)
-                }}
+                onChange={(e) => change({ text: e.target.value })}
               />
             </label>
             {!review ? (
               <button
                 type="button"
-                disabled={
-                  !text.trim() ||
-                  (!reply && (to === me || !recipients.includes(to))) ||
-                  (reply && target.repo === me)
-                }
+                disabled={!text.trim() || (!reply && !to) || (reply && target.repo === me)}
                 onClick={() =>
                   execute({
                     me,
@@ -340,7 +491,8 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
             ) : (
               <div className="ds-stack">
                 <strong>
-                  Nothing is shared until this preview is confirmed. Read it first.
+                  Nothing {sent?.unsure && 'more '}is shared until this preview is
+                  confirmed. Read it first.
                 </strong>
                 <p>All Space readers now · {review.value.readers.map(name).join(', ')}</p>
                 <p>To {name(review.value.draft.to[0])}</p>
@@ -362,17 +514,33 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
                   </pre>
                 </details>
                 <p>The record shows whose account shared it, not who pressed the button.</p>
+                {review.value.comesBack && <ComesBack {...review.value.comesBack} />}
+                {review.value.agreement && <Agreement {...review.value.agreement} />}
+                {sent?.unsure && (
+                  <strong>
+                    {ask.replied === reply
+                      ? `We can’t tell whether you have shared this ${reply ? 'reply' : 'question'} before. If you have, this can make a second one. Look in this conversation first.`
+                      : `${sent.unsure} ${lookFirst}`}
+                  </strong>
+                )}
                 <div className="ds-line">
-                  <button type="button" onClick={reset}>
-                    Cancel preview
-                  </button>
                   <button
                     type="button"
+                    className="ds-primary"
                     onClick={() =>
                       execute({ ...review.request, approval: review.value.approval })
                     }
                   >
-                    Approve and publish to Space
+                    {review.value.agreement ? 'Agree' : 'Approve'} and publish to Space
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReview(undefined)
+                      step(edited)
+                    }}
+                  >
+                    Cancel preview
                   </button>
                 </div>
               </div>
@@ -380,8 +548,13 @@ function Selection({ me, target, writer, handles, run }: Props & { target: Targe
           </div>
         </fieldset>
       )}
-      <p role="status">{busy ? 'Working…' : status}</p>
-      {!context ? (
+      <p role="status">
+        {line}{' '}
+        {!busy && sent?.status?.elsewhere && (
+          <AgreeBeforeSharing {...sent.status.elsewhere} space={target.space} />
+        )}
+      </p>
+      {moved ? null : !context ? (
         <button
           type="button"
           disabled={busy}

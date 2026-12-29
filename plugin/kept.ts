@@ -12,7 +12,7 @@ import {
 // The panel removes everything while it can't tell what may still be shown. What somebody
 // was writing is theirs, so it comes back with the page, and the cursor with it. Only in
 // memory, never in the browser's storage, and gone when they leave the panel.
-type Cursor = { field: string; top: number; range: [number, number] }
+type Cursor = { field: string; name?: string; top: number; range: [number, number] }
 function create() {
   const values = new Map<string, unknown>()
   // The forms that are known, and those that are on the page now.
@@ -83,7 +83,8 @@ export function useForget(names: readonly string[], when: boolean) {
 }
 
 // For the page itself. `shown` says how much of it there is; less means that something
-// went away. Text fields that get the cursor back have a `data-field`.
+// went away. Text fields that get the cursor back have a `data-field`, and a `data-name` if
+// there can be several.
 export function useShown(shown: number) {
   const store = useContext(Kept)
   const before = useRef(shown)
@@ -108,7 +109,7 @@ export function useShown(shown: number) {
     if (!cursor || !shown) return
     const field = [
       ...document.querySelectorAll<HTMLInputElement>('.ds-hub [data-field]'),
-    ].find((node) => node.dataset.field === cursor.field)
+    ].find(({ dataset }) => dataset.field === cursor.field && dataset.name === cursor.name)
     if (field || back) store.cursor = undefined
     if (!field || field === document.activeElement) return
     const hub = field.closest('.ds-hub')
@@ -124,6 +125,7 @@ function cursorIn(active: Element): Cursor | undefined {
   if (!hub || !dataset.field) return
   return {
     field: dataset.field,
+    name: dataset.name,
     top: hub.scrollTop,
     range: [selectionStart ?? 0, selectionEnd ?? 0],
   }

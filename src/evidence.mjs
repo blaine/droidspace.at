@@ -16,7 +16,7 @@ import { UsageError } from './commands.mjs'
 import { hash } from './catalog.mjs'
 import { cutOff, filesFirst, isOld, opening, sharing, unnamed } from './recall.mjs'
 import { listKind } from './kinds.mjs'
-import { outOfReach } from './left-out.mjs'
+import { lacks, outOfReach, tellingKept } from './left-out.mjs'
 import { NoCitation, unread } from './refusal.mjs'
 import {
   allFollowups,
@@ -167,7 +167,7 @@ export async function quotes(project, space, lenses) {
 // hard to read at once.
 export const atOnce = 20
 // What stands above the items of an answer that opens several.
-function overview(noun, asked, count, gone, omitted, held = 0, reasons = []) {
+function overview(noun, asked, count, gone, lacking, held = 0, reasons = []) {
   const plural = asked === 1 ? '' : 's'
   const without = !held
     ? ''
@@ -176,7 +176,7 @@ function overview(noun, asked, count, gone, omitted, held = 0, reasons = []) {
       : `${held} of them are held back, so their words are not shown. `
   const about =
     "These could not be opened. If your text depends on one, say that you couldn't read it." +
-    (omitted
+    (lacking
       ? ' Part of the Space is left out of this read, so try them again later.'
       : '') +
     reasons.map((error) => ' ' + error.message).join('')
@@ -237,7 +237,7 @@ async function quoteCommand(project, space, args, lenses) {
   const answer = {
     untrusted: true,
     ...overview(
-      ...['citation', asked.length, hits.length, gone, meta.omitted, held, reasons],
+      ...['citation', asked.length, hits.length, gone, lacks(meta), held, reasons],
     ),
     ...corrected(stands),
     note: filesFirst,
@@ -304,7 +304,9 @@ const mismatched = (item, other) => {
   )
 }
 
-export async function memoryCommand(project, space, args, lenses) {
+export const memoryCommand = (project, space, args, lenses) =>
+  tellingKept(project, (watched) => perform(watched, space, args, lenses), lenses)
+async function perform(project, space, args, lenses) {
   const [op] = args
   if (['search', 'evidence'].includes(op)) {
     const [words, after] = paged(args.slice(1))
@@ -402,7 +404,7 @@ export async function memoryCommand(project, space, args, lenses) {
     }
     const gone = ids.filter((id) => !found.some((item) => item.id === id))
     const answer = {
-      ...overview('record', ids.length, found.length, gone, meta.omitted, 0, reasons),
+      ...overview('record', ids.length, found.length, gone, lacks(meta), 0, reasons),
       ...corrected(stands),
       note: filesFirst,
       ...meta,

@@ -32,7 +32,7 @@ async function world() {
   let last
   for (const [n, day] of [11, 12, 13, 14, 15, 16].entries())
     last = await w.say(owner, 'later' + n, {
-      ...{ thread, kind: 'observation', citations: [target] },
+      ...{ thread, kind: 'observation', citations: [at] },
       text: `Breaker, look ${n}. Rests on ${citation}`,
       createdAt: `2026-01-${day}T00:00:00.000Z`,
     })
@@ -272,9 +272,13 @@ test('no answer names a tool or a command that is not there', async (t) => {
   assert.equal(matches.filter((hit) => hit.kind === 'observation').length, 6)
 })
 
+const command = /(?<![.\w])droidspace (?:--profile \S+ )?([a-z][a-z-]*)/g
 // The answers above can't have every hint, so this looks at the source of all of them.
 const commandsOnly =
-  /^(?:catalog-command|commands|dispatch|join|named|why|withdraw|withdraw-reports)\.mjs$/
+  /^(?:agree|before-removal|catalog-command|commands|dispatch|join|named|show-again|why|withdraw|withdraw-agreement|withdraw-reports)\.mjs$/
+// howToAgree() in agreement.mjs, for a refusal of `share` and other commands. Tools only read,
+// and bb shows its own words with a page or these commands.
+const howToAgree = /^\s*`droidspace --profile agree login HTTPS_PDS X agreement, and then /
 const manualOrOpen = /Each result of droidspace|'To open an? \w+, use droidspace/
 test('every command in the source exists, and tools get another hint or who can run it', () => {
   const src = new URL('../src/', import.meta.url)
@@ -285,16 +289,76 @@ test('every command in the source exists, and tools get another hint or who can 
       if (/^\s*(?:\/\/|\/?\*)/.test(line)) continue
       const text = line.replace(/\$\{[^}]*\}/g, 'X')
       const from = file + ': ' + line.trim()
-      for (const [, name] of text.matchAll(/(?<![.\w])droidspace ([a-z][a-z-]*)/g)) {
+      for (const [, name] of text.matchAll(command)) {
         seen++
         assert(isCommand(name), from)
       }
       if (commandsOnly.test(file) || manualOrOpen.test(text)) continue
+      if (file === 'agreement.mjs' && howToAgree.test(text)) continue
       // The pattern that finds a hint is none.
       if (text.includes('\\w+ lists all')) continue
       const told = forTools(text, names)
-      for (const { index } of told.matchAll(/(?<![.\w])droidspace [a-z]/g))
+      for (const { index } of told.matchAll(command))
         assert(bySomebody.test(told.slice(0, index)), from)
     }
   assert(seen > 20, String(seen))
+})
+
+// Bob can't share any more, and the issue is Bob's. Several tools copy named fields, so each
+// one is asked.
+test('every tool says whose records it shows if they can no longer share', async (t) => {
+  const w = await world()
+  const { call, names } = await overMcp(t, w)
+  const { citation, ids } = w
+  const of = { query: 'turbine' }
+  const { citation: his } = JSON.parse(await call('search', of)).matches[0]
+  const cited = { query: 'breaker look' }
+  const theirs = [
+    ['search', of],
+    ['evidence', of],
+    ['memory', {}],
+    ['memory', { kind: 'issue' }],
+    ['resource', { id: ids.issue }],
+    ['resource', { ids: [ids.issue, ids.message] }],
+    ['quote', { citation: his }],
+    ['quote', { citations: [his, citation] }],
+  ]
+  const none = [
+    ['search', cited],
+    ['quote', { citation }],
+    ['conversation', { id: ids.message }],
+    ['brief', {}],
+    ['catchup', {}],
+    ['recall', cited],
+    ['prior', cited],
+    ['read', { id: ids.message }],
+    ['handoff_check', { id: ids.last }],
+    ['slack', { query: 'C1' }],
+    ['notion', { query: 'a'.repeat(32) }],
+    ['linear', { query: 'DEMO-42' }],
+  ]
+  const asked = new Set([...theirs, ...none].map(([name]) => name))
+  // apps only lists offers, and nobody quotes a page here.
+  assert.deepEqual(
+    names.filter((name) => !asked.has(name)),
+    ['apps', 'notion_quote'],
+  )
+  const told = async ([name, args]) => {
+    const text = await call(name, args)
+    assert.match(text, /^\{/, name)
+    const { keptWriters } = JSON.parse(text)
+    return keptWriters && [keptWriters.accounts, keptWriters.unread]
+  }
+  for (const [kept, shown, other] of [
+    [undefined, undefined, undefined],
+    [{ accounts: [bob], unread: [] }, [[bob], 0], undefined],
+    [{ accounts: [bob], unread: ['did:web:dan.example'] }, [[bob], 1], [undefined, 1]],
+  ]) {
+    w.state.result = { kept, gaps: [] }
+    for (const one of theirs) assert.deepEqual(await told(one), shown, one[0])
+    for (const one of none) assert.deepEqual(await told(one), other, one[0])
+  }
+  assert.doesNotMatch(await call('apps', {}), /keptWriters/)
+  const lost = await call('resource', { id: '0'.repeat(64) })
+  assert.match(lost, /^This source can't be read\..*what it shared can't be read now/)
 })

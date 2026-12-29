@@ -546,6 +546,8 @@ test(
     await owner.grant(bob.did, 'writer')
     await owner.grant(carol.did, 'reader')
     await net.processAll()
+    await bob.open(where).agree()
+    await net.processAll()
 
     const port = await new Promise((resolve) => {
       const probe = createServer().listen(0, '127.0.0.1', () => {

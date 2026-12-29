@@ -1,0 +1,56 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.project.former",
+  "description": "The owner's note about one person who shared here and lost write access. It names the list of what stays readable, or says that nothing is shown. The key is the SHA-256 of the person's DID in hex, so there is one note for each person. A reader refuses unknown fields.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "person", "shown", "at"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "person": {
+            "type": "string",
+            "format": "did"
+          },
+          "shown": {
+            "type": "boolean",
+            "description": "If true, the list applies, and salt, total and parts are needed. If false, nothing by this person is shown, and those three are left out."
+          },
+          "at": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the owner wrote this, exactly as toISOString() gives it. Only for display."
+          },
+          "salt": {
+            "type": "string",
+            "minLength": 32,
+            "maxLength": 32,
+            "description": "16 random bytes as lowercase hex, new for each list."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of hashes in all parts."
+          },
+          "parts": {
+            "type": "array",
+            "minLength": 1,
+            "maxLength": 16,
+            "description": "The keys of the parts, each only once.",
+            "items": {
+              "type": "string",
+              "minLength": 64,
+              "maxLength": 64
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -14,7 +14,7 @@ import {
   namespace,
   releaseCollection,
 } from '../src/namespace.mjs'
-import { collection, limitedSpace, mapping } from './limited.mjs'
+import { collection, issue, limitedSpace, mapping } from './limited.mjs'
 import { goesNotice, versionsOf, withdraw } from '../src/withdraw.mjs'
 import { version, withApp } from './app-space.mjs'
 
@@ -126,7 +126,7 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
       ['Marigold plan 2', 2, 1, true],
     )
     assert(preview.audience.some(([did, read]) => did === people.carol.did && read))
-    assert.match(preview.notice, /at their next read.*Copies.*quoted.*can't be undone/)
+    assert.match(preview.notice, /at their next read.*Copies.*quoted.*You can't undo this/)
     assert.equal((await rest.items()).length, 4)
     // Which versions go, in the words that readers get for them. An old one can't go alone.
     const going = [
@@ -225,7 +225,7 @@ test(
       const body = (text) => [{ id: 'b1', text, authorId: 'U_ada' }]
       const make = (n, text, more = {}) =>
         capture(version(n, { title: 'Crane', bodies: body(text), ...more }))
-      const secret = /orlo|0142/i
+      const secret = /orlo|0555 0142/i
       const first = await make(1, 'Call Orlo on 0555 0142. The winch is loose.')
       const second = await make(2, 'The winch is loose.')
       const comments = [
@@ -374,6 +374,7 @@ test('a withdrawal that is cut short can be finished', { timeout: 180000 }, asyn
     const { carol } = lab.people
     await lab.admin.grant(carol.did, 'writer')
     await lab.settle()
+    await (await as(carol, 'agreement')).approve(['agree'])
     const source = await as(carol, 'source:' + collection)
     const { ref: only } = await source.approve(['catalog', 'capture'], version(5))
     const last = ['withdraw', recordId(only)]
@@ -554,6 +555,121 @@ test(
     })
   },
 )
+
+test('without a former writer’s mapping, another one identifies what it can', async () => {
+  const names = ['owner', 'bob', 'dan'].map((name) => `did:web:${name}.example`)
+  const [owner, bob, dan] = names
+  const space = 'at:space/' + owner + '/at.droidspace.project/lab'
+  const world = limitedSpace(space, owner, [bob, dan])
+  const reads = (format) => ({ version: format, when: { path: 'format', equals: format } })
+  await world.enable(await world.lens(bob, mapping(reads(1))))
+  await world.enable(await world.lens(owner, mapping(reads(2))))
+  const share = (n, format) =>
+    world.record(dan, issue({ format, updatedAt: `2026-01-0${n}T00:00:00Z` }))
+  const rows = [await share(1, 1), await share(2, 2), await share(3, 2)]
+  const [oldest, , latest] = rows.map((row) => recordId(row.ref))
+  let gone = false
+  const view = async () => {
+    const seen = world.rows.filter(({ ref }) => !gone || ref.repo !== bob)
+    const { result } = await world.project.snapshotWithCollections([], () => [])
+    if (gone) {
+      result.excluded = [{ repo: bob, reason: 'unavailable' }]
+      result.kept = { accounts: [], unread: [bob] }
+    }
+    const select = (names) => seen.filter((r) => names.includes(r.ref.collection))
+    return { result, members: world.members, select }
+  }
+  const project = {
+    async snapshotWithCollections(schemas, discover) {
+      const { select, ...read } = await view()
+      discover(select)
+      return read
+    },
+    ownRecords: async (name) =>
+      world.rows.filter(({ ref }) => ref.repo === dan && ref.collection === name),
+    async withdraw(name, keys, allowed) {
+      const { members, result, select } = await view()
+      await allowed(members, result, select)
+      for (const row of rows) if (keys.includes(row.ref.rkey)) world.remove(row)
+    },
+  }
+  const account = { did: dan, open: () => project }
+  const session = { identifier: dan, space, role: 'withdraw:' + collection }
+  const run = (...args) => withdraw([latest, ...args], account, session)
+  const whole = await run()
+  assert.deepEqual([whole.versions, whole.unidentified], [3, undefined])
+  gone = true
+  const part = await run()
+  assert.deepEqual([part.versions, part.unidentified.ids], [2, [oldest]])
+  assert.match(part.notice, /mapping by somebody who lost write access can't be read now/)
+  assert.deepEqual([part.keptWriters.total, part.keptWriters.unread], [0, 1])
+  assert.deepEqual([part.incomplete, whole.keptWriters], [undefined, undefined])
+  const { approval } = await run('--edited', 'body')
+  assert.equal(approval, undefined)
+  // Between the review and the deletion counts too.
+  const { withdraw: send } = project
+  project.withdraw = (...args) => {
+    gone = false
+    return send(...args)
+  }
+  await assert.rejects(run('--approve', part.approval), rejected(2, /Review/))
+  assert.equal((await project.ownRecords(collection)).length, 3)
+  gone = true
+  project.withdraw = send
+  const receipt = await run('--approve', part.approval)
+  assert.deepEqual([receipt.status, receipt.versions], ['withdrawn', 2])
+  assert.match(receipt.notice, /could identify is gone.*mapping by somebody.*: 1\./)
+  // Nor is it sure if every record that is left could be placed.
+  world.remove(rows[0])
+  await share(2, 2)
+  await share(3, 2)
+  const again = await run('--approve', (await run()).approval)
+  assert.deepEqual([again.versions, again.unidentified], [2, undefined])
+  assert.match(again.notice, /could identify is gone.*mapping by somebody/)
+})
+
+// They may still read, but their records are too large for the shared read. Their own server
+// gives them these, with their mapping.
+test('a former operator’s own mapping counts as read', async () => {
+  const [owner, bob] = ['did:web:owner.example', 'did:web:bob.example']
+  const space = 'at:space/' + owner + '/at.droidspace.project/lab'
+  const world = limitedSpace(space, owner, [bob])
+  await world.enable(await world.lens(bob, mapping()))
+  const share = (n) => world.record(bob, issue({ updatedAt: `2026-01-0${n}T00:00:00Z` }))
+  const rows = [await share(1), await share(2)]
+  world.leave(bob)
+  const view = async () => {
+    const { result } = await world.project.snapshotWithCollections([], () => [])
+    result.excluded = [{ repo: bob, reason: 'too-large' }]
+    result.kept = { accounts: [], unread: [bob] }
+    const select = (names) => world.select(names).filter(({ ref }) => ref.repo !== bob)
+    return { result, members: world.members, select }
+  }
+  const project = {
+    async snapshotWithCollections(schemas, discover) {
+      const { select, ...read } = await view()
+      discover(select)
+      return read
+    },
+    ownRows: async (names) => world.select(names).filter(({ ref }) => ref.repo === bob),
+    async withdraw(name, keys, allowed) {
+      const { members, result, select } = await view()
+      await allowed(members, result, select)
+      for (const row of rows) if (keys.includes(row.ref.rkey)) world.remove(row)
+    },
+  }
+  const account = { did: bob, open: () => project }
+  const session = { identifier: bob, space, role: 'withdraw:' + collection }
+  const run = (...args) => withdraw([recordId(rows[1].ref), ...args], account, session)
+  const preview = await run()
+  assert.equal(preview.versions, 2)
+  assert.doesNotMatch(preview.notice, /mapping/)
+  const receipt = await run('--approve', preview.approval)
+  assert.deepEqual([receipt.status, receipt.versions], ['withdrawn', 2])
+  assert.match(receipt.notice, /Every version is gone/)
+  assert.doesNotMatch(receipt.notice, /mapping/)
+  assert.deepEqual(await project.ownRows([collection]), [])
+})
 
 test('the preview compares what a built-in connector shared, too', async () => {
   const [owner, bob] = ['did:web:owner.example', 'did:web:bob.example']

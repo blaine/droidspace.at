@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from 'react'
 import { useKept } from './kept.ts'
+import { ignoresDoubleClicks } from './appeared.ts'
 import { Dialog, Picker } from './settings.tsx'
 import { experimental_Icon as Icon, useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app'
 import type { contract, State } from './server.ts'
 import { panel, route, type projectHistory } from './history.tsx'
+import { badge, Gone } from './decision.tsx'
 
 type Thread = NonNullable<State['mirrors']>[number]['target']
 type View = State & { history: ReturnType<typeof projectHistory> }
@@ -244,6 +246,7 @@ export function resolveMirror(views: View[] | null, id: string, projectId: strin
         binding: view.target,
         space: view.account.space.split('/').at(-1),
         names: view.handles ?? {},
+        cannotShare: view.history.cannotShare.includes(row.target.repo),
         entries: view.history.children.get(key) ?? [],
       }
   }
@@ -313,6 +316,7 @@ export function MirrorHeader({ mirror }: { mirror: ReturnType<typeof resolveMirr
     )
   return (
     <div
+      {...ignoresDoubleClicks}
       style={{
         display: 'flex',
         gap: 10,
@@ -322,8 +326,10 @@ export function MirrorHeader({ mirror }: { mirror: ReturnType<typeof resolveMirr
         fontSize: 13,
       }}
     >
+      <style>{badge}</style>
       <span>
-        {mirror.names[mirror.target.repo] || 'Collaborator'} · {mirror.space} · Read only
+        {mirror.names[mirror.target.repo] || 'Collaborator'}{' '}
+        {mirror.cannotShare && <Gone />} · {mirror.space} · Read only
         {mirror.watching && ' · Watching'}
       </span>
       <button

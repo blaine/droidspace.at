@@ -190,12 +190,19 @@ export async function sync(full, context) {
     const preview = await review(call, 'capture', grant, record, id, row.rkey)
     // Without an answer, what readers have is no longer what this stamp stands for.
     delete item.stamp
-    const sent = deliver(call, grant, record, preview, row, row.rkey, save, now)
+    // One save says that the record arrived and what readers have now. If the app stopped
+    // between two, the next run would compare the item with the version before.
+    function saveBoth() {
+      const { rkey } = preview
+      if (!row.sent && row.rkey === rkey) {
+        const { revision, links } = record
+        state.known[id] = { revision, links, rkey, digest: fingerprint(record) }
+        item.stamp = stamp
+      }
+      save()
+    }
+    const sent = deliver(call, grant, record, preview, row, row.rkey, saveBoth, now)
     const { created, ref } = await sent
-    const { revision, links } = record
-    const { rkey } = ref
-    state.known[id] = { revision, links, rkey, digest: fingerprint(record) }
-    item.stamp = stamp
     return { id, created, ref }
   }
 
@@ -296,7 +303,7 @@ export async function sync(full, context) {
         if (receipt) result.receipts.push(receipt)
         else result.unchanged++
       } catch (e) {
-        if (!(e instanceof InputError) || e instanceof Changed) throw e
+        if (!(e instanceof InputError) || e instanceof Changed || e.needs) throw e
         // No failure: the writer decided this.
         if (e.withdrawn) {
           stop(id, e.message, { left: e.left, unsure: e.left })

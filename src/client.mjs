@@ -1,9 +1,15 @@
 import { cidForLex } from '@atproto/lex-cbor'
 import { connect } from './transport.mjs'
-import { canPublish, restore } from './profile.mjs'
+import { canPublish, mayAgree, restore } from './profile.mjs'
 import { collectionsFor } from './namespace.mjs'
 import { identity, recordId, reconstruct, ref } from './model.mjs'
-import { formerWriters, requireKey } from './left-out.mjs'
+import {
+  cannotShare,
+  formerWriters,
+  keptWriters,
+  requireKey,
+  silentWriters,
+} from './left-out.mjs'
 import { UsageError } from './refusal.mjs'
 
 const maxTimestamp = Date.parse('9999-12-31T23:59:59.999Z')
@@ -70,8 +76,16 @@ export function bindProject(
     registration: api.registration,
     publish: api.publish,
     requireRoom: api.requireRoom,
+    ownAgreement: api.ownAgreement,
+    agree: api.agree,
     grant: api.grant,
     remove: api.remove,
+    standing: api.standing,
+    membersAnd: api.membersAnd,
+    ownerCatalog: api.ownerCatalog,
+    returning: api.returning,
+    keepable: api.keepable,
+    store: api.store,
     close: () => connection.close?.(),
     // For lookups from a thread that shares nothing. It has no way to write, and
     // takes no probe, which would name a local thread.
@@ -93,12 +107,22 @@ export function bindProject(
       const { snapshot, omitted, excluded = [], discovery } = result
       // Those who can answer later. Reading again soon doesn't get this account listed.
       const lasting = excluded.some((row) => !row.collection && row.reason === 'unlisted')
-      const unavailable = (result.unavailable ?? 0) - (lasting ? 1 : 0)
+      // Nor does it bring back a former writer, whose server may be gone for good. Whoever
+      // may write again can answer, and is still missing.
+      const former = silentWriters(result).length
+      const unavailable = (result.unavailable ?? 0) - (lasting ? 1 : 0) - former
+      const there = new Set(snapshot.records.map((row) => row.repo))
+      const left = cannotShare(result).filter((did) => there.has(did))
       return {
         ...snapshot,
         ...(omitted && { omitted }),
         ...(unavailable && { unavailable }),
         ...formerWriters(result),
+        // Without an answer to look at, this says only what can't be read.
+        ...keptWriters(result),
+        ...(left.length && { cannotShare: left }),
+        agreement: result.agreement,
+        ...(result.returning && { returning: result.returning }),
         ...(discovery && { discovery }),
       }
     },
@@ -106,6 +130,8 @@ export function bindProject(
      * @param {{ threadKey: string, turnKey: string, title: string, prompt: string,
      *   reply: string, promptCreatedAt?: number, replyCreatedAt?: number,
      *   expectedThreadRevision?: string | null }} draft Both times are epoch milliseconds.
+     * @param {(members: any[]) => boolean | Promise<boolean>} allowed
+     * @param {{ agrees?: boolean, returns?: string }} [options]
      */
     async append(
       {
@@ -119,6 +145,7 @@ export function bindProject(
         expectedThreadRevision = undefined,
       },
       allowed,
+      { agrees = false, returns = undefined } = {},
     ) {
       if (typeof allowed !== 'function') throw Error('Explicit sharing approval required')
       if (typeof turnKey !== 'string' || turnKey.length > 500)
@@ -170,10 +197,11 @@ export function bindProject(
       )
       reconstruct({ space, records: [...snapshot.records, ...rows] })
       assistant.replyTo = { ...question, cid: (await cidForLex(user)).toString() }
-      await api.publish(rows, (members, projected) => {
+      const permitted = (members, projected) => {
         if (index.has(identity(thread)) && !unchanged(projected.revisions)) return false
         return allowed(members)
-      })
+      }
+      await api.publish(rows, permitted, { agrees, returns })
       return { created: true, thread, question, response }
     },
   }
@@ -194,6 +222,8 @@ export async function openProject(config, { cache, registration } = {}) {
     return {
       ...bindProject(connection, config.space, cache, registration),
       canPublish: publishes,
+      // Whether this sign-in can save that the person agrees to what stays readable.
+      mayAgree: mayAgree(session),
       canManage:
         session.role === 'owner' && config.identifier === config.space.split('/')[1],
     }

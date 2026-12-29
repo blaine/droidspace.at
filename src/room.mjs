@@ -10,6 +10,8 @@ export const limits = { records: 50000, bytes: 64 * 1024 * 1024 }
 export const answerLimit = 32 * 1024 * 1024
 // The rest stays free for members, policy, mappings and apps, which can't be refused.
 const ownerShare = 3 / 4
+// A list of what stays readable after a removal may use some of that rest, but not all.
+const listShare = 7 / 8
 
 export const rowPath = ({ collection, rkey }) => collection + '/' + rkey
 export const recordBytes = (record) => Buffer.byteLength(JSON.stringify(record))
@@ -36,13 +38,8 @@ function excess({ records, bytes, archived }, room, share = 1) {
 export const beyondRead = (use, room) => excess(use, room)
 export const beyondOwner = (use) => excess(use, limits, ownerShare)
 
-// `held` are the owner's records from a read that was made anyway, each with its size as JSON.
-// `added` are those to write.
-export function requireOwnerRoom(held, added) {
-  const rows = [
-    ...held.values(),
-    ...added.map(({ value, ...at }) => ({ ...at, record: value })),
-  ]
+// Whether these rows of the owner go beyond their share of a read.
+function beyond(rows, share) {
   const use = { records: rows.length, bytes: 0, archived: 0 }
   for (const row of rows) {
     const bytes = row.bytes ?? recordBytes(row.record)
@@ -50,10 +47,22 @@ export function requireOwnerRoom(held, added) {
     // JSON is never shorter than the record in an archive, so this is enough for most.
     use.archived += bytes + rowPath(row).length + 12
   }
-  if (!beyondOwner(use)) return
+  if (!excess(use, limits, share)) return false
   use.archived = 0
   for (const row of rows) use.archived += archivedBytes(rowPath(row), row.record)
-  if (beyondOwner(use)) throw new OwnerFull()
+  return !!excess(use, limits, share)
+}
+// `held` are the owner's records from a read that was made anyway, each with its size as JSON.
+// `added` are those to write.
+export function requireOwnerRoom(held, added) {
+  const adding = added.map(({ value, ...at }) => ({ ...at, record: value }))
+  if (beyond([...held.values(), ...adding], ownerShare)) throw new OwnerFull()
+}
+/** Whether the owner's records still leave enough free with these rows, which can replace some. */
+export function leavesRoom(held, rows) {
+  const all = new Map(held)
+  for (const row of rows) all.set(rowPath(row), row)
+  return !beyond([...all.values()], listShare)
 }
 
 // Another try gets the same answer until the owner takes something back.

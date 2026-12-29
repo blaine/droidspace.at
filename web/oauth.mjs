@@ -1,7 +1,14 @@
 import { NodeOAuthClient } from '@atproto/oauth-client-node'
 import { bounded } from '../src/bounded.mjs'
 import { identityLookup } from '../src/identities.mjs'
-import { loginTarget, targetSpace, verifyGrant } from '../src/profile.mjs'
+import {
+  keepingScope,
+  loginTarget,
+  profileTarget,
+  targetSpace,
+  verifyGrant,
+} from '../src/profile.mjs'
+import { isAgreementRole } from './agreement.mjs'
 import { isIP } from 'node:net'
 import { isValidHandle, isValidDid } from '@atproto/syntax'
 import { createSafeFetch, createUnicastLookup } from '@atproto-labs/fetch-node'
@@ -76,20 +83,29 @@ export function checkEndpoints(metadata, issuer) {
 const prefix = '/oauth/client/'
 const lifetime = 180000
 
+// What a person does with the console beside their agreement, which asks for its own
+// permission and nothing else.
 // Only request reading reserved records. The PDS may return the entire
 // repository in a single pull, including conversations. Run on a trusted host.
-function clientMetadata(origin, target, role) {
-  if (typeof target !== 'string' || target.length > 1024) throw Error('Invalid project')
-  const directory = role === 'directory' && target === 'self'
-  const { scope } = directory ? { scope: 'atproto' } : loginTarget(target, role)
-  const [base, query] = scope.split('?')
+function browsing(target, role) {
+  const [base, query] = loginTarget(target, role).scope.split('?')
   const params = new URLSearchParams(query)
   params.delete('collection')
   params.delete('action')
   params.append('action', 'read')
   params.append('collection', 'com.atproto.space.policy')
   params.append('collection', 'com.atproto.memberspace.member')
-  const id = Buffer.from(JSON.stringify([target, role])).toString('base64url')
+  return base + '?' + params
+}
+// Servers keep what an address answered for a while, and refuse a permission that isn't in it.
+// So the owner's second permission came with a new address. The old one answers as before.
+const second = 2
+function clientMetadata(origin, target, role, version) {
+  if (typeof target !== 'string' || target.length > 1024) throw Error('Invalid project')
+  const directory = role === 'directory' && target === 'self'
+  const keeping = role === 'owner' && version === second ? keepingScope(target) : ''
+  const parts = [target, role, ...(keeping ? [second] : [])]
+  const id = Buffer.from(JSON.stringify(parts)).toString('base64url')
   return {
     client_id: origin + prefix + id + '.json',
     client_name: 'Droidspace',
@@ -100,7 +116,11 @@ function clientMetadata(origin, target, role) {
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     dpop_bound_access_tokens: true,
-    scope: directory ? 'atproto' : base + '?' + params,
+    scope: directory
+      ? 'atproto'
+      : isAgreementRole(role)
+        ? profileTarget(target, role).scope
+        : browsing(target, role) + keeping,
   }
 }
 
@@ -146,8 +166,8 @@ export function createOAuth(origin, testing = {}) {
       return null
     try {
       const id = url.pathname.slice(prefix.length, -5)
-      const [target, role] = JSON.parse(Buffer.from(id, 'base64url').toString())
-      const result = clientMetadata(origin, target, role)
+      const [target, role, version] = JSON.parse(Buffer.from(id, 'base64url').toString())
+      const result = clientMetadata(origin, target, role, version)
       return url.href === result.client_id ? result : null
     } catch {
       return null
@@ -166,7 +186,7 @@ export function createOAuth(origin, testing = {}) {
       (!loopback && !publicOrigin(service))
     )
       throw Error('Expected a trusted HTTPS PDS origin')
-    const info = clientMetadata(origin, target, role)
+    const info = clientMetadata(origin, target, role, second)
     const state = new Map()
     const sessions = new Map()
     let lock = Promise.resolve()
@@ -256,6 +276,7 @@ export function createOAuth(origin, testing = {}) {
           role,
           space: role === 'directory' ? null : targetSpace({ target, role }, agent.did),
           identifier: agent.did,
+          scope: info.scope,
           close,
         }
       } catch (error) {

@@ -10,7 +10,7 @@ import { failed } from '../src/agent-text.mjs'
 import { offerSchema, reportKey, reportSchema } from '../src/apps.mjs'
 import { release, releaseSchema } from '../src/catalog.mjs'
 import { recordId } from '../src/model.mjs'
-import { collectionsForType, namespace } from '../src/namespace.mjs'
+import { agreement, collectionsForType, namespace } from '../src/namespace.mjs'
 import { fromAgent } from '../src/transport.mjs'
 import { collection, everything, issue, limitedSpace, mapping } from './limited.mjs'
 
@@ -20,6 +20,11 @@ const owner = 'did:web:owner.example'
 const bob = 'did:web:bob.example'
 const space = 'at:space/' + owner + '/at.droidspace.project/lab'
 const createdAt = '2026-01-01T00:00:00.000Z'
+// Bob is new here, so they agree before they share.
+const agrees = (world) =>
+  world.put(bob, agreement, 'after-removal', {
+    ...{ $type: agreement, space, terms: 1, createdAt },
+  })
 const { schema } = release(space, JSON.stringify(mapping())).lens
 const rejected = (code, text) => (error) => {
   assert.equal(exitCode(error), code, explain(error))
@@ -213,6 +218,7 @@ test('what an owner has to be able to do is never refused', async (t) => {
   assert.equal(s.writes.length, 5)
 
   // Somebody else has no members in their repository, so nothing stops with them.
+  await agrees(world)
   const other = fromAgent({ did: bob }, {}).open(space)
   await other.publish([{ ...message('new'), repo: bob }], () => true)
   assert.equal(reportSchema.$type, 'at.droidspace.app.report')
@@ -358,9 +364,19 @@ test('everyone else reads why the Space stopped, but only with access', async (t
 })
 
 test('a share that fits beside nothing is refused, but the Space has not stopped', async (t) => {
+  // An agreement that goes along counts too. Without it, these two would just fit.
+  const first = await server(t, bob)
+  await first.fill(49996, 10)
+  const two = ['a', 'b'].map((key) => ({ ...message(key), repo: bob }))
+  const withAgreement = first.open().publish(two, () => true, { agrees: true })
+  await assert.rejects(withAgreement, /Nothing was shared.*Together/)
+  assert.deepEqual(first.writes, [])
+
   const other = await server(t, bob)
-  // With the policy and the member, two records short of what everybody can read.
-  await other.fill(49996, 10)
+  await agrees(other.world)
+  // With the policy, the member and the agreement, two records short of what everybody
+  // can read.
+  await other.fill(49995, 10)
   const rows = ['a', 'b', 'c'].map((key) => ({ ...message(key), repo: bob }))
   const together = rejected(2, /Nothing was shared.*Together.*droidspace withdraw list/)
   await assert.rejects(

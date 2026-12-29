@@ -124,7 +124,7 @@ function laterMessages(message, shown, resources) {
 export function sayWhatFollows(
   answer,
   items,
-  { resources, incomplete },
+  { resources, incomplete, keptWriters },
   citations = items.map((item) => item.citation),
 ) {
   const shown = shownIn(answer)
@@ -142,7 +142,7 @@ export function sayWhatFollows(
     const they = total === 1 ? 'it' : 'they'
     // Whoever can't be read can have shared more messages, or a newer copy of the record.
     const about =
-      (incomplete ? 'At least ' : '') +
+      (incomplete || keptWriters?.unread ? 'At least ' : '') +
       `${total} ${later} not in this answer. ` +
       `${order}${order ? they : they[0].toUpperCase() + they.slice(1)} can be about something else. ${how}`
     item.goesOn = { total, about, last: { citation: last } }

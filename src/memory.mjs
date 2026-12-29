@@ -45,11 +45,13 @@ import {
   formerWriters,
   incomplete,
   inconclusive,
+  keptWriters,
   outOfReach,
   withLocal,
 } from './left-out.mjs'
 import { allFollowups, searchNote } from './signpost.mjs'
 import { kindHint } from './kinds.mjs'
+import { atOnce, due, inTurns, turn } from './turns.mjs'
 import { builtinLens, cite, edges, identity, isCut, ref, whole } from './model.mjs'
 import { collectionsFor, namespace } from './namespace.mjs'
 
@@ -330,6 +332,7 @@ async function load(project, space, lenses = [], checkMembers) {
   if (checkMembers) await checkMembers(members)
   let omitted = scan.omitted
   for (const row of result.snapshot.records) {
+    if (due()) await turn()
     const location = ref(space, row)
     const cid = result.revisions.get(identity(location))
     if (!cid) {
@@ -339,10 +342,12 @@ async function load(project, space, lenses = [], checkMembers) {
     add(nativeResource(row, pinned(location, cid), byTarget, result.revisions, collections))
   }
   // Older project types have no apps.
-  const apps = takesApps && appRows.length && applications(space, members, appRows)
+  const kept = result.kept?.accounts ?? []
+  const apps = takesApps && appRows.length && applications(space, members, appRows, kept)
   const limited = apps ? limits(apps) : () => []
   const holding = []
   for (const row of foreign) {
+    if (due()) await turn()
     const found = projected(row, descriptors.get(row.ref.collection), space, limited)
     if (!found) omitted++
     else {
@@ -380,10 +385,17 @@ async function load(project, space, lenses = [], checkMembers) {
       }
     }
   }
-  resources.forEach(connect)
+  for (const resource of resources) {
+    if (due()) await turn()
+    connect(resource)
+  }
+  if (due()) await turn()
   resources.sort((a, b) => a.id.localeCompare(b.id))
+  if (due()) await turn()
   order(resources)
+  if (due()) await turn()
   follow(resources, collections[1])
+  if (due()) await turn()
   // A citation binds the mapping it was made with. Look for that mapping among
   // the active publisher's releases that the owner selected before. Only an exact
   // passage of the exact record can match, and only a citation that someone
@@ -391,32 +403,39 @@ async function load(project, space, lenses = [], checkMembers) {
   function* earlierReads() {
     for (const active of registry.active) {
       const { collection, publisher, digest } = active
-      if (!members.some((m) => m.did === publisher && m.write)) continue
+      const writes = members.some((m) => m.did === publisher && m.write)
+      if (!writes && !kept.includes(publisher)) continue
       const rows = foreign.filter((row) => row.ref.collection === collection)
       const others = registry.selected
         .get(collection.toLowerCase())
         .filter((r) => r.publisher === publisher && r.digest !== digest)
         .slice(0, 16)
       for (const { lens } of others) {
-        const read = () => {
+        // Any number of records, so whoever reads them can give way in between.
+        const read = function* () {
           const past = collector(space)
           const by = { ...lens, publisher, origin: 'project' }
-          const read = rows
-            .map((row) => projected(row, by, space, limited))
-            .filter((found) => found && past.add(found.resource))
+          const read = []
+          for (const row of rows) {
+            yield
+            const found = projected(row, by, space, limited)
+            if (found && past.add(found.resource)) read.push(found)
+          }
           return { past, behind: withheld(read) }
         }
         yield { active, lens, read }
       }
     }
   }
-  function earlier(citations) {
+  const earlier = (citations) => atOnce(lookingBack(citations))
+  function* lookingBack(citations) {
     const found = new Map()
     for (const { active, lens, read } of earlierReads()) {
       const wanted = citations.filter((c) => !found.has(c))
       if (!wanted.length) return found
       const { collection, publisher, version, digest } = active
-      const { past, behind } = read()
+      const { past, behind } = yield* read()
+      yield
       const hits = wanted
         .map((c) => [
           c,
@@ -430,6 +449,7 @@ async function load(project, space, lenses = [], checkMembers) {
       const now = resources
         .filter((r) => r.ref.collection === collection)
         .map((r) => ({ ...r }))
+      yield
       order([...now, ...past.resources.filter((r) => !index.has(r.id))])
       const observed = new Map(now.map((r) => [r.id, r.observation]))
       for (const resource of new Set(hits.map(([, hit]) => hit.resource))) {
@@ -471,13 +491,14 @@ async function load(project, space, lenses = [], checkMembers) {
     }
     lookIn(resources, withheldNow())
     for (const { read } of earlierReads()) {
-      const { past, behind } = read()
+      const { past, behind } = atOnce(read())
       lookIn(past.resources, behind)
     }
     for (const [name, { found }] of cut) {
       const [citation, another] = found
       if (another) stands.set(name, { problem: 'several' })
-      else if (view.incomplete) stands.set(name, { problem: 'unproven' })
+      else if (view.incomplete || view.keptWriters)
+        stands.set(name, { problem: 'unproven' })
       else stands.set(name, citation ? { citation } : { problem: 'none' })
     }
     return stands
@@ -498,10 +519,14 @@ async function load(project, space, lenses = [], checkMembers) {
     omitted: omissions,
     ...incomplete(known),
     ...formerWriters(known),
+    // What it shows can't be known yet, so tellingKept() says the rest beside an answer.
+    ...keptWriters(known),
   }
   // What messages cite in their text of what apps share. A citation belongs to one
   // version of a record and of its mapping, so this looks wherever `quote` does.
-  function citedInText() {
+  const citedInText = () => atOnce(citedByMessages())
+  const citedInTurns = () => inTurns(citedByMessages())
+  function* citedByMessages() {
     const rows = resources
       .filter((r) => r.source === 'droidspace' && r.messageId)
       .flatMap((r) =>
@@ -511,12 +536,15 @@ async function load(project, space, lenses = [], checkMembers) {
       )
     const hits = new Map(rows.map(({ citation }) => [citation, null]))
     if (!hits.size) return []
-    for (const resource of resources)
+    for (const resource of resources) {
+      yield
       for (const { citation } of resource.passages)
         if (hits.has(citation)) hits.set(citation, { resource })
+    }
     for (const [citation, hit] of hits) if (!hit) hits.set(citation, held(citation))
     const rest = [...hits].filter(([, hit]) => !hit).map(([citation]) => citation)
-    if (rest.length) for (const [c, hit] of earlier(rest)) hits.set(c, hit)
+    if (rest.length) for (const [c, hit] of yield* lookingBack(rest)) hits.set(c, hit)
+    yield
     return rows.flatMap(({ message, citation }) => {
       const { resource, heldBack } = hits.get(citation) ?? {}
       if (!resource?.id || resource.source === 'droidspace') return []
@@ -526,14 +554,16 @@ async function load(project, space, lenses = [], checkMembers) {
   }
   // What each mapping calls its records, and the parts that it can show.
   const mappings = [...descriptors.values()].map(({ kind, fields }) => ({ kind, fields }))
-  return { view, earlier, held, complete, state: known, citedInText, mappings }
+  const lookBack = (citations) => inTurns(lookingBack(citations))
+  const texts = { citedInText, citedInTurns }
+  return { view, earlier, lookBack, held, complete, state: known, ...texts, mappings }
 }
 export const memory = async (...args) => (await load(...args)).view
 // The same read as messages and as resources, for a command that needs both.
 export async function memoryAndState(...args) {
-  const { view, state, citedInText, mappings, held, earlier, complete } = await load(
-    ...args,
-  )
+  const read = await load(...args)
+  const { view, state, citedInText, citedInTurns, mappings } = read
+  const { held, earlier, complete } = read
   // IDs stay as they are, and so does a citation of nothing here. `stands` has what was
   // given in place of a whole citation.
   const idsOf = (names) => {
@@ -548,7 +578,7 @@ export async function memoryAndState(...args) {
       stands.get(name)?.record?.id ?? hits.get(whole(name))?.resource.id ?? name
     return { ids: [...new Set(names.map(idOf))], stands }
   }
-  return { view, state, cited: citedInText, mappings, idsOf }
+  return { view, state, cited: citedInText, citedInTurns, mappings, idsOf }
 }
 // An agent's display may cut a long result, so what a reader needs first goes
 // first: the outcome, then the best record's citation and words.
@@ -565,7 +595,9 @@ const startWith = (names, object) => ({
 const heldBackNotice =
   "The owner's choice for this app holds this passage back, so its words are not shown. The citation is of this record at this revision. If the app's present mapping can't read a record this old, nobody can tell whether the choice allows it, so it is held back too. Only the owner can change the choice."
 export async function quoteMemory(project, space, lenses, citation) {
-  return (await quotesMemory(project, space, lenses))(citation)
+  const { view, held, lookBack } = await load(project, space, lenses)
+  const hit = resolveCitation(view, citation) ?? held(citation)
+  return quoted(view, hit ?? (await lookBack([citation])).get(citation))
 }
 /** Any number of citations from one read. */
 export async function quotesMemory(project, space, lenses) {
@@ -630,8 +662,8 @@ export async function openCitations(project, space, lenses, given, cut = []) {
     )
   for (const c of citations) take(c, resolveCitation(view, c) ?? held(c))
   for (const [c, hit] of earlier(citations.filter((c) => !found.has(c)))) take(c, hit)
-  const { omitted, incomplete, formerWriters } = view
-  return { found, stands, omitted, incomplete, formerWriters }
+  const { omitted, incomplete, formerWriters, keptWriters } = view
+  return { found, stands, omitted, incomplete, formerWriters, keptWriters }
 }
 
 // An app's record is a copy. The account that shared it is known, and the person
@@ -1140,7 +1172,10 @@ export function queryMemory(view, query, after) {
       new UsageError(
         'That result is not in this search now. Repeat the search without --after.',
       ),
-      { incomplete: view.incomplete, omitted: view.incomplete },
+      {
+        ...{ incomplete: view.incomplete, omitted: view.incomplete },
+        keptWriters: view.keptWriters,
+      },
     )
   const first = total ? Math.min(limit, candidates.length + besideLimit) : limit
   const page = ranked.slice(start, after ? start + limit : first)

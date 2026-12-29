@@ -1175,8 +1175,10 @@ function openSpace(t, view, more = {}) {
     })
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const { shared = [], leftOut, ...rest } = more
-  const { omitted, incomplete } = { ...view, ...rest }
-  const data = { items, reader: Object.keys(handles)[0], omitted, incomplete, leftOut }
+  const memory = { ...view, ...rest }
+  const { omitted, incomplete } = memory
+  const reader = Object.keys(handles)[0]
+  const data = { items, reader, omitted, incomplete, leftOut, memory }
   const root = renderExplorer({
     ...{ ...view, ...rest, accountName, unread: shared === null },
     browse: (page) =>
@@ -1468,8 +1470,18 @@ test('the page says apart that somebody who shared here lost write access', (t) 
   const about = '1 account that shared here lost write access. Nothing it shared is shown.'
   const open = (formerWriters) =>
     openSpace(t, { ...empty, resources: [specimen('a')] }, { formerWriters })
-  const { type, seen } = open({ total: 1, about })
+  const { type, press, seen } = open({ total: 1, about })
   assert.equal(seen().split(about).length, 2, 'once')
+  // What it shared may have been here, so nobody says that there is nothing yet.
+  for (const [tab, none] of [
+    ['Conversations', 'No conversations in this read.'],
+    ['Git', 'No Git commits in this read.'],
+    ['Sources', 'Nothing from apps or linked sources in this read.'],
+  ]) {
+    press(tab)
+    assert(seen().includes(none), none)
+    assert.doesNotMatch(seen(), /yet|Share project history/)
+  }
   assert.doesNotMatch(seen(), /incomplete|again/i)
   type('zeppelin')
   assert(seen().indexOf(about) >= 0 && seen().indexOf(about) < seen().indexOf('0 results'))
@@ -1479,6 +1491,102 @@ test('the page says apart that somebody who shared here lost write access', (t) 
   assert.match(owner, /Bob · did:web:bob\.example · did:web:eve\.example · and 5 more/)
   assert.doesNotMatch(open({ total: 2, about, accounts }).seen(), /and \d+ more/)
   assert.doesNotMatch(open(undefined).seen(), /write access/)
+})
+const removed = 'Can no longer share here'
+const line =
+  'This account can no longer share here. It can’t correct this any more, but others can.'
+test('whoever can no longer share has a tag beside their name, and a line on the page', async (t) => {
+  const [mira, jonas] = [Object.keys(handles)[0], rule.by]
+  const more = {
+    ...rule,
+    by: mira,
+    text: 'Mulch the beds.',
+    cites: ['rule'],
+    createdAt: day(2),
+  }
+  const view = await messages({ rule, more })
+  const { press, seen, type } = openSpace(t, view, { cannotShare: [jonas] })
+  const from = (at) => 'Shared from @jonas.example.org’s account on ' + timed(day(at)) + '.'
+  press('Decisions')
+  assert(seen().includes(from(1) + ' Writer not recorded.' + removed))
+  assert.equal(seen().split(removed).length, 2, 'only beside theirs')
+  press('Water by the clock.')
+  // One line in place of the tag.
+  assert.equal(seen().split(line).length, 2)
+  assert(seen().indexOf(from(1)) < seen().indexOf(line))
+  assert(!seen().includes(removed))
+  press('← Back')
+  press('Mulch the beds.')
+  assert(!seen().includes(line))
+  // What it rests on is theirs.
+  assert.equal(seen().split(removed).length, 2)
+  type('clock')
+  assert.match(seen(), /This account can no longer share here/)
+  const plain = openSpace(t, view)
+  plain.press('Decisions')
+  assert(!plain.seen().includes(removed))
+})
+test('a later message by somebody who can no longer share has the tag', async (t) => {
+  const after = { ...rule, text: 'Now by the sun.', cites: ['rule'], createdAt: day(2) }
+  const view = await messages({ rule: { ...rule, by: Object.keys(handles)[0] }, after })
+  mount(t)
+  const { id } = view.resources.find((r) => r.ref.rkey === 'rule')
+  const root = renderExplorer({ ...view, record: id, cannotShare: [rule.by] })
+  const [entry] = all(find(root, 'reader'), 'later-message')
+  assert(entry.textContent.includes(removed))
+  // The line is about the account above it, so nobody else may be named in between.
+  const both = renderExplorer({
+    ...{ ...view, record: id, accountName: (did) => handles[did] },
+    cannotShare: [Object.keys(handles)[0]],
+  }).textContent
+  const at = both.indexOf(line)
+  assert(at > both.indexOf('@mira') && at < both.indexOf('Later messages that mention'))
+})
+test('a record of an app names the account before it says that it can no longer share', (t) => {
+  const { ref } = specimen('a')
+  const open = (more) =>
+    openSpace(t, { ...empty, resources: [specimen('a')] }, { record: 'a', ...more })
+  const told = open({ cannotShare: [ref.repo], shared: appRows(1) })
+  assert(told.seen().includes(`Shared from ${ref.repo}’s account.` + line))
+  assert(
+    !open()
+      .seen()
+      .includes('Shared from ' + ref.repo),
+  )
+  // The list says who shared the records of an app.
+  const gone = { cannotShare: [release.publisher], shared: appRows(1) }
+  const list = openSpace(t, empty, gone)
+  list.press('Sources')
+  assert.equal(list.seen().split(removed).length, 2)
+})
+test('the page says above the list that somebody who left can’t be read now', async (t) => {
+  const about =
+    "1 account that shared here no longer can, and what it shared can't be read now."
+  const keptWriters = { total: 0, unread: 1, about }
+  const { type, press, seen } = openSpace(
+    t,
+    { ...empty, resources: [specimen('a')] },
+    { keptWriters },
+  )
+  assert.equal(seen().split(about).length, 2, 'once')
+  // An empty list is no sign that there is nothing.
+  assert.match(seen(), /No conversations in this read/)
+  press('Sources')
+  assert.match(seen(), /Nothing from apps or linked sources in this read/)
+  type('zeppelin')
+  assert(seen().indexOf(about) >= 0 && seen().indexOf(about) < seen().indexOf('0 results'))
+  // A later message can be theirs, and so can a passage that nobody finds.
+  const { rule: view } = { rule: await messages({ rule }) }
+  const { id } = view.resources.find((r) => r.kind === 'decision')
+  const ask = async () => null
+  const page = openSpace(t, view, { keptWriters, record: id, ask })
+  assert.match(page.seen(), /records are missing from this read, so later messages can be/)
+  page.type('dsc1_' + '0'.repeat(64))
+  await new Promise(setImmediate)
+  assert.match(
+    page.seen(),
+    /That exact citation is unavailable here.*1 account that shared/,
+  )
 })
 const loadingText = 'Still loading. More can be found in a moment.'
 // The messages come first. What apps shared follows, from the same read.

@@ -71,9 +71,14 @@ request can show more. Until then, answer with what is there and say what may be
 finds nothing proves nothing then, and its `note` says so.
 Every other command has [the same field](interfaces.md#9-one-bad-record-stops-nobody-else).
 
-**If `formerWriters` is there, a later correction may be missing for good.** Some accounts that
+**If `formerWriters` is there, a later correction may be missing.** Some accounts that
 shared here lost write access, and nothing they shared is shown. Repeating the search doesn't
 help. [What it counts](interfaces.md#if-a-writer-loses-write-access).
+
+**If `keptWriters` is there, an account that shared here no longer can.** What this answer shows
+by it is as good as before. Only the account can't correct it any more, but others can. If it
+says that something can't be read now, a later correction may be missing, and another try later
+can help. [Both cases](interfaces.md#if-what-a-former-writer-shared-stays-readable).
 
 `none` doesn't mean that there is no evidence. The source may use other words, so
 try those. A search for `ignored` does not find “ignore”, for example.
@@ -218,8 +223,9 @@ that the kind exists and has no current record.
 - `superseded` counts older copies. `--all` lists them too, without a `state`, and `states` doesn't
   count them. Open one by its ID to see what its state was.
 - `incomplete` and `omitted` say what this read lacks. `formerWriters` says that records are
-  hidden for good, because an account lost write access. The source can also have records
-  that nobody shared here.
+  hidden because an account lost write access, and repeating the read doesn't help.
+  `keptWriters` says whether records of such an account can't be read now. The source can
+  also have records that nobody shared here.
 
 ## Open several records at once
 
@@ -557,7 +563,7 @@ quotation have it too.
   before it.
 - Later means later in the order of `droidspace conversation`. A message that was shared with
   `droidspace share` has the time at which it was shared.
-- If `incomplete` is there, `about` begins with "At least".
+- If `incomplete` is there, or `unread` in `keptWriters` is above zero, `about` begins with "At least".
 - Without `goesOn`, there can still be later messages: some may not be shared, or missing in this read.
 
 **So does a passage of an app's record.** A search finds one passage of an issue or a pull request.
@@ -689,6 +695,9 @@ line and one of these for each:
 - `outcome` is `partly-checked` if a reference beside a quotation is unclear or leads to no
   citation that opens. `unchecked` lists these as `unfollowed`. A quotation with no reference
   beside it, such as a search term, is normal. It adds to the count in `note` only.
+- `tooLong` is there only if [no single message can hold the text](cli.md#how-long-a-message-can-be).
+  It has the numbers. It isn't a problem and doesn't change the exit code, because the check can't
+  know whether you want to share the text here or send it elsewhere.
 - The command exits with 2 if it finds a problem. It exits with 1 if the only
   problem is a citation that doesn't open while part of the Space can't be read now.
 - **Apart from likely secrets, it compares words only.** It doesn't judge whether a

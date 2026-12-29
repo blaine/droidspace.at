@@ -21,6 +21,13 @@ export class UnknownKind extends UsageError {
 // A citation that was cut short, or an ID that was made to look like one, and that can't
 // stand for one citation of the Space.
 export class NoCitation extends UsageError {}
+// Whoever publishes asks `allowed` right before the write, and it said no. Nothing was sent.
+export class NotApproved extends Error {
+  name = 'NotApproved'
+  constructor() {
+    super('Publication was not approved')
+  }
+}
 // Whoever asked for a source and didn't get it can forget the gap in what they write.
 export function unread(error) {
   if (!(error instanceof UsageError)) return error

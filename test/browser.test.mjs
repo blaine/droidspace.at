@@ -103,6 +103,8 @@ test(
     await processAll()
     await owner.grant(bob.did, 'writer')
     await processAll()
+    await bob.open(space).agree()
+    await processAll()
     const { revisions } = await owner.state()
     const createdAt = new Date().toISOString()
     const oid = 'a'.repeat(40)

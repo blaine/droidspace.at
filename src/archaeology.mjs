@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { why } from './why.mjs'
 import { UsageError } from './commands.mjs'
+import { withKept } from './left-out.mjs'
 
 const limit = 25
 export const help = `  archaeology range A..B|A...B         Trace a Git range (up to ${limit} commits)
@@ -155,7 +156,7 @@ export async function archaeology(args, account, config, { cwd } = {}) {
     repository ??= history.repository
     if (repository !== history.repository) throw Error('Project changed.')
     // The same for every commit, so say it once.
-    const { incomplete, formerWriters, ...found } = history
+    const { incomplete, formerWriters, keptWriters, ...found } = history
     lacking = { ...(incomplete && { incomplete }), ...(formerWriters && { formerWriters }) }
     if (rows.length)
       commits.push({
@@ -164,7 +165,7 @@ export async function archaeology(args, account, config, { cwd } = {}) {
         history: found,
       })
   }
-  return {
+  const answer = {
     ...result,
     status: 'verified',
     repository,
@@ -174,4 +175,5 @@ export async function archaeology(args, account, config, { cwd } = {}) {
     truncated: rows.length > limit,
     linked: commits.filter((entry) => entry.history.status === 'linked').length,
   }
+  return withKept(answer, await snapshot)
 }

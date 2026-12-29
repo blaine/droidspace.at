@@ -103,7 +103,6 @@ test('rejects hidden, incomplete, unrelated or nonplain rows', async () => {
   for (const change of [
     { thread: { visibility: 'hidden' } },
     { thread: { deletedAt: 42 } },
-    { thread: { status: 'active' } },
     { user: { turnId: null } },
     { assistant: { turnId: 'other' } },
     { assistant: { threadId: 'other' } },
@@ -125,8 +124,25 @@ test('rejects hidden, incomplete, unrelated or nonplain rows', async () => {
     await assert.rejects(excerpt(mock(change), 't', 1, 9), /Expected/)
 })
 
+// The thread can be busy with the next message, so only the turn itself tells.
+test('needs the end of the turn, whatever the thread does now', async () => {
+  const scope = { kind: 'turn', turnId: 'turn' }
+  const completed = { type: 'turn/completed', scope, data: { status: 'completed' } }
+  for (const end of [
+    undefined,
+    { ...completed, data: { status: 'failed' } },
+    { ...completed, type: 'turn/started' },
+    { ...completed, scope: { ...scope, turnId: 'next' } },
+  ]) {
+    const bb = mock({ thread: { status: 'active' } })
+    assert.equal((await excerpt(bb, 't', 1, 9)).reply, 'Answer.')
+    bb.sdk.threads.events.list = async () => (end ? [end] : [])
+    await assert.rejects(excerpt(bb, 't', 1, 9), { reason: 'incomplete' })
+  }
+})
+
 test('reports why a message is not shared, without echoing it', async () => {
-  const plain = { ...request, kind: 'steer' }
+  const added = { ...request, kind: 'steer' }
   const policy = { secret: 'skip', 'local-path': 'skip', 'private-address': 'skip' }
   for (const [change, reason] of [
     [{ text: 'password=hunter2' }, 'secret'],
@@ -150,15 +166,19 @@ test('reports why a message is not shared, without echoing it', async () => {
           return true
         },
       )
-  for (const user of [
-    { turnRequest: plain },
-    { mentions: [{}] },
-    { initiator: 'agent' },
-    { senderThreadId: 'other' },
+  for (const [user, reason] of [
+    // One that was added while the agent worked.
+    [{ turnRequest: added }, 'incomplete'],
+    [{ turnRequest: { ...request, isGrouped: true } }, 'grouped'],
+    [{ mentions: [{}] }, 'mention'],
+    [{ initiator: 'agent', mentions: [{}] }, 'automatic'],
+    [{ initiator: 'system' }, 'automatic'],
+    [{ senderThreadId: 'other' }, 'automatic'],
+    [{ systemMessageKind: 'ownership-assigned' }, 'automatic'],
+    [{ systemMessageSubject: {} }, 'automatic'],
   ])
-    await assert.rejects(excerpt(mock({ user }), 't', 1, 9), { reason: 'prompt-type' })
+    await assert.rejects(excerpt(mock({ user }), 't', 1, 9), { reason })
   for (const change of [
-    { thread: { status: 'active' } },
     { assistant: { turnId: 'other' } },
     { user: { turnRequest: { ...request, status: 'pending' } } },
   ])
@@ -268,32 +288,24 @@ function groupFixture(prompt = 'Question?', reply = 'Answer.') {
       },
     }
   }
-  threads.events.list = async ({ types }) => {
+  threads.events.list = async ({ types, afterSeq = 0, beforeSeq = Infinity }) => {
     const seq = state.request
-    switch (types[0]) {
-      case 'client/turn/requested':
-        return [{ seq, createdAt: state.time, type: types[0] }]
-      case 'turn/completed':
-        return [
-          {
-            seq: seq + 9,
-            type: types[0],
-            scope,
-            data: { status: 'completed' },
-          },
-        ]
-      case 'turn/input/accepted':
-        return [{ seq: seq + 1, type: types[0], scope }]
-      case 'item/completed':
-        return [
-          {
-            seq: seq + 8,
-            type: types[0],
-            scope,
-            data: { item: { type: 'agentMessage' } },
-          },
-        ]
-    }
+    const requested = { type: 'client/turn/requested', seq, createdAt: state.time }
+    const rows = [
+      { ...requested, data: { initiator: 'user', senderThreadId: null } },
+      { type: 'turn/input/accepted', seq: seq + 1, scope },
+      {
+        ...{ type: 'item/completed', seq: seq + 8, scope },
+        data: { item: { type: 'agentMessage' } },
+      },
+      {
+        ...{ type: 'turn/completed', seq: seq + 9, scope },
+        data: { status: 'completed' },
+      },
+    ]
+    return rows.filter(
+      (row) => types.includes(row.type) && row.seq > afterSeq && row.seq < beforeSeq,
+    )
   }
   const group = groups(
     bb,
@@ -303,6 +315,8 @@ function groupFixture(prompt = 'Question?', reply = 'Answer.') {
         did: state.author,
         ...state.access,
         requireRoom() {},
+        needsAgreement: async () => false,
+        returning: async () => undefined,
         append: async (draft, allowed) => {
           state.dispatching = true
           if (await allowed(state.roster ?? roster())) sent.push(draft)
@@ -510,7 +524,7 @@ test('a skipped exchange keeps its reason, and no other trace of the text', asyn
   const cases = [
     ['Question?', 'Use password=hunter2 there.', 'secret', /password, key or token/],
     ['Open /home/example/notes', 'Done.', 'local-path', /file path/],
-    ['Question?', 'x'.repeat(4097), 'too-long', /length limit/],
+    ['Question?', 'x'.repeat(4097), 'too-long', /the message or its answer is too long/],
   ]
   for (const [prompt, reply, reason, note] of cases) {
     const { group, sent, start, idle, storage } = groupFixture(prompt, reply)
@@ -535,7 +549,7 @@ test('a skip for lost access or an unfinished turn says so', async () => {
   await lost.group.enable('proj_personal', destination)
   lost.start()
   await new Promise((resolve) => setImmediate(resolve))
-  lost.state.access = { readers: ['alice', 'bob', 'new'] }
+  lost.state.access = { writer: false }
   await lost.idle()
   assert.equal((await lost.group.list(destination))[0].recent[0].reason, 'access')
 

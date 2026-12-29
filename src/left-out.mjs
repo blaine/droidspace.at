@@ -26,13 +26,32 @@ function again(reason, rows, can, most = () => Infinity) {
   const times = rows.map((row) => Math.min(row.retryAfter ?? 0, most(row)))
   return ` In ${time(Math.max(...times))}, the same request can ${can}.`
 }
+// Former writers whose records the owner kept readable, and whom nobody can read now. Their
+// servers may be gone for good, so nobody waits for them, and keptWriters speaks of them
+// instead of incomplete. Whoever may write again can answer, and stays there. So does the
+// reading account, which needs the reason and the time to take back what it shared.
+export function silentWriters(result) {
+  const { unread = [], writing = [], own } = result?.kept ?? {}
+  return unread.filter((repo) => repo !== own && !writing.includes(repo))
+}
+/**
+ * Whether a read lacks anything that a later one may have. Ask this, and never `omitted`
+ * alone, before concluding that something isn't there. Takes a read, a view or an answer.
+ */
+export const lacks = (view) =>
+  !!(view?.omitted || view?.keptWriters?.unread || silentWriters(view).length)
+// What an answer names as left out for now.
+function leftNow(result) {
+  const silent = new Set(silentWriters(result))
+  return (result?.excluded ?? []).filter((row) => row.collection || !silent.has(row.repo))
+}
 const idOf = ({ snapshot }, row) => recordId(ref(snapshot.space, row))
 
 // For display. Whole writers come first, then records one writer at a time, so
 // that a flood from one cannot hide the others.
 export function leftOut(result, limit = 20) {
   const seen = new Map()
-  return (result.excluded ?? [])
+  return leftNow(result)
     .map((row) => {
       const turn = row.collection ? (seen.get(row.repo) ?? 0) + 1 : 0
       seen.set(row.repo, turn)
@@ -55,7 +74,7 @@ const listed =
 // For every answer that lacks whole writers, because what it doesn't find may be theirs.
 // A bad record is no reason to try again, so `omitted` only counts those.
 export function incomplete(result, limit = 5) {
-  const rows = (result?.excluded ?? []).filter((row) => !row.collection)
+  const rows = leftNow(result).filter((row) => !row.collection)
   if (!rows.length) return {}
   // The reader's own records are worth the whole wait.
   const most = (row) => (row.repo === result.ownLimit ? Infinity : longestWait)
@@ -107,13 +126,15 @@ function kindsWith({ unmapped = [], limited = [], ...rest }, lenses) {
 export const withLocal = (result, lenses) => ({
   ...kindsWith(result, lenses),
   ...(result.former && { former: kindsWith(result.former, lenses) }),
+  ...(result.kept && { kept: kindsWith(result.kept, lenses) }),
 })
 /** An account whose reads know the local mappings, for the answers that don't use them. */
 export function knowingLocal(account, load) {
   const told = async (result) => {
-    const lacks = [result, result?.former].some((r) => r?.unmapped || r?.limited)
+    const parts = [result, result?.former, result?.kept]
+    const named = parts.some((r) => r?.unmapped || r?.limited)
     // Whoever has a broken file can still read messages. What needs the file says so.
-    return lacks ? withLocal(result, await load().catch(() => [])) : result
+    return named ? withLocal(result, await load().catch(() => [])) : result
   }
   const open = (...at) => {
     const project = account.open(...at)
@@ -134,6 +155,15 @@ const enumerated = (names) =>
 const called = {
   'at.droidspace.linear.issue': 'issues from Linear',
   'at.droidspace.github.conversation': 'pull requests or issues from GitHub',
+}
+/** The records of these kinds, as people call them. */
+export function recordsOf(kinds) {
+  const names = kinds.map((kind) => called[kind] ?? kind)
+  if (kinds.every((kind) => called[kind])) return enumerated(names)
+  const some = enumerated(names.slice(0, 3))
+  return kinds.length === 1
+    ? `records of the kind ${some}`
+    : `records of ${kinds.length} kinds, ${kinds.length > 3 ? 'such as ' : ''}${some}`
 }
 /** That there are no records of these kinds, up to the verb, which has two forms. */
 export function noneOf(kinds, are, arent) {
@@ -172,9 +202,99 @@ export function formerWriters(result, limit = 5) {
   }
   return { formerWriters: { total, about, ...more } }
 }
+// Where an answer has the records that it shows. A record can hold anything, also something
+// that looks like one of ours, so nothing else is looked at.
+const holding = new Set(
+  [
+    'matches partials leads contexts items item resource record records linked citedBy',
+    'relations replies decision decisions alternatives question followups latest citedMatches',
+    'source evidence history commits links threads citations conversations questions',
+    'commit goesOn last older thread latestMessage gitLinks unresolvedQuestions',
+    'unansweredQuestions changes overlapLeads possibleStaleAssumptions first other',
+  ]
+    .join(' ')
+    .split(' '),
+)
+// Rows that don't say who shared them, because one account shared them all.
+const allBy = new WeakMap()
+export const sharedOnlyBy = (rows, did) => (allBy.set(rows, did), rows)
+function sharing(answer, accounts) {
+  const found = new Set()
+  const visit = (value) => {
+    if (accounts.has(allBy.get(value))) found.add(allBy.get(value))
+    if (Array.isArray(value)) return value.forEach(visit)
+    if (!value || typeof value !== 'object') return
+    for (const did of [value.sharedBy, value.ref?.repo, value.writer, value.repo])
+      if (accounts.has(did)) found.add(did)
+    for (const [key, child] of Object.entries(value)) if (holding.has(key)) visit(child)
+  }
+  visit(answer)
+  return [...found].sort()
+}
+// Those of whom something is shown, and who can no longer share.
+export function cannotShare(result) {
+  const { accounts = [], writing = [] } = result?.kept ?? {}
+  return accounts.filter((repo) => !writing.includes(repo))
+}
+/**
+ * Beside records of accounts that lost write access, if the owner kept them readable, and
+ * whenever such an account can't be read now. `answer` is what is shown. Without it, this
+ * says only what can't be read. Nothing is said of who chose this, or why.
+ */
+export function keptWriters(result, answer, limit = 5) {
+  const { unmapped = [] } = result?.kept ?? {}
+  const gone = new Set(cannotShare(result))
+  const shown = answer && gone.size ? sharing(answer, gone) : []
+  const unread = silentWriters(result).length
+  if (!shown.length && !unread) return {}
+  const [one, single] = [shown.length === 1, unread === 1]
+  const about = [
+    shown.length &&
+      `${one ? '1 account' : shown.length + ' accounts'} whose records are shown here can no longer share. ${one ? 'It' : 'They'} can't correct them any more, but others can.`,
+    unread &&
+      `${single ? '1 account' : unread + ' accounts'} that shared here no longer can, and what ${single ? 'it' : 'they'} shared can't be read now. So a later correction may be missing. Another try later can help.${unreadable(unmapped, single)}`,
+  ]
+  const more = {
+    ...(shown.length && { accounts: shown.slice(0, limit) }),
+    ...(unread && unmapped.length && { unmapped }),
+  }
+  const told = { total: shown.length, about: about.filter(Boolean).join(' '), unread }
+  return { keptWriters: { ...told, ...more } }
+}
+// It stands where the other notices are, and never below what it is about.
+const above = ['formerWriters', 'incomplete', 'outcome', 'omitted', 'space', 'untrusted']
+const below = ['matches', 'items', 'item', 'resource', 'decisions', 'audience', 'next']
+/** The finished answer with that notice, if it needs one. */
+export function withKept(answer, result) {
+  const { keptWriters: before, ...rest } = answer
+  const { keptWriters: told } = keptWriters(result, rest)
+  if (!told) return before ? rest : answer
+  const entries = Object.entries(rest)
+  const at = (names) => entries.findIndex(([key]) => names.includes(key))
+  const after = at([above.find((key) => key in rest)]) + 1
+  const first = at(below)
+  entries.splice(first < 0 ? after : Math.min(after, first), 0, ['keptWriters', told])
+  return Object.fromEntries(entries)
+}
+/** The same for whoever only has the project. `lenses` are the local mappings, if any. */
+export async function tellingKept(project, run, lenses = []) {
+  let last
+  const seen = (result) => ((last = result), result)
+  const watched = {
+    ...project,
+    snapshot: async (...args) => seen(await project.snapshot(...args)),
+    async snapshotWithCollections(...args) {
+      const found = await project.snapshotWithCollections(...args)
+      seen(found.result)
+      return found
+    },
+  }
+  const answer = await run(watched)
+  return last?.kept ? withKept(answer, withLocal(last, lenses)) : answer
+}
 // Beside an answer that found nothing.
 export const inconclusive = (view, note) =>
-  view.incomplete
+  view.incomplete || view.keptWriters?.unread
     ? `This read was incomplete, so what you look for may still be there. ${note}`
     : note
 
@@ -195,7 +315,12 @@ export function outOfReach(error, view) {
   // It may be by someone whose records nobody gets any more. Another try won't help.
   const { formerWriters: gone } = view.former ? formerWriters(view) : view
   if (gone) error.message += ' ' + gone.about
-  if (!view.omitted) return error
+  const { keptWriters: silent } = view.kept ? keptWriters(view) : view
+  if (silent?.unread) {
+    error.message += ' ' + silent.about
+    explained.add(error)
+  }
+  if (!lacks(view)) return error
   const { incomplete: reason } = view.excluded ? incomplete(view) : view
   if (reason) {
     error.message = `${inWords(reason)} That can include what you asked for. Otherwise: ${error.message}`
@@ -207,24 +332,26 @@ export function outOfReach(error, view) {
 // anything changed.
 export function incomparable(error, result) {
   const { incomplete: reason } = incomplete(result)
-  if (!reason) return error
+  const { keptWriters: silent } = keptWriters(result)
+  if (!reason && !silent) return error
+  const why = [reason && inWords(reason), silent?.about].filter(Boolean).join(' ')
   const now = new UsageError(
-    `This read was incomplete, so it can't be compared with what was approved. ${inWords(reason)} If that doesn't help, run it without --approve for a new preview.`,
+    `This read was incomplete, so it can't be compared with what was approved. ${why} If that doesn't help, run it without --approve for a new preview.`,
   )
   explained.add(now)
   return retryable(now)
 }
 // For a preview. Never part of an approval, or anyone could void a review by
 // adding a bad record.
-export const omission = (result) =>
-  result?.omitted
-    ? {
-        omitted: result.omitted,
-        omittedNotice:
-          'Some records or writers are left out of this view. Run droidspace brief with a reader, writer or owner login to list them.',
-        ...incomplete(result),
-      }
-    : {}
+export const omission = (result) => ({
+  ...(result?.omitted && {
+    omitted: result.omitted,
+    omittedNotice:
+      'Some records or writers are left out of this view. Run droidspace brief with a reader, writer or owner login to list them.',
+    ...incomplete(result),
+  }),
+  ...keptWriters(result),
+})
 
 // Why this view lacks a record, if it was left out. The caller may know only
 // its ID, or only its writer.
@@ -254,6 +381,29 @@ export const taken = (ref) =>
 export function requireWriter(result, repo) {
   const error = absent(result, { repo })
   if (error) throw error
+}
+// A former writer's offers and mappings stay readable, so that what they shared does. The
+// owner can't choose them for anything new. Ask this before requireWriter(), which would
+// say to try again later if that account's server is silent, and that never helps here.
+const choosing = {
+  app: [
+    "This app can't be installed now, because the account that offered it",
+    'Install the app from an offer by somebody else who can write. This offer',
+  ],
+  mapping: [
+    "This mapping can't be chosen now, because the account that shared it",
+    'Choose a mapping by somebody else who can write. This one',
+  ],
+}
+export function requireActive(result, repo, what) {
+  const { accounts = [], unread = [] } = result?.kept ?? {}
+  if (!accounts.includes(repo) && !unread.includes(repo)) return
+  const [refused, instead] = choosing[what]
+  // Whether anything of an account that can't be read is still there isn't known.
+  const before = accounts.includes(repo) ? ' What it shared before stays readable.' : ''
+  throw new UsageError(
+    `${refused} was removed or made a reader, and hasn't shared anything here since.${before} ${instead} works again only after that account shares something new here, and it needs write access for that.`,
+  )
 }
 // Before a write that needs its account's records only to know whether a key is free.
 // An unlisted account has to be able to write, because that gets it listed again. Its own

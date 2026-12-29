@@ -1,7 +1,14 @@
 import { recall } from '../src/recall.mjs'
 import { useId, useMemo } from 'react'
-import { Conversation, type ConversationRequest } from './conversation.tsx'
-import { day, Decision, mostCited, withAnswered } from './decision.tsx'
+import {
+  Conversation,
+  lookFirst,
+  type Ask,
+  type ConversationRequest,
+} from './conversation.tsx'
+import { day, Decision, Gone, mostCited, withAnswered } from './decision.tsx'
+import { useAppeared } from './appeared.ts'
+import { changed, says, type Sent, type Step } from './sent.ts'
 import { useKept } from './kept.ts'
 import { useBbNavigate } from '@get-bb/plugin-sdk/app'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -9,6 +16,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 type Ref = { space: string; repo: string; collection: string; rkey: string }
 export type Snapshot = {
   space: string
+  // Accounts whose records are here, although they can no longer share.
+  cannotShare?: string[]
   records: Array<Omit<Ref, 'space'> & { value: Thread | Message | Git }>
 }
 type Local = { projectId: string; id: string }
@@ -98,6 +107,7 @@ export function projectHistory(snapshot: Snapshot | null, bindings: Binding[] = 
   }
   return {
     space,
+    cannotShare: snapshot.cannotShare ?? [],
     threads,
     entries,
     lookup,
@@ -180,13 +190,87 @@ function WhenToDecide({
   )
 }
 
+// Elsewhere, a text survives "Close". Nothing leads back to this one, so it asks first.
+function Discard({
+  what,
+  empty,
+  unsure,
+  disabled,
+  discard,
+}: {
+  what: string
+  empty: boolean
+  unsure: boolean
+  disabled?: boolean
+  discard: () => void
+}) {
+  const [asks, ask] = useState<boolean>()
+  const asking = asks && !empty
+  useAppeared(asking || undefined)
+  const next = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (asks !== undefined) next.current?.focus()
+  }, [asks])
+  return asking ? (
+    <div className="ds-stack" style={{ flexBasis: '100%' }}>
+      <p>
+        This deletes your text. You can’t undo it.
+        {unsure && ` If the ${what} was shared, it stays shared.`}
+      </p>
+      <div className="ds-line">
+        <button className="ds-danger" disabled={disabled} onClick={discard}>
+          Discard this text
+        </button>
+        <button ref={next} onClick={() => ask(false)}>
+          Keep it
+        </button>
+      </div>
+    </div>
+  ) : (
+    <div>
+      <button ref={next} disabled={disabled} onClick={empty ? discard : () => ask(true)}>
+        {empty ? 'Close' : 'Discard this text…'}
+      </button>
+    </div>
+  )
+}
+
+// On a phone, it's hard to select everything in a field.
+function Copy({ text, children }: { text: string; children: React.ReactNode }) {
+  const [says, say] = useState('')
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      say('Copied')
+    } catch {
+      say('Select the text and copy it yourself.')
+    }
+  }
+  return (
+    <>
+      <textarea readOnly rows={4} aria-label="Your text" value={text} />
+      <div className="ds-line">
+        <button onClick={copy}>Copy your text</button>
+        {children}
+        <span role="status">{says}</span>
+      </div>
+    </>
+  )
+}
+
 // Words that nobody shared yet, by account and message, what they cite, and the form that
 // is open. The panel keeps them while it drops everything else. Never in the browser's
 // storage.
 export type Drafts = {
   words: Record<string, string>
   cites: Record<string, Ref[]>
+  // The conversation of each, because its message can become unreadable meanwhile.
+  homes: Record<string, Ref>
   open?: string
+  // What became of the last share of each.
+  sent: Record<string, Sent | undefined>
+  // The same for questions and replies. `moved` is one that goes on without its message.
+  asks: Record<string, (Ask & { home: Ref; moved?: true }) | undefined>
 }
 type ReaderProps = {
   drafts: Drafts
@@ -419,6 +503,16 @@ function HistoryView({
     if (name && !name.includes('did:')) return name
     return id === me ? 'You' : 'Handle unavailable'
   }
+  const gone = (id: string) => data.cannotShare.includes(id)
+  const tag = (id: string) => gone(id) && <Gone />
+  // Once, below the name in what somebody opened. Everything else has the tag.
+  const left = (e: Entry) =>
+    gone(e.repo) && (
+      <small>
+        This account can no longer share here. It can’t correct this any more, but others
+        can.
+      </small>
+    )
   const time = (e: Entry) => {
     const date = new Date(Date.parse(e.value.createdAt))
     return Number.isNaN(date.valueOf()) ? (
@@ -476,19 +570,85 @@ function HistoryView({
   const [shared, setShared] = useState(false)
   const writing =
     writer && !shared ? messages.find((e) => draftOf(e) === drafts.open) : undefined
+  // Never a text of another account or Space.
+  const mine = (id = '') => {
+    const home = drafts.homes[id]
+    return home?.space === data.space && JSON.parse(id)[0] === me ? home : undefined
+  }
+  const home = mine(drafts.open)
+  const here = !!home && !!thread && key(home) === key(thread)
+  const start: string = home && JSON.parse(drafts.open!)[1]
+  // A form whose message can't be read any more stays in its conversation.
+  const moved = here && !!writer && !data.lookup.has(start)
+  const choosing = !!writing || (moved && !shared)
+  const page = JSON.stringify([me, subPath])
+  const sent = drafts.sent[drafts.open ?? '']
+  function placed(before?: Sent, after?: Sent) {
+    const from = after?.sending && !before?.sending ? page : (before?.page ?? page)
+    return after && { ...after, page: from }
+  }
+  function step(id: string, next: Step) {
+    keep((all) => {
+      const before = all.sent[id]
+      return { ...all, sent: { ...all.sent, [id]: placed(before, next(before)) } }
+    })
+  }
+  // The answer to a share can come on another page than the one it was sent from.
+  const at = useRef(page)
+  at.current = page
+  function ask(id: string, home: Ref, next: (before?: Ask) => Ask, moved?: true) {
+    keep((all) => {
+      const before = all.asks[id]
+      const after = next(before)
+      const sent = placed(before?.sent, after.sent)
+      if (sent && before?.sent?.sending) sent.page = at.current
+      return {
+        ...all,
+        asks: {
+          ...all.asks,
+          [id]: { ...before, ...after, home, sent, ...(moved && { moved }) },
+        },
+      }
+    })
+  }
+  const forget = (id: string) =>
+    keep((all) => ({ ...all, asks: { ...all.asks, [id]: undefined } }))
+  // Questions and replies of this account, if there is something to say about them.
+  // Elsewhere, what was shared is in its conversation.
+  const asks = Object.keys(drafts.asks).filter((id) => {
+    const one = drafts.asks[id]
+    if (one?.home.space !== data.space || JSON.parse(id)[0] !== me) return false
+    if (one.text.trim() || one.sent?.sending || one.sent?.unsure) return true
+    return one.sent?.status?.made ? one.sent.page === page : one.moved
+  })
+  const astray = (id: string) => !data.lookup.has(JSON.parse(id)[1])
+  // On the page of a record that can't be read, no form can say that it was shared, and
+  // close.
+  const over = !thread && !!home && !!sent?.status?.made
+  useEffect(() => {
+    if (!over) return
+    keep((all) => ({
+      ...{ ...all, open: undefined },
+      sent: { ...all.sent, [drafts.open!]: { ...sent, page, seen: true } },
+    }))
+  }, [over])
   const cites = drafts.cites[drafts.open ?? ''] ?? []
   const [said, say] = useState<{ on: string; words: string; refused?: boolean }>()
   function cite(places: Ref[]) {
     say(undefined)
-    keep((all) => ({ ...all, cites: { ...all.cites, [all.open ?? '']: places } }))
+    keep((all) => ({
+      ...all,
+      cites: { ...all.cites, [all.open ?? '']: places },
+      sent: { ...all.sent, [all.open ?? '']: changed(all.sent[all.open ?? '']) },
+    }))
   }
   // The form grows or shrinks, mostly above the button that somebody just pressed.
   const held = useRef<{ node: HTMLElement; top: number }>(undefined)
-  const returning = useRef(false)
+  const returning = useRef<string>(undefined)
   useLayoutEffect(() => {
-    if (returning.current) {
-      returning.current = false
-      return back()
+    if (returning.current !== undefined && back(returning.current)) {
+      returning.current = undefined
+      return
     }
     if (!held.current) return
     const { node, top } = held.current
@@ -522,18 +682,271 @@ function HistoryView({
     // One that can't be read now comes back by itself, if there is still room.
     cite([...there, ...more.map(identity), ...gone.slice(0, room)])
     // The button of the message with the form goes away.
-    if (writing === e) returning.current = true
+    if (writing === e) returning.current = ''
     else say({ on, words: 'Added.' })
   }
-  function back() {
+  // To the field of a decision, or of this question.
+  function back(question = '') {
     say(undefined)
-    const at = (what: string) => section.current?.querySelector<HTMLElement>(what)
-    // In the preview, there is no field.
-    const field =
-      at('[data-field=decision]') ??
-      at('[aria-label="Write down a decision"] legend[tabindex]')
+    const all = [...(section.current?.querySelectorAll<HTMLElement>('[data-field]') ?? [])]
+    // In the preview of a decision, there is no field.
+    const field = question
+      ? all.find(({ dataset }) => dataset.name === question)
+      : (all.find(({ dataset }) => dataset.field === 'decision') ??
+        section.current?.querySelector<HTMLElement>(
+          '[aria-label="Write down a decision"] legend[tabindex]',
+        ))
     field?.focus({ preventScroll: true })
     field?.scrollIntoView?.({ block: 'center' })
+    return !!field
+  }
+  const decide = (open?: string, e?: Entry) => {
+    say(undefined)
+    keep((all) => {
+      if (!open || !e || !('thread' in e.value)) return { ...all, open }
+      const before = all.sent[open]
+      const made = !!before?.status?.made
+      return {
+        ...{ ...all, open },
+        // It cites the message, and the one that it answers.
+        cites: {
+          ...all.cites,
+          [open]: (!made && all.cites[open]) || withAnswered(e, data.entries).map(identity),
+        },
+        homes: { ...all.homes, [open]: identity(e.value.thread) },
+        // Whoever has seen that it was shared starts the next one.
+        sent: { ...all.sent, [open]: made && before.seen ? undefined : before },
+      }
+    })
+  }
+  function form(decision: string, target: Ref, e?: Entry) {
+    return (
+      <Decision
+        key={decision}
+        target={target}
+        me={me!}
+        names={Object.fromEntries(
+          Object.entries(names).filter(([, name]) => !name.includes('did:')),
+        )}
+        cannotShare={data.cannotShare}
+        draft={drafts.words[decision]}
+        onDraft={(text) =>
+          keep((all) => ({ ...all, words: { ...all.words, [decision]: text } }))
+        }
+        cites={cites}
+        onCite={cite}
+        onShared={(is) => {
+          setShared(is)
+          if (is) cite(e ? withAnswered(e, data.entries).map(identity) : [])
+          // Or an empty form would stand there, and offer to add messages to it.
+          else
+            keep((all) => ({
+              ...all,
+              ...(all.open === decision && { open: undefined }),
+              sent: { ...all.sent, [decision]: { ...all.sent[decision], seen: true } },
+            }))
+        }}
+        sent={drafts.sent[decision]}
+        onSent={(next) => step(decision, next)}
+        told={!e}
+        changing={!!e && 'kind' in e.value && e.value.kind === 'decision'}
+        rows={data.entries}
+        canOpen={(at) => data.lookup.has(key(at))}
+        onOpen={open}
+        run={run!}
+      />
+    )
+  }
+  // A text without its form: whether it was shared, and the way back to it.
+  function loose(
+    id: string,
+    what: string,
+    { text: words, home, sent }: { text: string; home: Ref; sent?: Sent },
+    {
+      resume,
+      discard,
+      why = 'You can’t share it here any more.',
+      look,
+      was = what,
+    }: {
+      // Without it, the text can only be copied.
+      resume?: () => void
+      discard: () => void
+      why?: string
+      look?: React.ReactNode
+      // What may have been shared, if that was something else.
+      was?: string
+    },
+  ) {
+    const text = !!words.trim() && !sent?.sending
+    const made = sent?.status?.made
+    if (!text && !sent) return null
+    const away = (
+      <Discard {...{ what: was, discard }} empty={false} unsure={!!sent?.unsure} />
+    )
+    return (
+      <section className="ds-stack" aria-label={`Your ${what}`} key={what + id}>
+        <p role="status">
+          {sent?.sending
+            ? `Your ${what} is being shared…`
+            : ((sent && says(sent)) ?? `Your ${what} isn’t shared.`)}{' '}
+          {made && data.lookup.has(key(made)) && (
+            <button type="button" className="ds-link" onClick={() => open(made)}>
+              Open the {what}
+            </button>
+          )}
+          {sent?.unsure && !sent.sending && look && <>{look} </>}
+          {text &&
+            (resume
+              ? 'Your text isn’t lost.'
+              : `${why} Copy your text if you still need it. It’s gone when you leave Droidspace or load this page again.`)}
+        </p>
+        {text &&
+          (resume ? (
+            <div className="ds-stack">
+              {/* Several can stand here. */}
+              <span className="ds-preview">{words}</span>
+              <button
+                style={{ justifySelf: 'start' }}
+                onClick={() => {
+                  resume()
+                  navigate.toPluginPanel(panel, { subPath: route(home) })
+                }}
+              >
+                Go on writing
+              </button>
+            </div>
+          ) : (
+            <Copy text={words}>{away}</Copy>
+          ))}
+        {!text && sent?.unsure && !sent.sending && away}
+      </section>
+    )
+  }
+  const there = (home: Ref) => !!writer && data.lookup.has(key(home))
+  function without(id: string) {
+    const home = mine(id)
+    if (!home) return null
+    const it = { text: drafts.words[id] ?? '', home, sent: drafts.sent[id] }
+    return loose(id, 'decision', it, {
+      discard: () => discard(id),
+      ...(there(home) && {
+        resume() {
+          returning.current = ''
+          keep((all) => ({ ...all, open: id }))
+        },
+      }),
+    })
+  }
+  function discard(id: string) {
+    const rest = <T,>({ [id]: _, ...others }: Record<string, T>) => others
+    say(undefined)
+    keep((all) => ({
+      ...{ ...all, open: all.open === id ? undefined : all.open },
+      ...{ words: rest(all.words), cites: rest(all.cites) },
+      ...{ homes: rest(all.homes), sent: rest(all.sent) },
+    }))
+  }
+  const doubted = (id: string) => (drafts.asks[id]?.replied ? 'reply' : 'question')
+  function unasked(id: string) {
+    const it = drafts.asks[id]!
+    const what = it.reply ? 'reply' : 'question'
+    const message = JSON.parse(id)[1]
+    // Without its question, nothing can say what a reply is about.
+    const alone = it.reply && !data.lookup.has(message)
+    const goesOn = there(it.home) && !alone
+    return loose(id, what, it, {
+      discard: () => forget(id),
+      ...(it.sent?.unsure && { was: doubted(id) }),
+      ...(writer &&
+        alone && {
+          why: 'You can’t share it any more, because the question can’t be read here now.',
+        }),
+      ...(goesOn && {
+        resume() {
+          returning.current = id
+          expand(message)
+        },
+      }),
+      look: data.lookup.has(key(it.home)) && (
+        <>
+          {lookFirst}
+          {!thread && !goesOn && (
+            <>
+              {' '}
+              <button type="button" className="ds-link" onClick={() => open(it.home)}>
+                Open the conversation
+              </button>
+            </>
+          )}
+        </>
+      ),
+    })
+  }
+  // The page of a record that can't be read. The forms that are open belong there, and
+  // whatever was sent from there.
+  function lost() {
+    const from = Object.keys(drafts.sent).filter((id) => drafts.sent[id]?.page === page)
+    const own = JSON.stringify([me, expanded])
+    return (
+      <>
+        <p>This can’t be read here now.</p>
+        {[...new Set([...(drafts.open ? [drafts.open] : []), ...from])].map(without)}
+        {asks.filter((id) => id === own || astray(id)).map(unasked)}
+      </>
+    )
+  }
+  // A question whose message is gone goes on as one to the whole conversation.
+  function goingOn(id: string) {
+    const { text, reply, sent, home } = drafts.asks[id]!
+    if (reply || !writer) return unasked(id)
+    return (
+      <section className="ds-stack" aria-label="Your question" key={'question' + id}>
+        {!sent?.status?.made && (
+          <p>
+            {sent?.sending ? (
+              'Your question is being shared…'
+            ) : sent?.unsure ? (
+              <>
+                We can’t tell whether this {doubted(id)} was shared. Look in this
+                conversation before you go on. Your text stays here. If the {doubted(id)} is
+                there, choose <b>Discard this text…</b>. If it isn’t, you can go on here.
+                The message on which you started it can’t be read any more, so your question
+                won’t cite it.
+              </>
+            ) : (
+              'Nothing was shared. The message on which you started this question can’t be read any more. You can go on here, but your question won’t cite it. Say in your text what it’s about.'
+            )}
+          </p>
+        )}
+        {conversation(id, home, home, true)}
+        <Discard
+          what={sent?.unsure ? doubted(id) : 'question'}
+          empty={!text.trim() && !sent?.unsure}
+          unsure={!!sent?.unsure}
+          disabled={!!sent?.sending}
+          discard={() => forget(id)}
+        />
+      </section>
+    )
+  }
+  function conversation(id: string, target: Ref, home: Ref, moved?: true) {
+    return (
+      <Conversation
+        target={target}
+        me={me!}
+        writer={!!writer}
+        handles={Object.fromEntries((readers ?? []).map((id) => [id, names[id] ?? '']))}
+        run={run!}
+        // Without write access, its text and what became of it stand below the conversation.
+        {...(writer && {
+          ask: drafts.asks[id],
+          onAsk: (next: (before?: Ask) => Ask) => ask(id, home, next, moved),
+        })}
+        name={id}
+        moved={moved}
+      />
+    )
   }
   function actions(e: Entry) {
     if (!me || !run) return null
@@ -542,19 +955,6 @@ function HistoryView({
     const asking = !deciding && expanded === key(e)
     const cited = cites.filter((place) => data.lookup.has(key(place)))
     const inside = cited.some((place) => key(place) === key(e))
-    const decide = (open?: string) => {
-      say(undefined)
-      keep((all) => ({
-        ...{ ...all, open },
-        // It cites the message, and the one that it answers.
-        ...(open && {
-          cites: {
-            ...all.cites,
-            [open]: all.cites[open] ?? withAnswered(e, data.entries).map(identity),
-          },
-        }),
-      }))
-    }
     return (
       <div className="ds-stack">
         <button
@@ -563,6 +963,9 @@ function HistoryView({
             // The form on another message stays, or one wrong press would end the choice.
             if (deciding) decide()
             expand(asking ? undefined : key(e))
+            // Unless it may be shared, and nobody has said so yet.
+            const sent = drafts.asks[decision]?.sent
+            if (asking && !sent?.sending && !sent?.unsure) forget(decision)
           }}
         >
           {asking
@@ -573,18 +976,18 @@ function HistoryView({
                 : 'Ask or copy context'
               : 'Copy context'}
         </button>
-        {writer && 'speaker' in e.value && (deciding || !writing) && (
+        {writer && 'speaker' in e.value && (deciding || !choosing) && (
           <button
             aria-expanded={deciding}
             onClick={() => {
               expand(undefined)
-              decide(deciding ? undefined : decision)
+              decide(deciding ? undefined : decision, e)
             }}
           >
             {deciding ? 'Close' : 'Write down a decision'}
           </button>
         )}
-        {writing && 'speaker' in e.value && (!deciding || !inside) && (
+        {choosing && 'speaker' in e.value && (!deciding || !inside) && (
           <>
             <button onClick={(event) => choose(e, event.currentTarget)}>
               {inside ? 'Take out of the decision' : 'Add to the decision'}
@@ -595,7 +998,7 @@ function HistoryView({
                   {said.words}{' '}
                   {!said.refused &&
                     `Your decision cites ${cited.length} ${cited.length === 1 ? 'message' : 'messages'}. `}
-                  <button type="button" className="ds-link" onClick={back}>
+                  <button type="button" className="ds-link" onClick={() => back()}>
                     Back to your text
                   </button>
                 </>
@@ -603,41 +1006,32 @@ function HistoryView({
             </p>
           </>
         )}
-        {deciding && (
-          <Decision
-            key={decision}
-            target={identity(e)}
-            me={me}
-            names={Object.fromEntries(
-              Object.entries(names).filter(([, name]) => !name.includes('did:')),
-            )}
-            draft={drafts.words[decision]}
-            onDraft={(text) =>
-              keep((all) => ({ ...all, words: { ...all.words, [decision]: text } }))
-            }
-            cites={cites}
-            onCite={cite}
-            onShared={(is) => {
-              setShared(is)
-              if (is) cite(withAnswered(e, data.entries).map(identity))
-              // Or an empty form would stand there, and offer to add messages to it.
-              else
-                keep((all) => (all.open === decision ? { ...all, open: undefined } : all))
-            }}
-            changing={'kind' in e.value && e.value.kind === 'decision'}
-            rows={data.entries}
-            canOpen={(at) => data.lookup.has(key(at))}
-            onOpen={open}
-            run={run}
+        {deciding && writer && form(decision, identity(e), e)}
+        {deciding && writer && sent?.unsure && (
+          <Discard
+            what="decision"
+            empty={false}
+            unsure
+            disabled={sent.sending}
+            discard={() => discard(decision)}
           />
         )}
-        {asking && (
-          <Conversation
-            target={identity(e)}
-            me={me}
-            writer={!!writer}
-            handles={Object.fromEntries((readers ?? []).map((id) => [id, names[id] ?? '']))}
-            run={run}
+        {asking &&
+          conversation(
+            decision,
+            identity(e),
+            identity('thread' in e.value ? e.value.thread : e),
+          )}
+        {asking && writer && drafts.asks[decision]?.sent?.unsure && (
+          <Discard
+            what={doubted(decision)}
+            empty={false}
+            unsure
+            disabled={drafts.asks[decision].sent.sending}
+            discard={() => {
+              forget(decision)
+              expand(undefined)
+            }}
           />
         )}
       </div>
@@ -671,11 +1065,13 @@ function HistoryView({
               ? 'Shared by ' + who(e.repo) + ' · author not recorded'
               : who(e.repo)}
           </span>
+          {e !== current && tag(e.repo)}
           {'kind' in v && v.kind !== 'exchange' && (
             <span className="ds-badge">{v.kind}</span>
           )}
           <small>{time(e)}</small>
         </div>
+        {e === current && left(e)}
         {'oid' in v ? (
           <p>
             {v.repository}
@@ -735,6 +1131,7 @@ function HistoryView({
           <small>
             Shared by {who(thread.repo)} · {time(thread)}
           </small>
+          {left(thread)}
           {'title' in thread.value &&
             thread.repo !== me &&
             mirrorAction?.(identity(thread), thread.value.title)}
@@ -788,6 +1185,7 @@ function HistoryView({
               {writer && run ? 'Shared by ' : 'Read-only · Shared by '}
               {who(thread.repo)}
             </small>
+            {thread === current ? left(thread) : tag(thread.repo)}
             {actions(thread)}
             {failed ? (
               <small>Browser activity storage unavailable.</small>
@@ -819,12 +1217,46 @@ function HistoryView({
               </div>
             ) : null}
             {messages.map(record)}
+            {moved && run && (
+              <section className="ds-stack" aria-label="Your decision">
+                {!shared && (
+                  <p>
+                    {sent?.sending ? (
+                      'Your decision is being shared…'
+                    ) : sent?.unsure ? (
+                      <>
+                        We can’t tell whether this decision was shared. Look under Decisions
+                        before you go on. Your text stays here. If the decision is there,
+                        choose <b>Discard this text…</b>. If it isn’t, you can go on here.
+                        The message on which you started it can’t be read any more.
+                      </>
+                    ) : (
+                      'Nothing was shared. The message on which you started this decision can’t be read any more, but you can go on here.'
+                    )}
+                  </p>
+                )}
+                {form(drafts.open!, JSON.parse(start))}
+                <Discard
+                  what="decision"
+                  empty={!drafts.words[drafts.open!]?.trim() && !sent?.unsure}
+                  unsure={!!sent?.unsure}
+                  disabled={!!sent?.sending}
+                  discard={() => discard(drafts.open!)}
+                />
+              </section>
+            )}
+            {here && !writer && without(drafts.open!)}
+            {run &&
+              asks
+                .filter((id) => key(drafts.asks[id]!.home) === key(thread))
+                .filter((id) => !writer || astray(id))
+                .map(goingOn)}
             {writer && me && run && (
-              <WhenToDecide messages={messages} writing={!!writing} open={open} />
+              <WhenToDecide messages={messages} writing={choosing} open={open} />
             )}
           </>
         ) : (
-          gap
+          lost()
         )}
       </section>
     )
@@ -968,6 +1400,7 @@ function HistoryView({
           query={submitted === query ? submitted : ''}
           open={open}
           who={who}
+          tag={tag}
         />
       ) : (
         <>
@@ -1003,6 +1436,7 @@ function HistoryView({
                     </span>
                     <span className="ds-line">
                       <span>{who(e.repo)}</span>
+                      {tag(e.repo)}
                       {thread && me && ready && !failed && (!incoming || item?.unread) && (
                         <small>
                           {incoming
@@ -1038,6 +1472,12 @@ function HistoryView({
                         {thread.repo === me
                           ? 'Your Space copy'
                           : 'Shared by ' + who(thread.repo)}
+                        {thread.repo !== e.repo && gone(thread.repo) && (
+                          <>
+                            {' '}
+                            <Gone />
+                          </>
+                        )}
                         {' · '}
                         {e === thread ? 'View thread' : 'View in thread'} →
                       </small>
@@ -1104,11 +1544,13 @@ function Evidence({
   query,
   open,
   who,
+  tag,
 }: {
   data: History
   query: string
   open: (e: Entry) => void
   who: (id: string) => string
+  tag: (id: string) => React.ReactNode
 }) {
   const result = useMemo(() => {
     if (!query) return null
@@ -1159,6 +1601,7 @@ function Evidence({
           {'kind' in v ? v.kind : 'oid' in v ? 'Commit' : 'Thread'} ·{' '}
           {v.createdAt.slice(0, 10)}
         </small>
+        {tag(e.repo)}
         <span style={{ whiteSpace: 'pre-wrap' }}>{source.quote}</span>
       </button>
     )

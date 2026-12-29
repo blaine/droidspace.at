@@ -85,6 +85,9 @@ test(
       write: true,
     })
     await assert.rejects(run('writer', ['grant', reader, 'reader']), /Space owner/)
+    // This sign-in may store the writer's agreement. Without that, the first share takes it along.
+    const { agent } = await restore('writer', opts)
+    assert.equal(await fromAgent(agent, { didResolver }).open(space).agree(), true)
 
     const share = ['share', 'reconnect', 'first']
     const draft = {

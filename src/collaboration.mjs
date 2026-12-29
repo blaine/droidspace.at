@@ -12,7 +12,9 @@ import {
   formerWriters,
   incomplete as lacking,
   inconclusive,
+  lacks,
   leftOut,
+  withKept,
   omission,
   outOfReach,
   taken,
@@ -31,9 +33,11 @@ import {
 } from './model.mjs'
 import { collectionsFor } from './namespace.mjs'
 import { pin } from './wire.mjs'
+import { reviewAgreement } from './agreement.mjs'
 import { given, NoCitation, refusal, unread, UsageError } from './refusal.mjs'
 import { refuseSecrets } from './secrets.mjs'
 import { isId, notId } from './signpost.mjs'
+import { refuseTooLong } from './text-size.mjs'
 
 export const help = `Project history and collaboration
   brief                               Read recent conversations, decisions, unanswered questions, citations and Git links.
@@ -151,7 +155,7 @@ function indexState(state, account, space) {
     const reason = !row && absent(state, { id, repo })
     if (reason) throw reason
     // It may be in a repository that could not be read this time.
-    if (!row && state.omitted) throw outOfReach(new UsageError('Record missing.'), state)
+    if (!row && lacks(state)) throw outOfReach(new UsageError('Record missing.'), state)
     if (!row) throw outOfReach(new UsageError('Record missing or wrong type.'), state)
     if (type && row.collection !== type)
       throw new UsageError('Record missing or wrong type.')
@@ -244,12 +248,19 @@ function reviewPath(stateDir, approval) {
   return join(stateDir, 'receipts', approval)
 }
 
+export async function runAction(args, project, options = {}) {
+  let last
+  const state = async () => (last = await project.state())
+  const answer = await act(args, { ...project, state }, options)
+  // A preview is about what is written. It says apart what can't be read.
+  return writeActions.includes(args[0]) || !last?.kept ? answer : withKept(answer, last)
+}
 // handoff.mjs may open a thread with this title, or cite no message, once it has
 // resolved the evidence in the text of a handoff or a decision.
-export async function runAction(
+async function act(
   args,
   project,
-  { input, stateDir, cwd, opening, uncited } = {},
+  { input, stateDir, cwd, opening, uncited, mayAgree } = {},
 ) {
   const [action, ...params] = args
   let approval
@@ -270,8 +281,10 @@ export async function runAction(
   const note = notes.includes(action)
   const text = writing && action !== 'link' ? await input() : null
   // At the preview and again at the approval, before anything is read or written.
-  if (typeof text === 'string')
+  if (typeof text === 'string') {
     refuseSecrets({ ...(opening && { 'the title': opening }), 'the text': text })
+    refuseTooLong({ 'the text': text })
+  }
   // Others rely on what stays, so it holds whole citations only, wherever it was written.
   // Questions, answers and shared conversations may quote a cut one.
   const [cut] = note ? cutCitations(text) : []
@@ -516,6 +529,8 @@ export async function runAction(
     opening ? [body, readers, opening] : [body, readers],
     targets,
   )
+  const review = (there) =>
+    reviewAgreement(project, state, { space, mayAgree, approval: expected, there })
   const createdAt = new Date().toISOString()
   // Both keys come from the approval, so a repeat cannot open a second thread.
   const opened = opening && {
@@ -556,12 +571,13 @@ export async function runAction(
       rows = [row]
       continue
     }
-    check(!approval || approval === expected, stale)
+    check(!approval || (await review(true)).accepts(approval), stale)
     return {
       ...receipt(false, there.value, state.revisions.get(identity(location))),
       notice: 'This is already published, under this ID. Nothing new was written.',
     }
   }
+  const consent = await review(false)
   given(() => reconstruct({ space, records: [...records, ...rows] }))
   const pinned = pin(body, state.revisions)
   // Without a new read. The write checks it again in any case.
@@ -577,9 +593,9 @@ export async function runAction(
       ...(opened && { opens: { title: opening } }),
       draft: pinned,
       sources: targets.map((r) => present(find(recordId(r)))),
-      approval: expected,
+      ...consent.preview,
     }
-  check(approval === expected, stale)
+  check(consent.accepts(approval), stale)
   // Thread references have no wire CID. Check the reviewed revision too.
   const unchanged = (projected) =>
     targets.every((target) => {
@@ -595,6 +611,7 @@ export async function runAction(
       project.did === did &&
       canWrite(latest, did) &&
       JSON.stringify(readerIds(latest)) === JSON.stringify(readers),
+    { agrees: consent.agrees(approval) },
   )
   return receipt(true, value, (await cidForLex(value)).toString())
 }

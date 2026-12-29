@@ -168,6 +168,9 @@ test('help and usage name every role, and need no profile', async (t) => {
     'manager',
     'worker:COLLECTION',
     'withdraw:COLLECTION',
+    'withdraw:reports',
+    'agreement',
+    'withdraw:agreement',
   ]
   const [help, login, wrong] = await Promise.all([
     run('help'),

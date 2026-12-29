@@ -190,6 +190,9 @@ define the format. They do not change the five native project Lexicons.
   broken link or inconsistent checkpoint blocks that collection. A missing
   or changed release is unavailable. Readers cannot detect a complete
   rollback of the authority's repository to an internally consistent state.
+  That holds for everything in it, also for who can read, and for what stays readable
+  after a removal. If its server was restored, follow [the steps after a
+  restore](recovery.md#after-a-server-is-restored-from-a-backup).
 - The publisher and capture grants allow read and create for one write
   collection. The curator needs read, create and update for the installation
   collection to advance the checkpoint. No role here requests deletion or

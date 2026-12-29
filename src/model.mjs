@@ -1,5 +1,6 @@
 import { collectionsFor, legacyNamespace, collectionsForType } from './namespace.mjs'
 import { createHash } from 'node:crypto'
+import { atOnce, inTurns } from './turns.mjs'
 import { isDeepStrictEqual } from 'node:util'
 
 import threadSchema from './thread.json' with { type: 'json' }
@@ -23,6 +24,11 @@ const schemas = new Map(
 )
 const reference = definitions('defs').recordRef
 const segmenter = new Intl.Segmenter('en')
+// As people count them. Counting takes long.
+export const charactersIn = (text) => [...segmenter.segment(text)].length
+const { maxGraphemes: characters, maxLength: bytes } =
+  definitions('message').main.record.properties.text
+export const messageLimits = { characters, bytes }
 
 function check(ok, reason = 'Invalid project record') {
   if (!ok) throw new TypeError(reason)
@@ -79,7 +85,8 @@ function validate(schema, v) {
       if (schema.maxLength) check(Buffer.byteLength(v) <= schema.maxLength)
       if (schema.minLength) check(Buffer.byteLength(v) >= schema.minLength)
       if (schema.maxGraphemes)
-        check([...segmenter.segment(v)].length <= schema.maxGraphemes)
+        // There are never more of them than units of the text.
+        check(v.length <= schema.maxGraphemes || charactersIn(v) <= schema.maxGraphemes)
       if (schema.enum) check(schema.enum.includes(v))
       switch (schema.format) {
         case 'did':
@@ -172,7 +179,11 @@ function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-export function reconstruct(snapshot) {
+/** A verified history in order, and the links in it that lead nowhere. */
+export const reconstruct = (snapshot) => atOnce(reconstructing(snapshot))
+/** The same, and everybody else gets a turn in between. */
+export const reconstructInTurns = (snapshot) => inTurns(reconstructing(snapshot))
+function* reconstructing(snapshot) {
   exact(snapshot, ['space', 'records'])
   const { space, records } = snapshot
   validate(reference.properties.space, space)
@@ -181,6 +192,7 @@ export function reconstruct(snapshot) {
   check(Array.isArray(records))
   const index = new Map()
   for (const row of records) {
+    yield
     exact(row, ['repo', 'collection', 'rkey', 'value'])
     const location = ref(space, row)
     validate(reference, location)
@@ -201,6 +213,7 @@ export function reconstruct(snapshot) {
   const gaps = []
   const parents = new Map()
   for (const row of sorted) {
+    yield
     const from = ref(space, row)
     const v = row.value
     function resolve(field, target, collection) {

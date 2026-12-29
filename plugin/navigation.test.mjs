@@ -140,12 +140,49 @@ test('compiled reader follows sources in context and returns to filtered results
   function focused(text) {
     const target = document.querySelector('article[aria-current="location"]')
     assert.ok(target?.textContent.includes(text), text)
-    assert.equal(document.activeElement, target)
-    assert.equal(scrolled, target)
+    assert(document.activeElement === target)
+    assert(scrolled === target)
     assert.ok(target.style.outline)
     assert.doesNotMatch(document.body.textContent, /did:web:/)
   }
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  await act(async () => render())
+  // Nobody can ask the guest any more to correct what is still here.
+  const tag = 'Can no longer share here'
+  const line =
+    'This account can no longer share here. It can’t correct this any more, but others can.'
+  const times = (words) => document.body.textContent.split(words).length - 1
+  const plain = state.snapshot
+  const kept = async (cannotShare) => {
+    state.snapshot = { ...plain, ...(cannotShare && { cannotShare }) }
+    await act(async () => events.forEach((fn) => fn()))
+  }
+  await kept([guest])
+  await click('History')
+  assert.match(button('Research').textContent, /@guest\.testCan no longer share here/)
+  assert.doesNotMatch(button('Planning').textContent, /no longer/)
+  assert.deepEqual([times(tag), times(line)], [1, 0])
+  const places = [
+    // Opened as a whole, the sentence stands once, by the name of who began it.
+    [b, 2, 1, 'h2 + small'],
+    // The opened message has it, and everything else the tag.
+    [source, 2, 1, 'article[aria-current] .ds-line'],
+    [prompt, 0, 0],
+  ]
+  for (const [place, tags, lines, name] of places) {
+    path = encodeURIComponent(JSON.stringify(place))
+    await act(async () => render())
+    assert.deepEqual([times(tag), times(line)], [tags, lines])
+    if (!name) continue
+    const by = document.querySelector(name)
+    assert.match(by.textContent, /Shared by @guest\.test/)
+    assert.equal(by.nextElementSibling.textContent, line)
+  }
+  await kept()
+  path = encodeURIComponent(JSON.stringify(b))
+  await act(async () => render())
+  assert.equal(times('no longer share'), 0)
+  path = ''
   await act(async () => render())
   await click('History')
   await click('Decisions')
@@ -234,14 +271,14 @@ test('compiled reader follows sources in context and returns to filtered results
   const pressed = await press(pear, add)
   assert.deepEqual(choices(), [['Close'], [out], [add], []])
   // The same button, so the keyboard focus stays there.
-  assert.equal(document.activeElement, pressed)
+  assert(document.activeElement === pressed)
   const told = () => pear.querySelector('[role=status]')?.textContent
   assert.equal(told(), 'Added. Your decision cites 2 messages. Back to your text')
   assert.deepEqual(cited(), ['Which tree?', 'Try a pear.'])
-  assert.equal(button('Preview again'), undefined)
+  assert(!button('Preview again'))
   await press(pear, 'Back to your text')
-  assert.equal(document.activeElement, field())
-  assert.equal(scrolled, field())
+  assert(document.activeElement === field())
+  assert(scrolled === field())
   assert.equal(told(), '')
   // The message with the form can go, and come back. The last one stays.
   await act(async () =>
@@ -257,7 +294,7 @@ test('compiled reader follows sources in context and returns to filtered results
   assert.deepEqual(cited(), ['Try a pear.'])
   await press(article('Which tree?'), add)
   assert.deepEqual(cited(), ['Which tree?', 'Try a pear.'])
-  assert.equal(document.activeElement, field())
+  assert(document.activeElement === field())
   await press(pear, out)
   assert.equal(told(), 'Taken out. Your decision cites 1 message. Back to your text')
   // Asking on another message leaves the form open, and on the same one closes it.
@@ -306,16 +343,16 @@ test('compiled reader follows sources in context and returns to filtered results
   assert.match(document.body.textContent, /1 later message mentions the one you cite/)
   await click('← Back')
   // The words are still there.
-  assert.equal(field(), null)
+  assert(!field())
   await click('Write down a decision')
   assert.equal(field().value, 'Pears it is')
   assert.equal(button('Close').textContent, 'Close')
   await click('Close')
-  assert.equal(field(), null)
+  assert(!field())
   await click('Harvest notes')
   focused('Harvest notes')
   assert.match(document.body.textContent, /Research.*Cited by.*Reply.*Later observation/s)
-  assert.equal(button('Open local'), undefined)
+  assert(!button('Open local'))
   await click('← Back')
   focused('Plant Bartlett')
   await click('Commit aaaaa')
@@ -338,7 +375,7 @@ test('compiled reader follows sources in context and returns to filtered results
   records.at(-1).value.kind = 'observation'
   await act(async () => t.mock.timers.tick(30000))
   assert.equal(heading(), 'When to write down a decision')
-  assert.equal(end().querySelector('button'), null)
+  assert(!end().querySelector('button'))
   assert.match(
     end().textContent,
     /Only when something is settled\. Others will probably rely on it without reading this conversation\. If it’s still open, or you aren’t sure that it’s settled, don’t write one\. If it’s settled and only a sentence is unclear, you can still write one: quote that sentence and say what is unclear\.It helps if the result is spread over several messages, or has changed: somebody who searches may find only a part, or the old answer\. If one message already says it all, you don’t need one\.To write one, go to the latest message that settled it, and choose Write down a decision there\.$/,
@@ -357,7 +394,7 @@ test('compiled reader follows sources in context and returns to filtered results
   assert.ok(button('New Bartlett harvest'))
   assert.equal(document.querySelector('input[type=search]').value, 'Bartlett')
   assert.equal(button('Decisions').getAttribute('aria-pressed'), 'true')
-  assert.equal(document.activeElement, button('Plant Bartlett'))
+  assert(document.activeElement === button('Plant Bartlett'))
 
   path = encodeURIComponent(JSON.stringify(prompt))
   await act(async () => render())
@@ -458,16 +495,16 @@ test('compiled reader follows sources in context and returns to filtered results
   ]) {
     path = bad
     await act(async () => render())
-    assert.match(document.body.textContent, /Source unavailable/)
-    assert.equal(document.querySelector('article'), null)
-    assert.equal(button('Open local'), undefined)
+    assert.match(document.body.textContent, /This can’t be read here now\./)
+    assert(!document.querySelector('article'))
+    assert(!button('Open local'))
   }
   path = encodeURIComponent(encodeURIComponent(JSON.stringify(answer)))
   await act(async () => render())
   focused('Try a pear')
   state.snapshot = { space, records: records.filter((r) => r.rkey !== answer.rkey) }
   await act(async () => events.forEach((fn) => fn()))
-  assert.match(document.body.textContent, /Source unavailable/)
+  assert.match(document.body.textContent, /This can’t be read here now\./)
   assert.doesNotMatch(document.body.textContent, /Try a pear|Which tree/)
   // If the reason is known, the panel doesn't send anybody to their account.
   const problem = 'Nobody can read this Space now. Only its owner can change that.'

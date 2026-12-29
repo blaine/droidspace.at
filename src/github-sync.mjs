@@ -343,3 +343,23 @@ export async function githubSync(args, account, session, { store, read = request
   check(args[0] === 'sync', help)
   return store.singleRun(() => sync(args, account, session, store, read, watch))
 }
+
+/**
+ * One pass after the other. While only the person can do something, such as confirming what
+ * becomes readable again, it tries again after each wait, so it goes on by itself after that.
+ * `refuse` gets each reason once. Every other failure ends it.
+ */
+export async function watching(pass, { wait, report, refuse }) {
+  let told
+  for (;;) {
+    try {
+      report(await pass())
+      told = undefined
+    } catch (error) {
+      if (!error?.needs) throw error
+      if (error.message !== told) refuse(error)
+      told = error.message
+    }
+    await wait()
+  }
+}

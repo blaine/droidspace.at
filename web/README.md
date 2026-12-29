@@ -236,6 +236,12 @@ host-only cookies and HTTP Strict Transport Security.
   minutes. Access to a project lasts
   thirty minutes. Membership review expires after ten minutes and can be
   used once. A roster change invalidates an outstanding review.
+- The page `/#agreement=SPACE`, or `/#take-back=SPACE`, is the only one on which somebody who
+  doesn't own a Space writes: they
+  [agree that what they shared can stay readable](../docs/browser.md#agree-that-it-can-stay-readable-or-take-that-back),
+  or take that back. Its sign-in has only that one permission, beside reading the Space. No other
+  route can use it, it isn't saved in `DROIDSPACE_DIRECTORY`, and it ends after the action or after
+  ten minutes.
 - Set `DROIDSPACE_DIRECTORY` to a writable SQLite path to keep account sign-ins
   for up to 30 days, including across restarts, and to list the Spaces each
   account has opened. The file holds account DIDs, Space addresses, account

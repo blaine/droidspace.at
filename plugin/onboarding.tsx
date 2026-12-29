@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useRpc } from '@get-bb/plugin-sdk/app'
 import { landscape } from '../src/landscape.mjs'
+import { useAppeared } from './appeared.ts'
+import { ComesBack } from './conversation.tsx'
 import type { contract, State } from './server.ts'
 import type { InvitationResult } from './invite.ts'
 
@@ -32,16 +34,19 @@ export const onboardingStyles = `
 .ds-hub .ds-light p{line-height:1.48}
 .ds-light .ds-sky+.ds-target{margin-top:-5px}
 .ds-hub .ds-light [role=alert]{color:var(--destructive-text,var(--foreground))}
-.ds-hub dialog:has(.ds-light){width:min(512px,calc(100vw - 22px));padding:clamp(15px,3vw,25px);border-radius:21px}
+.ds-hub dialog:has(.ds-light){width:min(512px,calc(100vw - 22px));border-radius:21px}
+.ds-hub dialog:has(.ds-light) .ds-dialog-body{padding:clamp(15px,3vw,25px) clamp(15px,3vw,25px) 4px}
 .ds-light .ds-sky .ds-tall{display:none}
 @media(max-width:799px){
   .ds-hub dialog .ds-light,.ds-hub dialog .ds-light form{gap:10px}
   .ds-hub dialog .ds-light .ds-sky{height:clamp(100px,19vh,172px)}
 }
 @media(min-width:800px){
-  .ds-hub dialog:has(.ds-light){width:min(850px,calc(100vw - 36px));padding:28px 34px 32px min(43vw,374px);min-height:min(540px,92dvh)}
+  .ds-hub dialog:has(.ds-light){width:min(850px,calc(100vw - 36px));min-height:min(540px,92dvh)}
+  .ds-hub dialog:has(.ds-light) .ds-dialog-body{padding:28px 34px 4px min(43vw,374px)}
+  .ds-hub dialog:has(.ds-light)>.ds-more{min-height:28px;padding-left:min(43vw,374px)}
   .ds-hub dialog .ds-light{container-type:normal}
-  .ds-hub dialog .ds-light .ds-sky{position:absolute;inset:0 auto 0 0;width:40%;height:100%;border-radius:0}
+  .ds-hub dialog .ds-light .ds-sky{position:absolute;inset:0 auto 0 0;width:40%;height:100%;border-radius:0;pointer-events:none}
   .ds-hub dialog .ds-light .ds-sky img{display:none}
   .ds-hub dialog .ds-light .ds-sky .ds-tall{display:block;object-position:center}
   .ds-hub dialog .ds-light .ds-sky span{top:22px;left:22px;background:transparent;font-size:16px}
@@ -77,6 +82,9 @@ export function Sky({
 }
 export type Way = 'create' | 'join' | 'picker'
 export type Entry = { space: string; role: 'reader' | 'writer' }
+// For writers only, before they accept. Readers share nothing.
+export const invitedToShare =
+  'What you share here can stay readable if you are removed or made a reader. You will be asked to agree before you share anything, and you can take that back at any time.'
 export function invitationLink({ space, role }: Entry) {
   return 'https://droidspace.at/#' + new URLSearchParams({ space, role })
 }
@@ -156,6 +164,7 @@ export function Invitation({
 }) {
   const { invite, granted, handle, role, review, busy, error, copied, update } = draft
   const done = () => invite('')
+  useAppeared(granted ?? review)
   const rpc = useRpc<typeof contract>()
   const binding = state.target!
   const name = binding.space.split('/').at(-1)!
@@ -257,13 +266,16 @@ export function Invitation({
             {review.did}
           </div>
           <p>
-            Access to earlier history starts immediately. Adding a reader pauses automatic
-            sharing until the new audience is reviewed.
+            They can read everything here at once, also what was shared earlier. Automatic
+            sharing from bb pauses whenever somebody is added or removed, until everybody
+            who shares has confirmed in their own bb who can read now.
           </p>
           <small>
             Current readers ·{' '}
             {review.readers.map((d) => state.handles?.[d] || d).join(', ')}
           </small>
+          {review.comesBack && <ComesBack {...review.comesBack} />}
+          {review.apps && <p>{review.apps.about}</p>}
           <button className="ds-primary" disabled={busy} onClick={submit}>
             {busy ? 'Granting access…' : 'Grant access & copy link'}
           </button>

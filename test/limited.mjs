@@ -96,11 +96,13 @@ export const issue = (change = {}) => ({
 })
 const cid = async (value) => (await cidForLex(value)).toString()
 
-export function limitedSpace(space, owner, writers) {
+// `kind` is what the app shares.
+export function limitedSpace(space, owner, writers, kind = collection) {
   const members = [owner, ...writers].map((did) => ({ did, read: true, write: true }))
   const rows = []
   const talk = []
   const revisions = new Map()
+  const kept = []
   let mapped, chosen
   const add = async (repo, collection, rkey, value) => {
     const ref = { space, repo, collection, rkey, cid: await cid(value) }
@@ -112,8 +114,8 @@ export function limitedSpace(space, owner, writers) {
     return rows.at(-1)
   }
   const decide = async (name, value) => {
-    const event = await add(owner, name, installationKey(collection, value.sequence), value)
-    await add(owner, name, installationKey(collection, 1).slice(0, 64), value)
+    const event = await add(owner, name, installationKey(kind, value.sequence), value)
+    await add(owner, name, installationKey(kind, 1).slice(0, 64), value)
     return { ...value, cid: event.ref.cid }
   }
   const self = {
@@ -131,7 +133,7 @@ export function limitedSpace(space, owner, writers) {
       const { digest, releaseCid } = lens
       const names = { app: 'org.example.tracker.app', name: 'Tracker', summary: 'Issues.' }
       const base = { $type: appRelease, space, ...names, version: 1 }
-      const value = { ...base, collection, digest, releaseCid, choices, ...change }
+      const value = { ...base, collection: kind, digest, releaseCid, choices, ...change }
       return { lens, ...(await add(lens.publisher, appRelease, offerKey(value), value)) }
     },
     // The owner selects a mapping alone, as catalog enable does.
@@ -146,7 +148,7 @@ export function limitedSpace(space, owner, writers) {
       chosen = await decide(appInstallation, {
         $type: appInstallation,
         space,
-        collection,
+        collection: kind,
         sequence: (chosen?.sequence ?? 0) + 1,
         previous: chosen?.cid ?? '',
         enabled: true,
@@ -181,7 +183,7 @@ export function limitedSpace(space, owner, writers) {
       rkey = createHash('sha256')
         .update(repo + JSON.stringify(value))
         .digest('hex'),
-    ) => add(repo, collection, rkey, value),
+    ) => add(repo, kind, rkey, value),
     // A conversation, or a message in one.
     async say(repo, rkey, value) {
       const [thread, message] = collectionsFor(space)
@@ -195,6 +197,11 @@ export function limitedSpace(space, owner, writers) {
       revisions.set(identity(at), revision)
       return { at, id: recordId(at) }
     },
+    // The owner took away write access, and kept what this writer shared readable.
+    leave(did) {
+      members.find((m) => m.did === did).write = false
+      kept.push(did)
+    },
     remove(row) {
       rows.splice(
         rows.findIndex(({ ref }) => ref.cid === row.ref.cid),
@@ -203,11 +210,15 @@ export function limitedSpace(space, owner, writers) {
     },
     project: {
       requireRoom() {},
+      ownerCatalog: async () => ({ members, select: self.select }),
       snapshotWithCollections: async (schemas, discover) => ({
         additional: serveRows(rows, schemas, discover),
         invalid: 0,
         members,
-        result: { snapshot: { space, records: talk }, revisions },
+        result: {
+          ...{ snapshot: { space, records: talk }, revisions },
+          ...(kept.length && { kept: { accounts: kept, unread: [] } }),
+        },
       }),
     },
   }

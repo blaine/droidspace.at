@@ -9,6 +9,8 @@ import { cidForLex } from '@atproto/lex-cbor'
 import { conversationActions, difference } from './actions.ts'
 import { collections, readProject } from '../src/wire.mjs'
 import { ref } from '../src/model.mjs'
+import { AgreementNeeded, agreementText, leads, terms } from '../src/agreement.mjs'
+import { requireConfirmed, withShare } from '../src/coming-back.mjs'
 
 const space = 'at:space/did:web:team.invalid/at.droidspace.project/garden'
 const [mira, leo, sam] = ['mira', 'leo', 'sam'].map((n) => `did:web:${n}.invalid`)
@@ -52,9 +54,13 @@ function garden() {
       },
     })
     if (box.former) result.former = box.former
+    if (box.kept) result.kept = box.kept
+    result.agreement = box.standing
+    if (box.returning) result.returning = box.returning
     if (!silent.size) return result
     const excluded = [...silent].map((repo) => ({ repo, reason: 'unavailable' }))
-    return { ...result, excluded, omitted: excluded.length }
+    const others = excluded.filter(({ repo }) => !box.kept?.unread.includes(repo))
+    return { ...result, excluded, ...(others.length && { omitted: others.length }) }
   }
   const box = {
     rows,
@@ -67,14 +73,34 @@ function garden() {
     pinned,
     before() {},
     after() {},
+    // Whether Mira agreed to what stays readable, how often, and if this sign-in can say so.
+    standing: 'agreed',
+    agreed: 0,
+    mayAgree: true,
   }
   const project = {
     ...{ space, did: mira, state: () => state(), requireRoom() {} },
     members: async () => roster,
-    async publish(records, allowed) {
+    get mayAgree() {
+      return box.mayAgree
+    },
+    async publish(records, allowed, { agrees = false, returns } = {}) {
       await box.before()
-      if ((await allowed(structuredClone(roster), await state(records))) !== true)
-        throw Error('Publication was not approved')
+      requireConfirmed(box.returning, returns)
+      box.returning = undefined
+      // As the write does: again after a conflict, and each time it asks for the agreement
+      // before anything else.
+      for (let conflict = box.conflict; ; conflict = undefined) {
+        if (box.standing === 'needed' && !agrees) throw new AgreementNeeded(space)
+        if ((await allowed(structuredClone(roster), await state(records))) !== true)
+          throw Error('Publication was not approved')
+        if (!conflict) break
+        conflict()
+      }
+      if (box.standing === 'needed') {
+        box.agreed++
+        box.standing = 'agreed'
+      }
       rows.push(...records)
       await box.after()
     },
@@ -91,6 +117,8 @@ function garden() {
 }
 const text =
   'After a restart, wait one minute before the skipped watering. Leo decided this.'
+const unreadable =
+  "1 account that shared here no longer can, and what it shared can't be read now. So a later correction may be missing. Another try later can help."
 const stops = (reason, says) => (error) => {
   assert.equal(error.reason, reason, error.stack)
   assert.match(error.message, says)
@@ -338,6 +366,31 @@ test('the preview says if an account that shared here lost write access', async 
   assert.equal((await s.confirm(p)).published, true)
   assert.equal((await garden().send()).formerWriters, undefined)
 })
+// They can share nothing new, and their server may never answer again.
+test('a former writer who can’t be read stops no decision, and the preview says it', async () => {
+  const s = garden()
+  s.kept = { accounts: [], unread: [sam] }
+  s.silent.add(sam)
+  const p = await s.send()
+  assert.deepEqual(p.keptWriters, { total: 0, about: unreadable, unread: 1 })
+  assert.equal(p.later.missing, false)
+  assert.equal((await s.confirm(p)).published, true)
+  // Also if that begins only after the preview.
+  const late = garden()
+  late.kept = { accounts: [sam], unread: [] }
+  const before = await late.send()
+  assert.equal(before.keptWriters, undefined)
+  late.kept = { accounts: [], unread: [sam] }
+  late.silent.add(sam)
+  assert.equal((await late.confirm(before)).published, true)
+  // Whoever may write again can have shared something since.
+  const back = garden()
+  back.kept = { accounts: [sam], unread: [], writing: [sam] }
+  const plain = await back.send()
+  back.kept = { accounts: [], unread: [sam], writing: [sam] }
+  back.silent.add(sam)
+  await assert.rejects(back.confirm(plain), stops('changed', /changed since your preview/))
+})
 test('a text over the limit gets the limit as its reason', async () => {
   const s = garden()
   const long = stops('too-long', /too long.* 4,096 characters and 16,384 bytes\./)
@@ -405,6 +458,99 @@ test('it says that nothing was shared only while that is certain', async () => {
   assert.equal(ended.rows.length, 3)
 })
 
+test('the first share takes the agreement along, and only as the preview showed it', async () => {
+  const s = garden()
+  s.standing = 'needed'
+  const p = await s.send()
+  assert.deepEqual([p.agreement.text, p.agreement.terms], [agreementText, terms])
+  assert.equal(s.agreed, 0)
+  assert.equal((await s.confirm(p)).published, true)
+  assert.deepEqual([s.agreed, s.rows.length], [1, 3])
+  assert.equal((await s.send({ text: 'Another one.' })).agreement, undefined)
+  // Agreed elsewhere since the preview. What it showed still counts.
+  const other = garden()
+  other.standing = 'needed'
+  const first = await other.send()
+  other.standing = 'agreed'
+  assert.equal((await other.confirm(first)).published, true)
+  assert.equal(other.agreed, 0)
+  // Taken back since the preview, which said nothing about it.
+  const back = garden()
+  const plain = await back.send()
+  back.standing = 'needed'
+  await assert.rejects(back.confirm(plain), stops('changed', /changed since your preview/))
+  assert.deepEqual([back.agreed, back.rows.length], [0, 2])
+})
+test('a share that brings hidden records back says so first, and only that approval counts', async () => {
+  const hidden = (id) => ({ state: 'hidden', id })
+  const s = garden()
+  s.returning = hidden('first')
+  const p = await s.send()
+  assert.deepEqual(p.comesBack, { about: withShare })
+  assert.equal((await s.confirm(p)).published, true)
+  assert.equal(s.returning, undefined)
+  const next = await s.send({ text: 'Another one.' })
+  assert.equal(next.comesBack, undefined)
+  // Only true since the preview, or another return than the one that it told of.
+  for (const before of [undefined, hidden('first')]) {
+    const s = garden()
+    s.returning = before
+    const p = await s.send()
+    s.returning = hidden('second')
+    // Another page shows what is true now. That doesn't count for this one.
+    const other = await s.send()
+    assert.notEqual(other.approval, p.approval)
+    await assert.rejects(s.confirm(p), stops('changed', /changed since your preview/))
+    assert.equal(s.rows.length, 2)
+    assert.equal((await s.confirm(other)).published, true)
+  }
+  // With the agreement, both are there, and one approval covers them.
+  const both = garden()
+  Object.assign(both, { standing: 'needed', returning: hidden('first') })
+  const all = await both.send()
+  assert.deepEqual([all.comesBack.about, all.agreement.text], [withShare, agreementText])
+  assert.equal((await both.confirm(all)).published, true)
+  assert.equal(both.agreed, 1)
+  // If nobody can tell, there is no preview that could be wrong.
+  const unknown = garden()
+  unknown.returning = { state: 'unknown' }
+  const unchecked = stops('unchecked', /could not be checked/)
+  await assert.rejects(unknown.send(), unchecked)
+  unknown.returning = undefined
+  const plain = await unknown.send()
+  unknown.before = () => (unknown.returning = { state: 'unknown' })
+  await assert.rejects(unknown.confirm(plain), unchecked)
+  assert.equal(unknown.rows.length, 2)
+})
+test('a sign-in that can’t save the agreement is refused before the preview', async () => {
+  const s = garden()
+  Object.assign(s, { standing: 'needed', mayAgree: false })
+  await assert.rejects(s.send(), AgreementNeeded)
+  assert.deepEqual([s.agreed, s.rows.length], [0, 2])
+})
+test('an agreement that was taken back since the preview is told as what it is', async () => {
+  const back = (s) => () => (s.standing = 'needed')
+  const ways = {
+    'before the approval': (s) => back(s)(),
+    'just before the write': (s) => (s.before = back(s)),
+    // The first attempt was refused as a whole, so nothing was sent.
+    'before the second attempt': (s) => (s.conflict = back(s)),
+  }
+  for (const [name, change] of Object.entries(ways))
+    for (const mayAgree of [true, false]) {
+      const s = garden()
+      s.mayAgree = mayAgree
+      const p = await s.send()
+      change(s)
+      // Another preview shows the text, if this sign-in can save the agreement.
+      const says = mayAgree
+        ? stops('changed', /changed since your preview/)
+        : AgreementNeeded
+      await assert.rejects(s.confirm(p), says, name)
+      assert.deepEqual([s.agreed, s.rows.length], [0, 2], name)
+    }
+})
+
 // The form, compiled as in conversation.test.mjs.
 const compiled = {}
 function load(name) {
@@ -424,19 +570,37 @@ function load(name) {
 }
 const { Decision } = load('./decision.tsx')
 const { Refused } = load('./conversation.tsx')
+const page = 'https://console.example/#agreement=garden'
 const dom = new JSDOM('<main></main>')
 globalThis.window = dom.window
 globalThis.document = window.document
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const { createRoot } = await import('react-dom/client')
 const said = () => document.body.textContent
+// Compare elements only as a boolean. A failed `equal` prints them with everything that they
+// refer to, until the memory runs out.
 const button = (name) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent.startsWith(name))
-const click = (name) =>
+const round = () => new Promise((resolve) => setImmediate(resolve))
+const press = (name) =>
   act(async () => {
     button(name).focus()
     button(name).click()
   })
+const working = () => said().includes('Working…')
+// The preview, the result or the error. Reading the Space takes as many rounds of the event
+// loop as it needs, so only the form knows when it has one.
+async function answered() {
+  const end = performance.now() + 10_000
+  while (working()) {
+    assert(performance.now() < end, 'The form got no answer')
+    await act(round)
+  }
+}
+async function click(name) {
+  await press(name)
+  await answered()
+}
 const focused = () => document.activeElement
 const write = (value) =>
   act(async () => {
@@ -457,12 +621,15 @@ async function form(t, s, options = {}) {
   // What the server's route makes of an error.
   async function run(request) {
     calls.push(request)
+    // Later than `act` waits by itself, so a test that doesn't wait for the answer fails.
+    for (let i = 0; i < 5; i++) await round()
     // Unlike jsdom, a browser takes the focus from a button that gets disabled.
     if (document.activeElement.matches('fieldset :disabled')) document.activeElement.blur()
     try {
       return JSON.parse(JSON.stringify(await s.send(request)))
     } catch (error) {
       if (error.reason) throw new Refused(error.message, error.reason)
+      if (error instanceof AgreementNeeded) throw new Refused('Not yet.', 'agreement', page)
       throw Error('sensitive details')
     }
   }
@@ -500,7 +667,7 @@ test('the form shows the words, the source and the readers before it shares', as
   assert.equal(calls.length, 0)
   await write(text)
   await click('Preview')
-  assert.equal(document.querySelector('textarea'), null)
+  assert(!document.querySelector('textarea'))
   assert.match(
     said(),
     /Nothing is shared until this preview is confirmed\. Read it first\./,
@@ -520,7 +687,10 @@ test('the form shows the words, the source and the readers before it shares', as
     /Who can read itYou, @leo\.invalid and @sam\.invalid now, and everybody who is added later\./,
   )
   assert.match(said(), /shows whose account shared it, not who pressed the button\./)
-  assert.match(said(), /bb can’t take a decision back\. Copies that people made remain\./)
+  assert.match(
+    said(),
+    /You can take a decision back only on the command line, with droidspace withdraw\. Copies that people made remain\./,
+  )
   assert.doesNotMatch(said(), /later message|goes on|missing/i)
   await click('Change the text')
   assert.equal(document.querySelector('textarea').value, text)
@@ -530,9 +700,54 @@ test('the form shows the words, the source and the readers before it shares', as
   assert.equal(s.rows.length, 3)
   assert.match(said(), /Shared with 3 readers\. Nobody is notified\./)
   // The form doesn't ask for the same again.
-  assert.equal(document.querySelector('textarea'), null)
+  assert(!document.querySelector('textarea'))
   await click('Open the decision')
   assert.deepEqual(opened, [s.rows[2].rkey])
+})
+test('the preview of the first share shows what you agree to, right above the button', async (t) => {
+  const s = garden()
+  s.standing = 'needed'
+  await form(t, s)
+  await write(text)
+  await click('Preview')
+  const all = said()
+  const wanted = leads.share + agreementText.replaceAll('\n\n', '')
+  assert(all.includes(wanted + 'Agree and share this decision with 3 readers'), all)
+  assert(!button('Share this decision'))
+  assert.equal(s.agreed, 0)
+  await click('Agree and share this decision with 3 readers')
+  assert.match(said(), /Shared with 3 readers\./)
+  assert.deepEqual([s.agreed, s.rows.length], [1, 3])
+})
+test('the preview says above the button that hidden records become readable again', async (t) => {
+  const s = garden()
+  s.returning = { state: 'hidden', id: 'first' }
+  await form(t, s)
+  await write(text)
+  await click('Preview')
+  const [what, rest] = withShare.split(/ (?=To prevent)/)
+  assert(said().includes(what + rest + 'Share this decision with 3 readers'), said())
+  assert([...document.querySelectorAll('strong')].some((b) => b.textContent === what))
+  await click('Share this decision with 3 readers')
+  assert.match(said(), /Shared with 3 readers\./)
+})
+test('an older sign-in is led to the page, and the text stays', async (t) => {
+  const s = garden()
+  Object.assign(s, { standing: 'needed', mayAgree: false })
+  await form(t, s)
+  await write(text)
+  await click('Preview')
+  assert.match(
+    said(),
+    /Not yet\. Your sign-in in this bb can’t store your agreement\..* Once you have agreed, preview it again\. Your text stays here\./,
+  )
+  const link = document.querySelector('[role=status] a')
+  assert.deepEqual([link.href, link.textContent], [page, 'Agree in the web console ↗'])
+  assert.equal(document.querySelector('textarea').value, text)
+  s.standing = 'agreed'
+  await click('Preview again')
+  assert(button('Share this decision with 3 readers'))
+  assert(!document.querySelector('[role=status] a'))
 })
 test('who can read a decision names people without a name by their account ID', async (t) => {
   const s = garden()
@@ -593,6 +808,31 @@ test('later messages stand whole after the words and the source', async (t) => {
     said(),
     /What it cites.*2 accounts that shared here lost write access\. Nothing they shared is shown, so a later correction may be missing\./,
   )
+})
+test('the form shows who can no longer share, and what can’t be read', async (t) => {
+  const s = garden()
+  await s.mention('pump', 4, 'The pump now waits by itself.')
+  const rows = () => s.rows.map((row) => ({ ...ref(space, row), value: row.value }))
+  const tag = 'Can no longer share here'
+  const { render } = await form(t, s, { rows: rows(), cannotShare: [leo] })
+  const tags = () => said().split(tag).length - 1
+  assert.equal(tags(), 2, 'the later message and the source')
+  assert.match(
+    said(),
+    /Shared from @leo\.invalid’s account[^.]*\. Writer not recorded\.Can no/,
+  )
+  await write(text)
+  await click('Preview')
+  assert.equal(tags(), 2)
+  assert(!said().includes(unreadable))
+  await click('Change the text')
+  s.kept = { accounts: [], unread: [sam] }
+  s.silent.add(sam)
+  await click('Preview')
+  assert(said().includes(unreadable))
+  assert.doesNotMatch(said(), /messages may be missing here/)
+  await render({ cannotShare: undefined })
+  assert.equal(tags(), 0)
 })
 test('the first step says when a decision is worth it, and that the conversation goes on', async (t) => {
   const s = garden()
@@ -737,11 +977,11 @@ test('the preview puts the sources right below the text, and another choice ends
     ...['goes on: 3 messages after the latest one you cite', 'Who can read it'],
   )
   assert.doesNotMatch(said(), /earlier message|the message you cite|Copy numbers/)
-  assert.equal(button('Take out'), undefined)
+  assert(!button('Take out'))
   // The text stays.
   await render({ cites: [s.old, s.now, s.done] })
   assert.equal(document.querySelector('textarea').value, text)
-  assert.equal(button('Share'), undefined)
+  assert(!button('Share'))
   await click('Preview')
   await click('Share this decision with 3 readers')
   assert.match(said(), /Shared with 3 readers/)
@@ -843,18 +1083,23 @@ test('sources of several accounts each say whose they are', async (t) => {
 })
 test('a preview for another choice that arrives late is not shown', async (t) => {
   const s = await kiln()
+  const made = Promise.withResolvers()
   const wait = Promise.withResolvers()
   const run = async (request) => {
     const p = JSON.parse(JSON.stringify(await s.send(request)))
+    made.resolve()
     await wait.promise
     return p
   }
   const { render } = await form(t, s, { cites: [s.now], run })
   await write(text)
-  await click('Preview')
+  await press('Preview')
+  await made.promise
   await render({ cites: [s.old, s.now] })
-  await act(async () => wait.resolve())
-  assert.equal(button('Share'), undefined)
+  assert(working())
+  wait.resolve()
+  await answered()
+  assert(!button('Share'))
   assert.equal(document.querySelector('textarea').value, text)
   await click('Preview')
   assert.ok(button('Share'))
@@ -865,7 +1110,7 @@ test('what went wrong is said, the text stays, and a new preview is one click aw
   await write('token=test')
   await click('Preview')
   assert.match(said(), /looks like a password or key\. Nothing was shared\./)
-  assert.equal(button('Preview again'), undefined)
+  assert(!button('Preview again'))
   assert.equal(document.querySelector('textarea').value, 'token=test')
   await write(text)
   assert.doesNotMatch(said(), /password or key\./)
@@ -873,19 +1118,19 @@ test('what went wrong is said, the text stays, and a new preview is one click aw
   await write('a'.repeat(5000))
   await click('Preview')
   assert.match(said(), /This is too long\. The limit is 4,096 characters/)
-  assert.equal(button('Preview again'), undefined)
+  assert(!button('Preview again'))
   assert.equal(document.querySelector('textarea').value.length, 5000)
   await write('So we wait [dsc1_0a0a0a0a…].')
   await click('Preview')
   assert.match(said(), /A citation in your text is cut short\..*Nothing was shared\./)
-  assert.equal(button('Preview again'), undefined)
+  assert(!button('Preview again'))
   assert.equal(document.querySelector('textarea').value, 'So we wait [dsc1_0a0a0a0a…].')
   await write(text)
   await click('Preview')
   await s.mention('pump', 3, 'The pump now waits by itself.')
   await click('Share this decision')
   assert.match(said(), /A later message arrived since your preview\. Nothing was shared\./)
-  assert.equal(button('Share'), undefined)
+  assert(!button('Share'))
   assert.equal(document.querySelector('textarea').value, text)
   await click('Preview again')
   assert.match(said(), /1 later message mentions/)
@@ -893,7 +1138,10 @@ test('what went wrong is said, the text stays, and a new preview is one click aw
     throw Error('Connection lost')
   }
   await click('Share this decision')
-  assert.match(said(), /We can’t tell whether it was shared\. Look under Decisions first\./)
+  assert.match(
+    said(),
+    /We can’t tell whether your decision was shared\. Look under Decisions first\./,
+  )
   assert.doesNotMatch(said(), /Nothing was shared|sensitive/)
   assert.equal(document.querySelector('textarea').value, text)
   // It was. The same words find it, and nothing new is written.
@@ -925,7 +1173,7 @@ test('a preview that failed shared nothing, and one for something else is not sh
     await click('Preview')
     assert.match(said(), /The preview could not be made\. Nothing was shared\. Try again\./)
     assert.doesNotMatch(said(), /sensitive/)
-    assert.equal(button('Share'), undefined)
+    assert(!button('Share'))
   }
 })
 test('the keyboard focus goes to what comes next', async (t) => {

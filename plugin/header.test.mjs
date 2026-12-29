@@ -137,6 +137,14 @@ async function open(
   return {
     render,
     close,
+    goTo: (threadId) => {
+      props.threadId = threadId
+      return render()
+    },
+    showPanel: () => {
+      panel = true
+      return render()
+    },
     says: () => text('summary'),
     details: () => text('.ds-visibility section'),
     hub: () => document.querySelector('.ds-hub'),
@@ -199,6 +207,15 @@ test('a thread that shares says to whom, and what can still stop it', async (t) 
   )
 })
 
+test('all it says stays visible beside the panel, whose styles are then on the page', async (t) => {
+  const page = await open(t, { state: view(), panel: true })
+  assert(page.hub())
+  const parts = [...document.querySelectorAll('.ds-visibility .ds-facts > *')]
+  assert(parts.some((part) => part.textContent.includes('Unless a check')))
+  for (const part of parts)
+    assert.equal(window.getComputedStyle(part).visibility, 'visible', part.textContent)
+})
+
 test('where nothing is turned on, it stays here for certain, whatever the Spaces do', async (t) => {
   const never = new Promise(() => {})
   for (const [state, sharing, rows] of [
@@ -227,12 +244,12 @@ for (const [name, state, reason] of [
   [
     'the readers changed',
     view({ groups: [on({ enabled: false, paused: 'readers' })] }),
-    'The people who can read this changed. Sharing starts again by itself when exactly the same people as before can read it. To share with the people who can read it now, stop sharing and create a new shared section.',
+    'The people who can read this Space changed. Open Droidspace to see how. Sharing starts again once you confirm, or once exactly the same people as before can read it.',
   ],
   [
     'the account can’t write',
     view({ groups: [on({ enabled: false, paused: 'writer' })] }),
-    'This account can’t write to the Space now. Sharing starts again by itself when the owner of the Space gives write access back.',
+    'This account can’t write to the Space now. Sharing starts again by itself when the owner of the Space gives write access back. If what you shared here is hidden then, you have to confirm first.',
   ],
   [
     'the Space stopped',
@@ -527,7 +544,7 @@ test('the notice and its stop button wait for no Space', async (t) => {
   assert.match(notice().textContent, /^Sharing stopped for Garden/)
   assert.match(page.says(), stays)
   await act(async () => notice().querySelector('button').click())
-  assert.equal(notice(), null)
+  assert(!notice())
 })
 
 test('a thread of another project says that its section was opened', async (t) => {
@@ -601,6 +618,30 @@ test('a thread of another project says that its section was opened', async (t) =
   assert.doesNotMatch(quiet.says() + quiet.details(), /[Ss]ince/)
 })
 
+test('a double click on the thread presses nothing in the panel that it opens', async (t) => {
+  const at = Date.UTC(2026, 11, 24)
+  const opened = { projectId: 'orchard', anyProject: true, opened: { id: 'opened-1', at } }
+  const page = await open(t, { state: view({ groups: [on({ ...opened, since: at })] }) })
+  const tap = (text, clientX = 200) =>
+    act(async () =>
+      [...document.querySelectorAll('button')]
+        .find((b) => b.textContent === text)
+        .dispatchEvent(
+          new window.MouseEvent('click', {
+            ...{ bubbles: true, cancelable: true, detail: 1, clientX, clientY: 200 },
+          }),
+        ),
+    )
+  answers.stop = () => true
+  await tap('Look at this change')
+  await page.showPanel()
+  calls.length = 0
+  await tap('Stop sharing')
+  assert.ok(!calls.includes('stop'), 'it went through')
+  await tap('Stop sharing', 260)
+  assert.ok(calls.includes('stop'), 'nothing happened')
+})
+
 test('a reader without a name is named by the account ID', async (t) => {
   const nameless = { ...handles, [leo]: '' }
   const page = await open(t, { state: view({ handles: nameless }) })
@@ -656,4 +697,133 @@ test('it says that sharing is paused, not the thread', async (t) => {
   assert.match(page.row()[0], /^Sharing paused · Published/)
   for (const said of [page.says(), page.details(), ...page.row(), ...page.segment()])
     assert.doesNotMatch(said, /Paused/, said)
+})
+
+const now = new Date(2026, 11, 25, 12).getTime()
+const early = new Date(2026, 11, 25, 11, 36).getTime()
+const hour = (at) => new Date(at).toLocaleTimeString(undefined, { timeStyle: 'short' })
+const unopened = ({ reason, count, skippedAt }) => ({ reason, count, skippedAt })
+async function told(t, { automatic = false, rows, more = {} }) {
+  const asked = []
+  const page = await open(t, { state: view(), now, ...more })
+  // As the server does: no text before somebody opens the line.
+  answers.unshared = () => {
+    asked.push(1)
+    return document.querySelector('.ds-visibility').open
+      ? { automatic, rows }
+      : { automatic, rows: rows.map(unopened) }
+  }
+  await page.send('changed')
+  await page.tick(0)
+  const tags = () =>
+    [...document.querySelectorAll('.ds-visibility .ds-tag')].map((el) =>
+      el.textContent.trim(),
+    )
+  const show = () =>
+    act(async () => {
+      const line = document.querySelector('.ds-visibility')
+      line.open = true
+      line.dispatchEvent(new window.Event('toggle'))
+    })
+  const list = () =>
+    [...document.querySelectorAll('.ds-unshared > *')].map((el) => el.textContent)
+  return { page, tags, show, list, asked }
+}
+const skippedRow = (more = {}) => ({
+  ...{ reason: 'attachment', count: 1, skippedAt: early + 60000, at: early },
+  ...{ text: 'Question Q1: the first one' },
+  ...more,
+})
+
+test('a thread says beside “Published” that one message wasn’t shared, and why', async (t) => {
+  const { page, tags, show, list } = await told(t, { rows: [skippedRow()] })
+  assert.deepEqual(tags(), ['1 recent message wasn’t shared'])
+  // The first sentence is about the next message, and stays.
+  assert.match(page.says(), /^Your next message and the answer go to Jo and Leo\./)
+  assert.deepEqual(page.segment(), ['Sharing · lab', 'Sharing on · lab'])
+  await show()
+  assert.deepEqual(list(), [
+    'This message and its answer weren’t shared, and they won’t be sent later:',
+    `Today at ${hour(early)}, “Question Q1: the first one”: the message or its answer has an attachment.`,
+    'If others need it, write it again. If the reason is in the message, change that first.',
+  ])
+  // It is no mark of something unread.
+  assert.deepEqual(tags(), ['1 recent message wasn’t shared'])
+})
+
+test('several that weren’t shared are counted, the newest first', async (t) => {
+  const rows = [
+    skippedRow({ reason: 'readers', count: 8, text: 'Please check the …' }),
+    skippedRow({ reason: 'retried', text: undefined }),
+    skippedRow({ reason: 'secret', text: undefined, at: undefined }),
+    skippedRow({ reason: 'secret', count: 2, text: undefined, at: undefined }),
+    // From an earlier version.
+    skippedRow({ reason: undefined }),
+  ]
+  const { tags, show, list } = await told(t, { rows, automatic: true })
+  assert.deepEqual(tags(), ['13 recent messages weren’t shared'])
+  await show()
+  const [head, ...lines] = list()
+  assert.equal(
+    head,
+    'These recent messages and their answers weren’t shared, and they won’t be sent later:',
+  )
+  const at = hour(early)
+  const later = hour(early + 60000)
+  for (const [i, start] of [
+    `8 messages, the last one today at ${at}, “Please check the …”: the people who can read`,
+    `Today at ${at}: the agent’s first attempt failed, and the answer came only when it was run again.`,
+    `Skipped today at ${later}: it may contain a password, key or token.`,
+    `2 messages, the last one skipped today at ${later}: it may contain`,
+    `Today at ${at}, “Question Q1: the first one”: the reason wasn’t recorded.`,
+    'If others need one of them, write it again. If the reason is in the message, change that first.',
+    'Messages from other agents, automations or bb itself, and the answers to them, aren’t shared automatically and aren’t counted above. The only exception is the first message of a thread that an agent started.',
+  ].entries())
+    assert.ok(lines[i]?.startsWith(start), lines[i])
+})
+
+test('a thread with messages from agents only has no tag, and gives the rule when it is open', async (t) => {
+  const { tags, show, list } = await told(t, { rows: [], automatic: true })
+  assert.deepEqual(tags(), [])
+  await show()
+  assert.deepEqual(list(), [
+    'Messages from other agents, automations or bb itself, and the answers to them, aren’t shared automatically. The only exception is the first message of a thread that an agent started.',
+  ])
+})
+
+test('a thread with a copy says that messages can be missing from it', async (t) => {
+  const target = { space, repo: me, collection: 'at.droidspace.thread', rkey: 'copy' }
+  const value = { title: 'A thread', createdAt: new Date(early).toISOString() }
+  const more = {
+    state: view({
+      snapshot: { space, records: [{ ...target, value }] },
+      bindings: [{ id: 't', projectId: 'garden', target }],
+    }),
+  }
+  const { page, show } = await told(t, { rows: [skippedRow()], more })
+  await show()
+  assert.match(
+    page.details(),
+    /There is a copy of this thread in lab, but messages can be missing from it\. If you stop sharing, the copy stays\./,
+  )
+})
+
+test('another thread never gets what was said about the one before it', async (t) => {
+  const more = { rows: [thread('t', 'shared'), thread('u', 'shared')] }
+  const { page, tags } = await told(t, { rows: [skippedRow()], more })
+  assert.equal(tags().length, 1)
+  // bb takes its time to answer for the other one.
+  answers.unshared = () => new Promise(() => {})
+  await page.goTo('u')
+  assert.deepEqual(tags(), [])
+})
+
+test('nothing is said where nothing was skipped, or where bb can’t tell', async (t) => {
+  const { page, tags, show, list } = await told(t, { rows: [] })
+  await show()
+  assert.deepEqual([tags(), list()], [[], []])
+  answers.unshared = () => Error('offline')
+  await page.send('changed')
+  await page.tick(0)
+  assert.deepEqual([tags(), list()], [[], []])
 })

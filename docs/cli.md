@@ -73,13 +73,46 @@ droidspace members
 `members` works with every sign-in, including those for one source or app. It shows
 an account's `name`, such as `@alice.example.org`, if its handle can be verified now.
 
-If `remove` or `grant DID reader` takes write access away, everything that the account shared
-disappears for everybody. The preview says under `hides` how many records that are. `pairs` has
-each decision that stays with the messages about it that go. Read them, because one can be a
-correction. [What it counts](interfaces.md#if-a-writer-loses-write-access).
+If `remove` or `grant DID reader` takes write access away, what the account shared stays readable or
+disappears for everybody. The preview says which, and how many records that are. Each message counts as
+one, and so does the title of a conversation, so a question with its reply is 3 records:
+
+- **It stays, under `stays`,** if the account [agreed to
+  that](interfaces.md#agree-that-it-can-stay-readable) and your sign-in can store it. To hide everything
+  instead, preview again with `--hide-all`.
+- **Otherwise it disappears, under `hides`,** and `why` has the reason. `pairs` has each decision that
+  stays with the messages about it that go. Read them, because one can be a correction.
+
+```sh
+droidspace remove "$MEMBER"
+droidspace remove "$MEMBER" --hide-all
+droidspace remove "$MEMBER" --approve REPLACE_WITH_REVIEWED_DIGEST
+```
+
+**Did you sign in before you updated to this version?** That sign-in goes on, and can still remove
+people. But it can't store what stays readable, so it keeps nothing new, and [an earlier list can count
+again](interfaces.md#what-the-owner-decides). Sign in once more, and use that sign-in from then on. Give it
+a new name, because an older version of Droidspace can't use it, and can delete it when it tries:
+
+```sh
+droidspace --profile owner-new login https://owner-pds.example.org "$SPACE" owner
+```
+
+**Later** `members` shows you, as the owner, everybody who shared here and can't any more, under
+`former`, and whether their records are `readable` or `hidden`. You can still hide everything by one of
+them. That is all or nothing, and you can't undo it yourself:
+
+```sh
+droidspace hide "$MEMBER"
+droidspace hide "$MEMBER" --approve REPLACE_WITH_REVIEWED_DIGEST
+```
+
+[What the owner decides, and what can fail](interfaces.md#what-the-owner-decides).
 
 Any change of access also stops every app from sharing anything new, until you
 [review it again](apps.md#after-a-change-of-access). Add everyone first, then review the apps once.
+The previews of `grant` and `remove` say under `apps` what you have to do. If that isn't there,
+you have no app to review after the change.
 
 A review of `grant`, `remove`, `share`, `apps` or `catalog` lists the same
 names under `names`, by DID, for up to 64 accounts. `capture` and `report` leave them
@@ -125,6 +158,11 @@ printf '%s' "$PAIR" | droidspace share investigation turn-1
 printf '%s' "$PAIR" | droidspace share investigation turn-1 --approve REPLACE_WITH_REVIEWED_DIGEST
 ```
 
+With your first share here, you also agree to something, so read `agreement` in the preview: what you
+share can stay readable for others if you are removed or made a reader. You can
+[take that back](#take-back-your-agreement) at any time. If your sign-in can't store it, the command is
+refused and names two others that can. [What it means](interfaces.md#agree-that-it-can-stay-readable).
+
 On the other machine run `droidspace search reconnect`. Check the writer
 DID and reply. Discovery between PDSes can take time. For another exchange
 in the same thread keep the title and thread key and choose a new turn key.
@@ -137,6 +175,18 @@ written. This also holds for handoffs, questions, replies, decisions and links.
 
 The result of a handoff, question, reply, decision or link also has its `citation`, ready for
 your next text.
+
+### How long a message can be
+
+One message can have at most 4,096 characters and 16,384 bytes. That goes for a handoff, a decision,
+an alternative, an observation, a question and a reply, and for each of `prompt` and `reply` in
+`share`. A title can have at most 300 bytes.
+
+- A character is what a reader sees as one, so `é` and most emoji count once. In bytes, they count
+  for more: `é` has two in UTF-8, and an emoji often four or more.
+- Everything in the input counts, also a line break at the end of a file.
+- A text that is too long is refused at the preview, before anything is sent, and the command says
+  how long it is. Shorten it, or share it as several messages.
 
 ## 5. Take back what you shared
 
@@ -180,6 +230,17 @@ droidspace --profile take-back withdraw "$ID" --edited title,description,comment
 `goes` lists each version. An older one can also hold an earlier figure that people still need, so
 [open it first](interfaces.md#take-back-only-words-that-were-edited-out).
 
+If the owner removed you, or made you a reader, the same commands still take back what you shared
+before. Your own server deletes it. If you were removed, the preview can't show who refers to your
+record or who can read it, and it says so. See [what is different
+then](interfaces.md#if-you-no-longer-have-access).
+
+**Did you lose write access, and get it back?** What was hidden until then becomes readable again with
+your next change here, also if that takes something back. The preview says so first, under `comesBack`. If
+something should stay hidden, change nothing, and ask the owner for read access only. After that, you can
+take back single items or your agreement without making anything readable. For programs that share by
+themselves, [decide it with `show-again`](interfaces.md#if-somebody-gets-write-access-back).
+
 If you run an app, its old reports add up, and `reports` in the list says so once there are many.
 Take them back together. Readers see the same of the app as before:
 
@@ -190,10 +251,36 @@ droidspace --profile take-reports withdraw reports --approve REPLACE_WITH_REVIEW
 droidspace --profile take-reports logout
 ```
 
+### Take back your agreement
+
+There are two ways to make sure that others can't read what you shared after you lose access. **Taking
+your agreement back** covers everything at once and deletes nothing, but it ends when you agree again.
+**Deleting** each item as above is final, whatever you agree to later.
+
+If you agreed that what you share here can stay readable, you can take that back at any time, also
+when you can no longer share here. Read what the preview says. While you can share, nothing
+disappears. When you no longer can, everything you shared here is hidden from others, and you can't
+undo that yourself. But if the owner lets you share here again, all of it is readable again as soon as
+you share or change something here. It can also be after the owner's server or yours was [restored from an older
+backup](recovery.md#after-a-server-is-restored-from-a-backup). You can also take your agreement back
+[in the web console](browser.md#agree-that-it-can-stay-readable-or-take-that-back). If an agent runs
+this for you, it has to show you the preview first.
+
+```sh
+droidspace --profile take-agreement login https://writer-pds.example.org "$SPACE" withdraw:agreement
+droidspace --profile take-agreement withdraw agreement
+droidspace --profile take-agreement withdraw agreement --approve REPLACE_WITH_REVIEWED_DIGEST
+droidspace --profile take-agreement logout
+```
+
+### After any of these
+
 Always log out afterwards. Until then, any program under your home folder could delete with that
 sign-in.
 
 What you take back disappears from Droidspace for every reader at their next read. Copies that
-people or their agents already made may remain, and so may words that others quoted. This can't be
-undone. If the command fails, run it again. It finishes, or says that nothing is left. See [what
-it covers](interfaces.md#11-a-writer-can-withdraw-what-they-shared).
+people or their agents already made may remain, and so may words that others quoted. You can't
+undo this. But if your server is [restored from an older
+backup](recovery.md#after-a-server-is-restored-from-a-backup), what you took back is there again. If the
+command fails, run it again. It finishes, or says that nothing is left. See [what it
+covers](interfaces.md#11-a-writer-can-withdraw-what-they-shared).

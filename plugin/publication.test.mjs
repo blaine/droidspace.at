@@ -196,3 +196,35 @@ test('recovery offers only inspection or a fresh exchange', () => {
   assert.equal(publicationRecovery('skipped'), 'new-exchange')
   assert.equal(publicationRecovery('send'), 'none')
 })
+
+test('skipped exchanges are counted by their place in the thread, not by when that was known', async () => {
+  const counts = async (store) =>
+    (await store.list(b)).map((r) => [Number(r.turnKey.split(':')[1]), r.reason, r.more])
+  const store = publicationReceipts(memory())
+  await store.begin(b, turn(1))
+  await store.skip(b, turn(2), 'access', 'readers')
+  await store.skip(b, turn(3), 'eligibility', 'automatic')
+  await store.skip(b, turn(4), 'access', 'readers')
+  // The write of the first one hears of it last. The latest message still stands for them.
+  await store.refused(b, turn(1), 'consent', 'readers')
+  assert.deepEqual(await counts(store), [
+    [4, 'readers', 2],
+    [3, 'automatic', undefined],
+  ])
+  assert.equal((await store.around(b, turn(5))).lost, 3)
+  // One that arrived stands between them.
+  const other = publicationReceipts(memory())
+  await other.skip(b, turn(1), 'access', 'readers')
+  await other.begin(b, turn(2))
+  await other.skip(b, turn(3), 'access', 'readers')
+  await other.published(b, turn(2))
+  await other.skip(b, turn(4), 'access', 'readers')
+  assert.deepEqual(await counts(other), [
+    [4, 'readers', 1],
+    [2, undefined, undefined],
+    [1, 'readers', undefined],
+  ])
+  const { lost, later } = await other.around(b, turn(2))
+  assert.equal(lost, 1)
+  assert.equal(later.turnKey, turn(4))
+})

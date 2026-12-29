@@ -1,4 +1,5 @@
 import { promisify } from 'node:util'
+import { due, turn } from '../src/turns.mjs'
 import { constants, crc32, deflateRaw, gzip } from 'node:zlib'
 
 const { Z_SYNC_FLUSH } = constants
@@ -47,20 +48,30 @@ function store(bytes) {
  * text compresses tells what else is in it. So a text that somebody else could choose must
  * never share a compressed part with one that they can't read. zlib can't be told to do
  * this: after `params(0)`, Node 24 goes on compressing.
- * @param {{ text: string, zip?: boolean }[]} parts
+ * @param {{ text: string|string[], zip?: boolean }[]} parts A long text comes in pieces.
  * @returns {Promise<Buffer[]>} One for each part. A browser can read each when it arrives.
  */
 export async function partlyZipped(parts) {
   let sum = 0
   let size = 0
-  const out = []
-  for (const { text, zip } of parts) {
-    const bytes = Buffer.from(text)
-    sum = crc32(bytes, sum)
-    size += bytes.length
-    // The flush ends it at a whole byte, and leaves the stream open.
-    out.push(zip ? await deflate(bytes, { finishFlush: Z_SYNC_FLUSH }) : store(bytes))
+  const texts = []
+  for (const { text } of parts) {
+    const chunks = []
+    for (const piece of [text].flat()) {
+      if (due()) await turn()
+      const chunk = Buffer.from(piece)
+      sum = crc32(chunk, sum)
+      chunks.push(chunk)
+    }
+    texts.push(Buffer.concat(chunks))
+    size += texts.at(-1).length
   }
+  const out = []
+  // The flush ends it at a whole byte, and leaves the stream open.
+  for (const [i, bytes] of texts.entries())
+    out.push(
+      parts[i].zip ? await deflate(bytes, { finishFlush: Z_SYNC_FLUSH }) : store(bytes),
+    )
   const start = Buffer.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255])
   // An empty last block, and then the checksum and the length of the text.
   const end = Buffer.from([1, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0])

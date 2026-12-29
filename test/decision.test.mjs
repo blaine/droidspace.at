@@ -105,6 +105,8 @@ test(
     await processAll()
     await owner.grant(bob.did, 'writer')
     await processAll()
+    await bob.open(space).agree()
+    await processAll()
     const run = (account, args, text, role = 'writer') =>
       command(args, account, { space, role }, { input: async () => text })
     const share = ['share', 'bug', 'first']

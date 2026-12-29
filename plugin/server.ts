@@ -8,7 +8,7 @@ import {
   watchUpdates,
   resolveMirrors,
 } from './mirrors.ts'
-import { collectionsFor } from '../src/namespace.mjs'
+import { collectionsFor, namespace } from '../src/namespace.mjs'
 import { conversationActions, request, Stopped } from './actions.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { pairing, pairContract } from './pair.ts'
@@ -23,10 +23,13 @@ import { openProject } from '../src/client.mjs'
 import { identityLookup } from '../src/identities.mjs'
 import { cacheKey, snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
-import { mayHaveWritten } from '../src/refusal.mjs'
+import { AgreementNeeded, agreementPage, agreementText, terms } from '../src/agreement.mjs'
+import { withChange } from '../src/coming-back.mjs'
+import { isRefusal, mayHaveWritten } from '../src/refusal.mjs'
 import { noRoom, SpaceStopped } from '../src/room.mjs'
 import {
   groups,
+  nexts,
   pauses,
   sharedKey,
   destination as scope,
@@ -77,6 +80,19 @@ const turnedOnGroups = z.array(
     loosened: z.array(widened.extend({ from: policy.partial() })).optional(),
     // Why nothing is shared now although it is on, if we know.
     paused: z.enum(pauses).optional(),
+    // Only while it waits for somebody to confirm who can read now: who is new and who is no
+    // longer there since the last time, and whether something else waits after that.
+    asks: z
+      .object({
+        started: z.number(),
+        added: z.array(str),
+        gone: z.array(str),
+        next: z.enum(nexts),
+      })
+      .optional(),
+    // When a person last did that, and whom they let in who can still read.
+    confirmed: widened.optional(),
+    joined: z.array(widened.extend({ readers: z.array(str) })).optional(),
     note: z.string(),
     policy: policy.optional(),
     recent: z
@@ -120,6 +136,9 @@ const onNow = z.object({
   ended: ended.optional(),
 })
 export type OnNow = z.infer<typeof onNow>
+// The person read the text of these `terms`, and agrees. A page from before an update may
+// have shown another text.
+const agrees = z.literal(terms)
 const view = z.object({
   canManage: z.boolean().optional(),
   saved: z.array(shortcut).optional(),
@@ -130,6 +149,21 @@ const view = z.object({
   problem: z.string().optional(),
   groups: turnedOnGroups,
   account: z.object(destination).nullable(),
+  // Only while the account has to agree to what stays readable before it shares anything:
+  // whether this sign-in can save that, and otherwise the page on which anybody can.
+  agreement: z
+    .object({
+      ...{ terms: agrees, text: str, here: z.boolean(), page: str.optional() },
+      // What else agreeing does, if it makes hidden records readable again.
+      comesBack: z.object({ id: str, about: str }).optional(),
+    })
+    .optional(),
+  // Only while sharing would make hidden records of this account readable again and nobody has
+  // confirmed that: which return it is. Never beside `agreement`, which covers it.
+  returning: str.optional(),
+  // The page on which this account takes back what it agreed to. It is there without access
+  // too, because whoever was removed needs it most.
+  takeBack: str.optional(),
   lookups: turnedOnLookups.optional(),
   mirrors: z
     .array(
@@ -154,6 +188,11 @@ const view = z.object({
       omitted: z.number().optional(),
       formerWriters: z
         .object({ total: z.number(), about: z.string(), accounts: z.array(str).optional() })
+        .optional(),
+      // Those who can no longer share, although what they shared is still shown.
+      cannotShare: z.array(str).optional(),
+      keptWriters: z
+        .object({ total: z.number(), about: z.string(), unread: z.number() })
         .optional(),
       records: z.array(z.json()),
     })
@@ -218,6 +257,25 @@ export const contract = defineRpcContract({
     output: invitationResult,
   },
   state: { input: z.null(), output },
+  // Which of a thread's last messages weren't shared, also from bb alone. Null for whoever
+  // isn't a person's page.
+  unshared: {
+    input: z.strictObject({ threadId: str, texts: z.boolean() }),
+    output: z
+      .object({
+        automatic: z.boolean(),
+        rows: z.array(
+          z.object({
+            reason: str.optional(),
+            count: z.number(),
+            skippedAt: z.number(),
+            at: z.number().optional(),
+            text: str.optional(),
+          }),
+        ),
+      })
+      .nullable(),
+  },
   // What is turned on, from bb's own storage. It never waits for a Space.
   sharing: { input: z.null(), output: onNow },
   disconnect: {
@@ -237,8 +295,43 @@ export const contract = defineRpcContract({
       ...destination,
       projectId: str,
       consent: z.literal(true),
+      agrees: agrees.optional(),
+      returns: str.optional(),
     }),
     output: turnedOn,
+  },
+  // One agreement counts for all projects that share in this Space. `unsaved` only if that is
+  // certain. The answer of the account's server can get lost after it has saved it.
+  agree: {
+    input: z.strictObject({ binding: target.strict(), agrees, returns: str.optional() }),
+    output: z.enum(['agreed', 'unsaved', 'unknown']),
+  },
+  // One confirmation counts for all projects that share in this Space, and for this return.
+  confirm: {
+    input: z.strictObject({ binding: target.strict(), returns: str }),
+    output: z.boolean(),
+  },
+  // Who can read the Space changed. `readers` is everybody that the card showed, and `projects`
+  // each one that it named. The answer comes from the read that confirmed.
+  confirmReaders: {
+    input: z.strictObject({
+      binding: target.strict(),
+      readers: z.array(str),
+      projects: z.array(
+        z.strictObject({ projectId: str, sectionId: str, started: z.number() }),
+      ),
+    }),
+    output: z.discriminatedUnion('state', [
+      z.object({
+        state: z.literal('confirmed'),
+        id: str.optional(),
+        saved: z.array(str),
+        failed: z.array(str),
+        next: z.enum(nexts),
+      }),
+      z.object({ state: z.literal('changed') }),
+      z.object({ state: z.literal('unsaved') }),
+    ]),
   },
   scope: {
     input: z.strictObject({
@@ -329,18 +422,29 @@ function matches(c: Config, b: Address) {
     (!b.connectionId || address(c).connectionId === b.connectionId)
   )
 }
+// A member, or somebody whose records stay although they can no longer share.
+const known = (
+  readers: string[],
+  { cannotShare }: { cannotShare?: string[] },
+  did: string,
+) => readers.includes(did) || !!cannotShare?.includes(did)
 type Session = Omit<Client, 'history'> & {
   invite?: (
     input: z.infer<typeof invitation>,
     signal: AbortSignal,
   ) => Promise<z.infer<typeof invitationResult>>
   registration: Awaited<ReturnType<typeof openProject>>['registration']
+  mayAgree: boolean
   perform: (input: z.infer<typeof request>) => Promise<unknown>
   history: (probe?: Parameters<NonNullable<Client['history']>>[0]) => Promise<{
     space: string
     omitted?: number
     unavailable?: number
+    agreement?: string
+    returning?: { state: string; id?: string }
     formerWriters?: { total: number; about: string; accounts?: string[] }
+    keptWriters?: { total: number; about: string; unread: number }
+    cannotShare?: string[]
     records: any[]
   }>
   close?: () => Promise<void> | void
@@ -484,11 +588,24 @@ export function register(
       if (!config || editing || !(await ready())) throw Error()
       if (disposed || revision !== epoch) throw Error()
       const registration = updates.registration(address(config).connectionId)
-      const api = await open(config, { cache, registration })
+      const account = { space: config.space, did: config.identifier }
+      // Whoever confirmed that records come back did so for this time of access only.
+      const lost = (error: unknown) =>
+        isRefusal(error) ? sharing.forget(account).catch(() => {}) : undefined
+      const api = await open(config, { cache, registration }).catch(async (error) => {
+        await lost(error)
+        throw error
+      })
       try {
         if (disposed || revision !== epoch) throw Error()
         if (api.did !== config.identifier || api.space !== config.space) throw Error()
-        return await use(api, await api.members(), config, revision)
+        const roster: Member[] = await api.members().catch(async (error: unknown) => {
+          await lost(error)
+          throw error
+        })
+        if (!roster.some((m) => m.did === api.did && m.read && m.write))
+          await sharing.forget(account).catch(() => {})
+        return await use(api, roster, config, revision)
       } finally {
         await api.close?.()
       }
@@ -536,18 +653,44 @@ export function register(
         registration: api.registration,
         history: (probe) => api.history(probe),
         requireRoom: api.requireRoom,
-        append: (draft, allowed) =>
-          api.append(draft, async (roster: Member[]) => {
-            if (!(await read()).some((c) => matches(c, address(config)))) return false
-            if (!(await allowed(roster))) return false
-            return !disposed && !editing && revision === epoch
-          }),
+        mayAgree: api.mayAgree,
+        needsAgreement: async () => (await api.ownAgreement()).state === 'needed',
+        returning: () => api.returning(),
+        agree: async (options) => {
+          if (!api.mayAgree) throw new AgreementNeeded(config.space)
+          if (disposed || editing || revision !== epoch) throw Error()
+          await api.agree(options)
+        },
+        append: (draft, allowed, options) =>
+          api.append(
+            draft,
+            async (roster: Member[]) => {
+              if (!(await read()).some((c) => matches(c, address(config)))) return false
+              if (!(await allowed(roster))) return false
+              return !disposed && !editing && revision === epoch
+            },
+            options,
+          ),
       })
     }, binding)
   }
   // Only index sign-ins intentionally left available on this server.
   // Never enumerate local CLI profiles or put OAuth credentials in bb.
   const kv = bb.storage.kv
+  // Where to agree if a sign-in from before that can't save it. Never by connecting again,
+  // because that would stop sharing for all projects.
+  async function pageFor(binding: Address) {
+    const config = (await read()).find((c) => matches(c, binding))
+    const origin = config && quick.pairedConsole(config.profile)
+    return origin && agreementPage(origin, binding.space)
+  }
+  // Nobody asks the owner, or anybody in a Space of an early version.
+  function takeBackPage({ profile, space, identifier }: Config) {
+    const [, owner, type] = space.split('/')
+    if (owner === identifier || type !== namespace) return
+    const origin = quick.pairedConsole(profile)
+    return origin && agreementPage(origin, space, 'take-back')
+  }
   const watches = mirrorWatches(kv)
 
   // A native reader turn becomes unread and follows bb's per-thread
@@ -610,7 +753,7 @@ export function register(
               continue
             try {
               const baseline = new Set(w.baseline)
-              const names = api.readers.includes(row.target.repo)
+              const names = known(api.readers, snapshot, row.target.repo)
                 ? await labels([row.target.repo])
                 : {}
               const pairs = watchUpdates(
@@ -916,6 +1059,10 @@ export function register(
     void reading.reset(kept).catch(changed)
   })
   bb.rpc.register(contract, {
+    async unshared({ threadId, texts }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client') return null
+      return sharing.unshared(threadId, texts).catch(() => null)
+    },
     async syncMirror({ binding, id, projectId, upgrade }, ctx) {
       const revision = epoch
       const current = () =>
@@ -943,7 +1090,11 @@ export function register(
             })
             updated()
           }
-          const names: Record<string, string> = api.readers.includes(row.target.repo)
+          const names: Record<string, string> = known(
+            api.readers,
+            snapshot,
+            row.target.repo,
+          )
             ? await labels([row.target.repo])
             : {}
           const pairs =
@@ -1043,6 +1194,15 @@ export function register(
       } catch (error) {
         if (error instanceof Stopped)
           return { refused: error.message, reason: error.reason }
+        if (error instanceof AgreementNeeded) {
+          const page = await pageFor(binding).catch(() => undefined)
+          return {
+            refused:
+              'You haven’t agreed to what stays readable if you are removed or made a reader. Nothing was shared.',
+            reason: 'agreement',
+            ...(page && { page }),
+          }
+        }
         if (noRoom(error) && error instanceof Error && !mayHaveWritten(error))
           return { refused: error.message }
         return null
@@ -1225,12 +1385,34 @@ export function register(
         const watched = await watches.list()
         for (const config of configs) {
           const target = address(config)
+          const takeBack = takeBackPage(config)
           try {
-            const { snapshot, account, canManage } = await connect(async (api) => {
-              const snapshot = await api.history()
+            const read = await connect(async (api) => {
+              const { agreement: found, returning, ...snapshot } = await api.history()
               if (snapshot.space !== api.space) throw Error()
+              // Without an answer, the history stays readable, and turning on checks again.
+              const needed =
+                found === 'unknown'
+                  ? await api.needsAgreement().catch(() => undefined)
+                  : found === 'needed'
+              const page = needed && !api.mayAgree ? await pageFor(target) : undefined
+              const back =
+                returning?.state === 'unknown'
+                  ? await api.returning().catch(() => returning)
+                  : returning
+              const unsure = needed === undefined || (!!back && !back.id)
               return {
                 snapshot,
+                unsure,
+                agreement:
+                  needed && api.writer
+                    ? {
+                        ...{ terms, text: agreementText, here: api.mayAgree },
+                        ...(page && { page }),
+                        ...(back?.id && { comesBack: { id: back.id, about: withChange } }),
+                      }
+                    : undefined,
+                returning: api.writer ? back?.id : undefined,
                 canManage: !!api.invite,
                 account: {
                   connectionId: target.connectionId,
@@ -1242,8 +1424,12 @@ export function register(
                 },
               }
             }, target)
+            const { snapshot, account, canManage, agreement, returning, unsure } = read
             const bindings: State['bindings'] = []
-            const enabled = await sharing.list(account)
+            const standing = { needsAgreement: !!agreement, returning, unsure }
+            const enabled = await sharing.list({ ...account, ...standing })
+            const waits =
+              !agreement && returning && (await sharing.waits(account, returning))
             const [collection] = collectionsFor(account.space)
             const targets = new Set(
               snapshot.records
@@ -1291,13 +1477,19 @@ export function register(
             }
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
               return empty
-            const handles = await labels([
-              account.did,
-              account.space.split('/')[1],
-              ...account.readers,
-              ...(account.writers ?? []),
-              ...(snapshot.formerWriters?.accounts ?? []),
+            // Apart from the members, so that neither takes the other's place.
+            const [others, handled] = await Promise.all([
+              labels(snapshot.cannotShare ?? []),
+              labels([
+                account.did,
+                account.space.split('/')[1],
+                ...account.readers,
+                ...(account.writers ?? []),
+                ...(snapshot.formerWriters?.accounts ?? []),
+                ...enabled.flatMap((g) => g.asks?.gone ?? []),
+              ]),
             ])
+            const handles = { ...others, ...handled }
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
               return empty
             spaces.push({
@@ -1307,6 +1499,9 @@ export function register(
               handles,
               status: 'connected',
               account,
+              ...(agreement && { agreement }),
+              ...(waits && { returning }),
+              ...(takeBack && { takeBack }),
               snapshot,
               mirrors: resolveMirrors(mirrors, account, snapshot).map((row) => {
                 const w = watched.get(row.id)
@@ -1325,6 +1520,7 @@ export function register(
             spaces.push({
               ...empty,
               ...problem,
+              ...(takeBack && { takeBack }),
               saved,
               target,
               groups: await sharing.list(),
@@ -1350,9 +1546,48 @@ export function register(
       if (ctx.experimental_caller.kind !== 'client') return false
       try {
         if (input.consent !== true || editing) return false
-        return await sharing.enable(input.projectId, input)
+        const { projectId, agrees, returns, consent, ...account } = input
+        const agreed = agrees === terms
+        return await sharing.enable(projectId, account, undefined, agreed, returns)
       } catch {
         return false
+      }
+    },
+    async agree({ binding, agrees, returns }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return 'unsaved'
+      if (editing || agrees !== terms) return 'unsaved'
+      try {
+        await sharing.agree(binding, returns)
+        return 'agreed'
+      } catch (error) {
+        return mayHaveWritten(error) ? 'unknown' : 'unsaved'
+      }
+    },
+    async confirm({ binding, returns }, ctx) {
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return false
+      if (editing) return false
+      try {
+        await sharing.confirm(binding, returns)
+        return true
+      } catch {
+        // Perhaps it is another return by now, or an agreement is missing. The panel shows it.
+        updated()
+        return false
+      }
+    },
+    async confirmReaders({ binding, readers, projects }, ctx) {
+      const unsaved = { state: 'unsaved' as const }
+      if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
+        return unsaved
+      if (editing) return unsaved
+      try {
+        return await sharing.readers(binding, readers, projects)
+      } catch {
+        // Perhaps this account can't write any more. The panel shows it.
+        updated()
+        return unsaved
       }
     },
     async scope(input, ctx) {

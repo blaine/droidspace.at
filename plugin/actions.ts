@@ -1,10 +1,12 @@
 import { collectionsFor } from '../src/namespace.mjs'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { AgreementNeeded } from '../src/agreement.mjs'
+import { withShare } from '../src/coming-back.mjs'
 import { recordId, runAction } from '../src/collaboration.mjs'
 import { identity, ref } from '../src/model.mjs'
 import { cameLater } from '../src/recall.mjs'
-import { formerWriters } from '../src/left-out.mjs'
+import { formerWriters, silentWriters } from '../src/left-out.mjs'
 import { isRefusal, mayHaveWritten, NoCitation } from '../src/refusal.mjs'
 import { noRoom } from '../src/room.mjs'
 import { checkedText } from './excerpt.ts'
@@ -89,8 +91,12 @@ function later(space: string, view: View, sources: object[], without: Row[] = []
   if (!found) return
   const { cited, mentions, direct, next } = found
   const titles = new Map(rows.map((row) => [recordId(row), row.value.title]))
-  // A bad record isn't a writer whose messages are missing.
-  const missing = (view.excluded ?? []).filter((r) => !r.collection).map((r) => r.repo)
+  // A bad record isn't a writer whose messages are missing. Whoever can no longer share has
+  // written nothing since, and keptWriters says if what they shared can't be read.
+  const silent = new Set(silentWriters(view))
+  const missing = (view.excluded ?? [])
+    .filter((r) => !r.collection && !silent.has(r.repo))
+    .map((r) => r.repo)
   const seen: Seen = {
     mentions: mentions.map(
       (row: Row & { space: string }) => recordId(row) + view.revisions.get(identity(row)),
@@ -136,7 +142,9 @@ export function difference(before: Seen, now?: Seen) {
 // Keep only review identifiers, never drafts. The CLI checks the digest
 // against a fresh snapshot and roster again at confirmation time.
 export function conversationActions() {
-  const pending = new Map<string, { until: number; approval: string; seen?: Seen }>()
+  // `returns` is which return of hidden records the preview told of.
+  type Pending = { until: number; approval: string; seen?: Seen; returns?: string }
+  const pending = new Map<string, Pending>()
   return async (
     raw: unknown,
     project: Project,
@@ -170,6 +178,10 @@ export function conversationActions() {
       )
         throw new Stopped(error.reason)
       if (error instanceof NoCitation) throw new Stopped('cut-citation')
+      // Every attempt asks for this before it sends anything. If this sign-in can save the
+      // agreement, the next preview shows the text. Another one needs the page for that.
+      if (error instanceof AgreementNeeded)
+        throw approval && project.mayAgree ? new Stopped('changed') : error
       if (!approval || sent || mayHaveWritten(error) || noRoom(error)) throw error
       throw new Stopped(stopped ?? (isRefusal(error) ? 'changed' : 'unchecked'))
     }
@@ -178,9 +190,13 @@ export function conversationActions() {
       const api = {
         ...project,
         state: async () => state,
-        publish: (rows: Row[], allow: (roster: unknown, view: View) => Promise<boolean>) =>
+        publish: (
+          rows: Row[],
+          allow: (roster: unknown, view: View) => Promise<boolean>,
+          options: { agrees: boolean },
+        ) => {
           // A second attempt means that the one before was not sent.
-          project.publish(rows, async (roster: unknown, view: View) => {
+          const allowed = async (roster: unknown, view: View) => {
             sent = false
             stopped = undefined
             if (review?.seen)
@@ -191,7 +207,10 @@ export function conversationActions() {
             if (!stopped && !((await allow(roster, view)) && (await current())))
               stopped = 'changed'
             return (sent = !stopped)
-          }),
+          }
+          const returns = review?.returns
+          return project.publish(rows, allowed, { ...options, returns })
+        },
       }
       const read = async () => runAction(['read', id], api)
       if (r.action === 'read') {
@@ -201,6 +220,10 @@ export function conversationActions() {
       }
       if (!writer || (r.action === 'ask' && r.to === r.me)) throw Error()
       const text = checkedText(r.text)
+      // Hidden records of this account that this share makes readable again. The write
+      // refuses unless the preview said so, also if it is only true since then.
+      const returns = state.returning?.id
+      if (state.returning && !returns) throw new Stopped('unchecked')
       const [, message] = collectionsFor(project.space)
       const deciding = r.action === 'decision'
       const after = deciding ? later(project.space, state, sources) : undefined
@@ -222,22 +245,25 @@ export function conversationActions() {
         if (r.target.collection === message) args.push(id)
       }
       if (review) args.push('--approve', review.approval)
-      const result = await runAction(args, api, { input: async () => text })
+      const { mayAgree } = project
+      const result = await runAction(args, api, { input: async () => text, mayAgree })
       if (!(await current())) throw Error()
       if (!('approval' in result) || !result.approval) return result
       // The key of the record comes from what it says, its source and its readers. So a
       // repeat finds it, although the record itself is a later message then. What came
       // after the source counts here only.
       const { seen, later: mentions, goesOn } = after ?? {}
-      const token = seen
+      const more = [...(seen ? [seen] : []), ...(returns ? [{ returns }] : [])]
+      const token = more.length
         ? createHash('sha256')
-            .update(JSON.stringify([result.approval, seen]))
+            .update(JSON.stringify([result.approval, ...more]))
             .digest('hex')
         : result.approval
       if (pending.size >= 128) pending.delete(pending.keys().next().value!)
       pending.set(key(token), {
         ...{ until: Date.now() + 300000, approval: result.approval },
         ...(seen && { seen }),
+        ...(returns && { returns }),
       })
       // They may have corrected the source, and nobody gets to see that. It lasts, so it
       // doesn't void anything.
@@ -246,6 +272,7 @@ export function conversationActions() {
         ...result,
         ...(mentions && { later: mentions }),
         ...(goesOn && { goesOn }),
+        ...(returns && { comesBack: { about: withShare } }),
         ...(gone && { formerWriters: { total: gone.total, about: gone.about } }),
         approval: token,
       }

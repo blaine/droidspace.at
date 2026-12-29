@@ -25,6 +25,7 @@ import {
 } from '@atproto/oauth-client-node'
 import { SpaceRef, isValidRecordKey } from '@atproto/syntax'
 import {
+  agreement,
   appRelease,
   appInstallation,
   appReport,
@@ -37,6 +38,8 @@ import {
   slackCollection,
   namespace,
   legacyNamespace,
+  formerList,
+  formerNote,
   supported,
 } from './namespace.mjs'
 
@@ -57,14 +60,42 @@ export const loginUsage = `Use login HTTPS_PDS KEY owner or login HTTPS_PDS SPAC
   provider, manager, worker:COLLECTION       Offer, select or run an app
   withdraw:COLLECTION                        Delete records that you shared
   withdraw:reports                           Delete old reports of apps that you run
+  agreement, withdraw:agreement              Only agree that what you shared can stay readable
+                                             when you can no longer share here, or take that back
 Use a separate --profile NAME for each role.`
 
 // Roles that may share conversations. Any other role has a narrower purpose.
 export const canPublish = (role) => role === 'owner' || role === 'writer'
 
+/** Whether this sign-in can store the person's agreement. An older one as a writer can't. */
+export function mayAgree({ scope } = {}) {
+  const params = new URLSearchParams(scope?.split('?')[1])
+  return (
+    params.getAll('collection').includes(agreement) &&
+    params.getAll('action').includes('create')
+  )
+}
+
+/** Whether this sign-in can store what stays readable after a removal. An older owner's can't. */
+export const mayKeep = ({ scope } = {}) =>
+  !!scope?.split(' ').some((permission) => {
+    const params = new URLSearchParams(permission.split('?')[1])
+    const [collections, actions] = ['collection', 'action'].map((name) =>
+      params.getAll(name),
+    )
+    return (
+      [formerNote, formerList].every((name) => collections.includes(name)) &&
+      ['create', 'update'].every((name) => actions.includes(name))
+    )
+  })
+
 const existing = 'Profile already exists. Select a new name or log out first.'
 
-export function loginTarget(target, role) {
+// A writer can also agree that what they shared can stay readable when they can no longer
+// share here.
+// `before` gives the scope from before that. Sign-ins from then have it, and a server renews
+// a sign-in only for the same scope: never change what `before` gives.
+export function loginTarget(target, role, { before = false } = {}) {
   if (!['owner', 'reader', 'writer'].includes(role)) throw new ProfileError(loginUsage)
   const owner = role === 'owner'
   let ref
@@ -84,16 +115,36 @@ export function loginTarget(target, role) {
     authority: owner ? 'self' : ref.spaceDid,
     skey: ref?.skey ?? target,
   })
-  for (const collection of collectionsForType(type)) params.append('collection', collection)
+  const collections = [...collectionsForType(type)]
+  if (role === 'writer' && type === namespace && !before) collections.push(agreement)
+  // All in one permission. The console's own sign-in keeps only the start of it.
+  for (const collection of collections) params.append('collection', collection)
   params.append('action', 'read')
   if (role !== 'reader') params.append('action', 'create')
   if (owner) for (const op of ['create', 'update']) params.append('manage', op)
   return { target, role, scope: 'atproto space:' + type + '?' + params }
 }
 
+/**
+ * The owner's second permission: to store what stays readable after a removal. It starts with a
+ * space, and is empty for a Space of an early version, where nothing does. It has to stand
+ * alone, because each permission allows all its actions on all its collections. With `update`
+ * in the first one, this sign-in could change messages too.
+ */
+export function keepingScope(target) {
+  const ref = target.startsWith('at:space/') ? SpaceRef.parse(target) : undefined
+  if ((ref?.spaceType ?? namespace) !== namespace) return ''
+  const params = new URLSearchParams({ authority: 'self', skey: ref?.skey ?? target })
+  for (const collection of [formerNote, formerList]) params.append('collection', collection)
+  for (const action of ['create', 'update']) params.append('action', action)
+  return ' space:' + namespace + '?' + params
+}
+
 // Local CLI only. Do not expand the ordinary writer or console pairing grants.
-export function profileTarget(target, role) {
+export function profileTarget(target, role, options) {
   const sources = {
+    // Only for a person. No role that a program uses may include it.
+    agreement,
     // Any kind of message. Only the command limits it to handoffs.
     handoff: collectionsForType(namespace)[1],
     linear: linearCollection,
@@ -108,6 +159,7 @@ export function profileTarget(target, role) {
   // The only sign-in that can delete. It can't add or change anything.
   const removes = purpose === 'withdraw'
   if (role === 'withdraw:reports') sources[role] = appReport
+  else if (role === 'withdraw:agreement') sources[role] = agreement
   else if (purpose) {
     if (
       !applicationCollection(name) &&
@@ -116,8 +168,12 @@ export function profileTarget(target, role) {
       throw new ProfileError('Invalid source collection.')
     sources[role] = name
   }
-  if (typeof role !== 'string' || !Object.hasOwn(sources, role))
-    return loginTarget(target, role)
+  if (typeof role !== 'string' || !Object.hasOwn(sources, role)) {
+    const found = loginTarget(target, role, options)
+    // Not in loginTarget, because bb asks for that too, and it removes nobody.
+    if (role === 'owner' && !options?.before) found.scope += keepingScope(target)
+    return found
+  }
   loginTarget(target, 'reader')
   const ref = SpaceRef.parse(target)
   if (ref.spaceType !== namespace) throw new ProfileError('Expected a Droidspace Space.')
@@ -180,6 +236,17 @@ function loginSelector(config) {
     return config.space
   return config.target
 }
+// What this sign-in was granted. A profile without it is from before the agreement.
+const scopeFor = (config, options) =>
+  profileTarget(loginSelector(config), config.role, options).scope
+const scopeOf = (config) => config.scope ?? scopeFor(config, { before: true })
+// Asking a server to renew a sign-in with another scope would delete it.
+function checkScope(config) {
+  if (![scopeFor(config), scopeFor(config, { before: true })].includes(scopeOf(config)))
+    throw new ProfileError(
+      "This version of Droidspace doesn't know the permission of this sign-in. A newer version may have made it. Update Droidspace, or sign in with a new profile.",
+    )
+}
 export function targetSpace(config, did) {
   if (
     ['curator', 'manager'].includes(config.role) &&
@@ -195,11 +262,7 @@ export function targetSpace(config, did) {
   return target
 }
 
-export async function verifyGrant(
-  agent,
-  config,
-  requestedScope = profileTarget(loginSelector(config), config.role).scope,
-) {
+export async function verifyGrant(agent, config, requestedScope = scopeOf(config)) {
   const { scope } = await agent.getTokenInfo(false)
   // The PDS expands "self" and can reorder or re-encode query parameters.
   const prefix = requestedScope.match(/(?:^| )(space:[^ ?]+\?)/)?.[1]
@@ -263,7 +326,6 @@ export function oauthClient(
   testing = {},
   state = new Map(),
 ) {
-  const { scope } = profileTarget(loginSelector(config), config.role)
   return new NodeOAuthClient({
     ...testing,
     requestLock,
@@ -276,7 +338,7 @@ export function oauthClient(
     clientMetadata: config.pairOrigin
       ? pairMetadata(config.pairOrigin, config.target, config.role)
       : buildAtprotoLoopbackClientMetadata({
-          scope,
+          scope: scopeOf(config),
           redirect_uris: [config.redirect],
         }),
     stateStore: {
@@ -376,6 +438,7 @@ export async function restore(profile, testing) {
     throw new ProfileError(
       'Profile Space does not match OAuth target. Sign in again with a new profile.',
     )
+  checkScope(data)
   const { client } = clientFor(file, data, false, testing)
   // The OAuth client has removed the saved session by then.
   const agent = await client.restore(data.did).catch((error) => {
@@ -387,6 +450,8 @@ export async function restore(profile, testing) {
   return {
     agent,
     role: data.role,
+    // What it can do. The role's name alone doesn't say it.
+    scope: scopeOf(data),
     space: data.space,
     identifier: data.did,
     profile,
@@ -439,7 +504,7 @@ export async function login({ profile, target, role, service }, show, testing) {
   let deadlineListener
   let active = true
   try {
-    const config = { target, role, redirect, id: randomUUID() }
+    const config = { target, role, scope, redirect, id: randomUUID() }
     const { client, commit, hasState } = clientFor(file, config, true, testing)
     const auth = await client.authorize(service, {
       scope,

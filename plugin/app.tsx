@@ -8,9 +8,12 @@ import {
   experimental_Icon as Icon,
 } from '@get-bb/plugin-sdk/app'
 import { useState, useEffect, useRef } from 'react'
+import { ignoresDoubleClicks, useAppeared } from './appeared.ts'
+import { UnsharedList, UnsharedTag, useUnshared } from './unshared.tsx'
 import { historyReader } from './reader.ts'
 import { keeping, useForget, useKept, useShown } from './kept.ts'
 import { panel, route, Reader, type Drafts } from './history.tsx'
+import { badge } from './decision.tsx'
 import { Refused, type ConversationResult } from './conversation.tsx'
 import {
   Dialog,
@@ -39,6 +42,7 @@ import {
   onboardingStyles,
   parseInvitation,
   invitationLink,
+  invitedToShare,
   type Way,
 } from './onboarding.tsx'
 
@@ -64,7 +68,9 @@ const styles = `
 .ds-hub a.ds-connect{display:block;text-align:center;background:var(--foreground);color:var(--background);border-radius:9px;padding:12px;text-decoration:none;font-weight:600}
 .ds-code{font:600 19px ui-monospace,monospace;letter-spacing:.14em}
 .ds-box{border:1px solid var(--border);border-radius:12px;padding:14px}
-.ds-badge{font-size:12px;background:var(--muted);border-radius:6px;padding:3px 7px;font-weight:550}
+.ds-hub .ds-agreement{gap:8px;border-left:3px solid var(--muted-foreground);padding-left:12px}
+.ds-hub .ds-away{display:block;width:fit-content;margin-top:8px;font-weight:550}
+${badge}
 .ds-hub button.ds-row{box-sizing:border-box;border:0;border-top:1px solid var(--border);border-radius:0;display:grid;gap:4px;width:100%;text-align:left;padding:13px 6px;grid-template-columns:minmax(0,1fr)}
 .ds-row b{flex:1;min-width:110px;font-size:14px}
 .ds-hub .ds-filters{gap:3px}
@@ -91,9 +97,9 @@ const styles = `
 .ds-record time{font-variant-numeric:tabular-nums}
 .ds-hub .ds-said:empty{position:absolute}
 .ds-words{white-space:pre-wrap;max-height:15em;overflow:auto}
-.ds-more{display:flex;justify-content:center;align-items:center;gap:8px;border-top:2px solid var(--muted-foreground);padding-top:2px;visibility:hidden}
-.ds-more[data-more=true]{visibility:visible}
-.ds-more::after{content:'';box-sizing:border-box;width:8px;height:8px;margin-top:-4px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.ds-hub .ds-more{display:flex;justify-content:center;align-items:center;gap:8px;border-top:2px solid var(--muted-foreground);padding-top:2px;visibility:hidden}
+.ds-hub .ds-more[data-more=true]{visibility:visible}
+.ds-hub .ds-more::after{content:'';box-sizing:border-box;width:8px;height:8px;margin-top:-4px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
 .ds-end{display:grid;gap:8px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--border);padding:14px 2px;font-size:13px;color:var(--muted-foreground)}
 .ds-end :is(h3,b,button){color:var(--foreground)}
 .ds-end h3{font-size:13px;font-weight:650}
@@ -195,6 +201,7 @@ function SavedSignIn({
   const [busy, pending] = useState(false)
   const [error, fail] = useState(false)
   const [removing, setRemoving] = useState(false)
+  useAppeared(review ?? removing)
   async function run(action: 'review' | 'forget' | 'confirm') {
     if (busy) return
     pending(true)
@@ -280,6 +287,8 @@ const setupProblems: Record<string, string> = {
     'This account can’t access the Space with that role. Check the handle or ask the owner for an updated invitation.',
   stopped:
     'Nobody can read this Space now, because its owner shared too much. Only its owner can change that, with droidspace withdraw list. Connect again after that.',
+  console:
+    'The web console has to be updated first. It doesn’t know a permission that bb asks for. If it was just updated, try again later.',
   conflict: 'Check existing Spaces or finish the other setup on this server.',
   expired: 'Setup timed out. Continue again when you’re ready.',
   denied:
@@ -388,6 +397,7 @@ function PairDevice({
   const [busy, setBusy] = useState(false)
   const [id, setId] = useState(pendingPair)
   const [stage, setStage] = useState(id ? 'resuming' : 'start')
+  useAppeared([stage, manual, !!transfer].join())
   const inFlight = useRef(false)
   const [details, setDetails] = useState<{
     identifier: string
@@ -472,6 +482,7 @@ function PairDevice({
           'expired',
           'membership',
           'stopped',
+          'console',
           'declined',
           'mismatch',
           'denied',
@@ -637,6 +648,9 @@ function PairDevice({
                 </b>
                 <br />
                 Owned by {names[entry.space.split('/')[1]] || entry.space.split('/')[1]}
+                {entry.role === 'writer' && (
+                  <p style={{ marginTop: 8 }}>{invitedToShare}</p>
+                )}
                 <br />
                 <button
                   type="button"
@@ -1285,6 +1299,7 @@ export default definePluginApp((app) => {
       const notices = useNotices(views, on)
       const rpc = useRpc<typeof contract>()
       const [viewId, switchTo] = useState('')
+      const opened = useRef<{ path: string; id?: string }>(undefined)
 
       const sidebar = experimental_useSidebarThreads()
       const { projects } = sidebar
@@ -1304,7 +1319,9 @@ export default definePluginApp((app) => {
       const draft = useInvitation()
       const { connection: inviting, invite } = draft
       const [welcome, greet] = useState('')
-      const [drafts, keep] = useState<Drafts>({ words: {}, cites: {} })
+      const [drafts, keep] = useState<Drafts>({
+        ...{ words: {}, cites: {}, homes: {}, sent: {}, asks: {} },
+      })
       const [reading, readStory] = useState<{ connection: string; path: string }>()
       function add(next: Way = 'picker', link = '') {
         setMode(next)
@@ -1362,9 +1379,14 @@ export default definePluginApp((app) => {
       const linked = path.startsWith('{')
         ? views?.filter((v) => v.history?.lookup.has(path))
         : []
+      // If that record can't be read any more, its page doesn't turn to another Space.
+      if (linked?.length === 1)
+        opened.current = { path, id: linked[0].target?.connectionId }
+      const last = opened.current?.path === path ? opened.current.id : undefined
       const state =
         (inspecting && projectView) ||
         (linked?.length === 1 && linked[0]) ||
+        (last && views?.find((v) => v.target?.connectionId === last)) ||
         requested ||
         projectView ||
         views?.[0]
@@ -1375,7 +1397,7 @@ export default definePluginApp((app) => {
         const slow = wait === 'slow'
         if (!slow && !notices.news.length && !notices.done.length) return null
         return (
-          <div className="ds-hub">
+          <div className="ds-hub" {...ignoresDoubleClicks}>
             <style>{styles}</style>
             <div className="ds-page ds-stack">
               <Changes {...notices} projects={projects} />
@@ -1391,7 +1413,7 @@ export default definePluginApp((app) => {
       }
       if (!state)
         return (
-          <div className="ds-hub">
+          <div className="ds-hub" {...ignoresDoubleClicks}>
             <style>{styles}</style>
             <div className="ds-page ds-stack">
               <Changes {...notices} projects={projects} />
@@ -1437,7 +1459,7 @@ export default definePluginApp((app) => {
           .get(decodeURIComponent(route(firstThread)))
           ?.find((e) => 'text' in e.value)?.value
       return (
-        <div className="ds-hub">
+        <div className="ds-hub" {...ignoresDoubleClicks}>
           <style>{styles}</style>
           <div className="ds-page ds-stack">
             <SpaceHeading
@@ -1625,6 +1647,9 @@ export default definePluginApp((app) => {
             {tab !== 'settings' && state.snapshot?.formerWriters && (
               <p role="status">{former(state.snapshot.formerWriters, names)}</p>
             )}
+            {tab !== 'settings' && state.snapshot?.keptWriters && (
+              <p role="status">{state.snapshot.keptWriters.about}</p>
+            )}
             {tab !== 'settings' &&
               (state.history ? (
                 <Reader
@@ -1660,15 +1685,19 @@ export default definePluginApp((app) => {
                   run={
                     a && state.target
                       ? async (request) => {
-                          const result = await rpc.call('conversation', {
-                            binding: state.target!,
-                            request,
-                          })
-                          if (!result) throw Error()
+                          const result = await rpc
+                            .call('conversation', { binding: state.target!, request })
+                            .catch(() => null)
+                          if (!result) {
+                            // If it was shared, the list under Decisions has to show it.
+                            if ('approval' in request) read.again()
+                            throw Error()
+                          }
                           if (typeof result === 'object' && 'refused' in result)
                             throw new Refused(
                               String(result.refused),
                               'reason' in result ? String(result.reason) : undefined,
+                              'page' in result ? String(result.page) : undefined,
                             )
                           return result as ConversationResult
                         }
@@ -1856,6 +1885,8 @@ export default definePluginApp((app) => {
     component: function Header({ threadId, projectId }) {
       const item = useData()(threadId, projectId)
       const navigate = useBbNavigate()
+      const [open, setOpen] = useState(false)
+      const unshared = useUnshared(threadId, open)
       if (item.isMirror) return <MirrorHeader key={threadId} mirror={item.mirror} />
       const { shared, active, mode, scope, audience } = item
       const [sentence, more] = item.says
@@ -1864,6 +1895,9 @@ export default definePluginApp((app) => {
           key={JSON.stringify([projectId, threadId])}
           className="ds-visibility"
           data-state={active ? 'active' : mode === 'Unknown' ? 'warning' : 'off'}
+          onToggle={(e) => setOpen(e.currentTarget.open)}
+          // It opens the panel, where a notice can then be under the pointer.
+          {...ignoresDoubleClicks}
         >
           <style>{`
             .ds-visibility{min-width:0;width:100%;box-sizing:border-box;font-size:13px;line-height:1.4;color:var(--foreground);white-space:normal;overflow-wrap:anywhere;--ds-ink:var(--muted-foreground)}
@@ -1882,7 +1916,8 @@ export default definePluginApp((app) => {
             .ds-visibility .ds-status>span{display:inline-flex;color:var(--ds-ink);flex:none}
             .ds-visibility .ds-status>bdi{min-width:0}
             .ds-visibility .ds-tag{border:1px solid var(--border);border-radius:5px;padding:0 5px;font-weight:550}
-            .ds-visibility .ds-more{color:var(--muted-foreground)}
+            .ds-visibility .ds-unshared{display:grid;gap:6px}
+            .ds-visibility .ds-rest{color:var(--muted-foreground)}
             .ds-visibility :focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
             .ds-visibility section{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px 12px;max-height:32vh;overflow:auto;border-top:1px solid var(--border)}
             .ds-visibility button{cursor:pointer;padding:6px 4px;font:inherit;font-weight:550;color:inherit;text-decoration:underline;text-underline-offset:3px;white-space:normal;overflow-wrap:anywhere;min-width:0}
@@ -1898,7 +1933,7 @@ export default definePluginApp((app) => {
                 </span>
                 <bdi>{sentence}</bdi>
               </strong>
-              {more && <span className="ds-more"> {more}</span>}
+              {more && <span className="ds-rest"> {more}</span>}
               {shared && (
                 <span className="ds-tag">
                   {' '}
@@ -1911,6 +1946,7 @@ export default definePluginApp((app) => {
                   )}
                 </span>
               )}
+              {unshared && <UnsharedTag rows={unshared.rows} />}
             </span>
           </summary>
           <section aria-label="Thread sharing" tabIndex={0}>
@@ -1925,6 +1961,7 @@ export default definePluginApp((app) => {
                 · <bdi>{scope}</bdi>
               </strong>
             )}
+            {unshared && <UnsharedList {...unshared} />}
             {active && item.section && <div>Shared section · {item.section}</div>}
             {item.since && (
               <div>
@@ -1952,8 +1989,8 @@ export default definePluginApp((app) => {
             )}
             {shared ? (
               <div>
-                Earlier exchanges are published in {scope}. Stopping leaves published
-                copies.
+                There is a copy of this thread in {scope}, but messages can be missing from
+                it. If you stop sharing, the copy stays.
               </div>
             ) : (
               <div>

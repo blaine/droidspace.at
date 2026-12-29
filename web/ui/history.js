@@ -13,6 +13,13 @@ const reasons = {
 // As in src/recall.mjs, which this page loads only later.
 const titled = (text) =>
   text.length > 140 ? text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
+// An open page closes once this isn't what it was when the page loaded. `notes` changes with
+// what the owner decides about former writers. Then the page may show what nobody may see any
+// more, although the members are the same.
+export const accessOf = ({ reader, space, members, notes = null }) => {
+  const roles = members.map((m) => [m.did, m.read, m.write]).sort()
+  return JSON.stringify([reader, space, roles, notes])
+}
 // The messages of an answer as the resources that src/memory.mjs makes of them. Sending
 // both would double what a slow line has to carry.
 export function messagesOf({ items, lens }) {
@@ -64,6 +71,7 @@ export function renderHistory(
     open,
     later,
     dated,
+    tagOf,
     kindName,
     shared,
     time,
@@ -71,6 +79,9 @@ export function renderHistory(
   },
 ) {
   const { items, reader, omitted, incomplete, leftOut = [], gaps, shared: apps } = data
+  // Without what some writers shared, an empty list is no sign that there is nothing.
+  const { formerWriters, keptWriters } = data.memory ?? {}
+  const partly = incomplete || formerWriters || keptWriters?.unread
   const byId = new Map(items.map((item) => [item.id, item]))
   const threads = new Map()
   const citations = new Map()
@@ -154,8 +165,7 @@ export function renderHistory(
   // messages, so these views leave them out, and each says where they are.
   const records = (n) => n + (n === 1 ? ' record' : ' records')
   const others = (apps ?? []).reduce((sum, row) => sum + row.total, 0)
-  // Without some writers, an empty list is no sign that there is nothing.
-  const soFar = incomplete ? 'in this read.' : 'yet.'
+  const soFar = partly ? 'in this read.' : 'yet.'
   function fromApps() {
     if (!apps) return []
     return [
@@ -169,6 +179,7 @@ export function renderHistory(
               small(
                 records(total) + ' · ' + shared({ ref: { repo } }) + ' · ' + collection,
               ),
+              tagOf({ ref: { repo } }),
               button('Show them', () => explore(kind)),
             ),
           )
@@ -195,7 +206,8 @@ export function renderHistory(
     if (!target) return small(label + ' unavailable')
     // Without its date, an old reason looks like the present one.
     const said = small(dated(id))
-    return el('div', 'ds-history-link', opener(label + ' · ' + excerpt(target), id), said)
+    const action = opener(label + ' · ' + excerpt(target), id)
+    return el('div', 'ds-history-link', action, said, tagOf(target))
   }
   const from = (item) =>
     small(shared(item) + '.' + (item.speaker ? ' Writer not recorded.' : ''))
@@ -220,6 +232,7 @@ export function renderHistory(
         ? el('div', 'ds-history-text', summary(item))
         : opener(excerpt(item), item.id, 'ds-history-title'),
       from(item),
+      tagOf(item),
       mentioned && (full ? opener(mentioned, item.id) : small(mentioned)),
     )
     if (type === 'thread') row.append(activity(item))
@@ -299,9 +312,9 @@ export function renderHistory(
         : small(
             'No ' +
               nothing[tab] +
-              (incomplete ? ' ' : ' here ') +
+              (partly ? ' ' : ' here ') +
               soFar +
-              (items.length || tab === 'Sources' || incomplete
+              (items.length || tab === 'Sources' || partly
                 ? ''
                 : ' Share project history from bb or the CLI.'),
           ),

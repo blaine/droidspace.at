@@ -56,8 +56,8 @@ export async function beginRemote(
     throw new ProfileError('Invalid pairing role or account DID.')
   if (typeof secret !== 'string' || !/^[0-9a-f]{64}$/.test(secret))
     throw new ProfileError('Invalid pairing secret.')
-  const config = { pairOrigin: origin, target: space, role }
   const { scope } = loginTarget(space, role)
+  const config = { pairOrigin: origin, target: space, role, scope }
   const stage = stagePair(profile, config, testing)
   let roster,
     creating = false
@@ -128,7 +128,14 @@ export async function beginRemote(
     state = stage.pendingState()
     if (!state) throw Error()
     await post('register')
-  } catch {
+  } catch (error) {
+    // The console lists what bb may ask for. Only for a writer, an older one lists less, and
+    // servers keep that list for a while.
+    if (role === 'writer' && error?.error === 'invalid_scope')
+      throw failure(
+        'console',
+        'This console does not know the permission that bb asks for. The console has to be updated first. If it was just updated, try again later.',
+      )
     throw new ProfileError('Could not start pairing. Check the PDS and console origins.')
   }
   const timer = setTimeout(cancel, Math.max(0, expires - Date.now()))

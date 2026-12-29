@@ -92,6 +92,19 @@ else console.log(JSON.stringify({ args, input, secret: process.env.SOURCE_TOKEN 
   const marked = JSON.stringify({ refused: 'Because.\u001b[2J' })
   const refused = await failure('fail', '2', marked)
   assert.deepEqual([refused.refused, refused.message], [true, 'Because. [2J'])
+  assert.equal(refused.needs, undefined)
+  // Something that the whole account has to do first. An unusable name of it is left out.
+  for (const [given, needs] of [
+    ['agreement', 'agreement'],
+    ['later-need', 'later-need'],
+    ['\u001b[2J', undefined],
+    [7, undefined],
+  ]) {
+    const out = JSON.stringify({ refused: 'Because.', needs: given })
+    const e = await failure('fail', '2', out)
+    assert.deepEqual([e.refused, e.message, e.needs], [true, 'Because.', needs])
+    assert.equal((await failure('fail', '1', out)).needs, undefined)
+  }
   const unknown = await failure('fail', '1', marked)
   assert.deepEqual([unknown.refused, unknown.withdrawn], [false, false])
   assert.doesNotMatch(unknown.message, /Because/)

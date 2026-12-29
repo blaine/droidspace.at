@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { archive } from '../src/archive.mjs'
 import { why } from '../src/why.mjs'
 import { dispatch } from '../src/dispatch.mjs'
+import { profileTarget } from '../src/profile.mjs'
 import { network } from '../test/network.mjs'
 import { withFix } from '../test/git.mjs'
 
@@ -19,15 +20,13 @@ const space = 'at:space/' + alice.did + '/at.droidspace.project/reconnect'
 const repo = 'https://example.invalid/reconnect.git'
 try {
   await withFix(async (cwd, oid) => {
-    const act = (person, args, text = '') =>
-      dispatch(
+    const act = (person, args, text = '') => {
+      const role = person === alice ? 'owner' : person === bob ? 'writer' : 'reader'
+      const { scope } = profileTarget(space, role)
+      return dispatch(
         args,
         person,
-        {
-          space,
-          identifier: person.did,
-          role: person === alice ? 'owner' : person === bob ? 'writer' : 'reader',
-        },
+        { space, identifier: person.did, role, scope },
         {
           cwd,
           stateDir: join(dir, person === alice ? 'a' : person === bob ? 'b' : 'c'),
@@ -35,9 +34,12 @@ try {
           lenses: async () => [],
         },
       )
+    }
     async function publish(person, args, text) {
       const preview = await act(person, args, text)
       assert.equal(preview.preview, true)
+      if (preview.agreement)
+        console.log('Bob also agrees that it can stay readable after a removal.')
       const result = await act(person, [...args, '--approve', preview.approval], text)
       await net.processAll()
       return result

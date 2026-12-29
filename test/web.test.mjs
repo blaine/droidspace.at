@@ -3,75 +3,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { identity } from '../src/model.mjs'
 import { collections } from '../src/wire.mjs'
-import { request } from 'node:http'
-import { once } from 'node:events'
-import { whole } from './two-lines.mjs'
+import { nobodyShared, start } from './web-browser.mjs'
 import { network } from './network.mjs'
-import { createConsole } from '../web/server.mjs'
 
 const origin = 'https://console.example.org'
 const service = 'https://pds.example.org'
-async function start(t, config) {
-  const app = createConsole(config)
-  t.after(() => app.shutdown())
-  app.server.listen(0, '127.0.0.1')
-  await once(app.server, 'listening')
-  const port = app.server.address().port
-  const root = config.origin ?? 'http://127.0.0.1:' + port
-  return function browser() {
-    let cookie, csrf
-    async function visit(path, body, headers = {}) {
-      return new Promise((resolve, reject) => {
-        const req = request(
-          {
-            host: '127.0.0.1',
-            port,
-            path,
-            method: body === undefined ? 'GET' : 'POST',
-            headers: {
-              host: new URL(root).host,
-              ...(cookie ? { cookie } : {}),
-              ...(body === undefined
-                ? {}
-                : {
-                    origin: root,
-                    'content-type': 'application/json',
-                    'x-csrf-token': csrf ?? '',
-                  }),
-              ...headers,
-            },
-          },
-          (res) => {
-            if (res.headers['set-cookie'])
-              cookie = res.headers['set-cookie'][0].split(';')[0]
-            let raw = ''
-            res
-              .setEncoding('utf8')
-              .on('data', (d) => (raw += d))
-              .on('end', () => {
-                const type = res.headers['content-type'] ?? ''
-                const data = type.startsWith('application/json')
-                  ? JSON.parse(raw)
-                  : type.startsWith('application/x-ndjson')
-                    ? whole(raw)
-                    : raw
-                if (data.csrf) csrf = data.csrf
-                resolve({ data, status: res.statusCode, headers: res.headers, raw })
-              })
-          },
-        )
-        req.on('error', reject)
-        req.end(body === undefined ? undefined : JSON.stringify(body))
-      })
-    }
-    async function ok(path, body) {
-      const r = await visit('/api/' + path, body)
-      assert.equal(r.status, 200, r.raw)
-      return r.data
-    }
-    return { visit, ok, state: () => ok('state') }
-  }
-}
 
 test(
   'three PDSes in separate browser sessions, review, join, role changes and removal',
@@ -145,6 +81,59 @@ test(
     await a.ok('logout', {})
     assert.equal((await a.state()).account, null)
     assert.ok((await other.state()).account)
+  },
+)
+
+test(
+  'after a removal the owner reads what they kept, until they hide it',
+  { timeout: 60000 },
+  async (t) => {
+    const { dispatch } = await import('../src/dispatch.mjs')
+    const demo = await network()
+    t.after(demo.close)
+    const { alice, bob, processAll } = demo
+    const space = await alice.create('garden')
+    await alice.open(space).grant(bob.did, 'writer')
+    await processAll()
+    await bob.open(space).agree()
+    const session = { role: 'writer', space, identifier: bob.did, profile: 'test' }
+    const exchange = { title: 'Watering', prompt: 'When?', reply: 'Only in the evening.' }
+    const input = async () => JSON.stringify(exchange)
+    const share = (...more) =>
+      dispatch(['share', 'beds', 'one', ...more], bob, session, { input })
+    await share('--approve', (await share()).approval)
+    await processAll()
+
+    const a = (await start(t, { demo }))()
+    await a.state()
+    await a.ok('login', { service: alice.did, target: 'garden', role: 'owner' })
+    await a.state()
+    const words = async () => {
+      const { status, raw } = await a.visit('/api/history', {})
+      assert.equal(status, 200, raw)
+      return raw.includes(exchange.reply)
+    }
+    assert(await words())
+    assert(!('cannotShare' in (await a.ok('history', {})).memory))
+    const review = await a.ok('preview', { member: bob.did, access: 'none' })
+    assert(review.stays.total > 0)
+    const { about } = await a.ok('confirm', { approval: review.approval })
+    assert.match(about, /What it shared stays readable\.$/)
+    const { members, former } = await a.state()
+    assert.deepEqual(
+      [members.map((m) => m.did), former],
+      [[alice.did], [{ did: bob.did, records: 'readable' }]],
+    )
+    assert(await words())
+    // Everybody who reads it learns that nobody can ask Bob any more, and nothing else.
+    const { memory } = await a.ok('history', {})
+    assert.deepEqual([memory.cannotShare, memory.keptWriters], [[bob.did], undefined])
+    const later = await a.ok('preview', { member: bob.did, access: 'hide' })
+    await a.ok('confirm', { approval: later.approval })
+    assert.equal((await a.state()).former[0].records, 'hidden')
+    assert(!(await words()))
+    const hidden = await a.ok('history', {})
+    assert.equal(hidden.memory.cannotShare, undefined)
   },
 )
 
@@ -584,12 +573,13 @@ test('switching Spaces reuses only the browser’s live grant after checking mem
   }
   const open = async () => ({
     did,
-    open: () => ({
-      members: async () => {
-        reads++
-        return allowed ? [{ did, read: true, write: true }] : []
-      },
-    }),
+    open: () =>
+      nobodyShared({
+        members: async () => {
+          reads++
+          return allowed ? [{ did, read: true, write: true }] : []
+        },
+      }),
     close: async () => {},
   })
   const b = (await start(t, { origin, services: [service], oauth, open, recent }))()
@@ -755,15 +745,16 @@ test('web invitation requires an exact guest role and fresh audience consent bef
     open: async ({ agent }) => ({
       did: agent.did,
       close: async () => {},
-      open: () => ({
-        members: async () => roster,
-        snapshotWithMembers: async () => read(),
-        snapshotWithCollections: async () => {
-          if (limited) throw limited
-          if (broken) throw Error('Project memory exceeds read limits')
-          return { ...read(), additional: [], invalid: 0 }
-        },
-      }),
+      open: () =>
+        nobodyShared({
+          members: async () => roster,
+          snapshotWithMembers: async () => read(),
+          snapshotWithCollections: async () => {
+            if (limited) throw limited
+            if (broken) throw Error('Project memory exceeds read limits')
+            return { ...read(), additional: [], invalid: 0 }
+          },
+        }),
     }),
   })
   async function enter(did, role) {
@@ -855,12 +846,13 @@ test('owner web creation requires confirmed absence twice', async (t) => {
         writes++
         return space
       },
-      open: () => ({
-        members: async () => {
-          if (status === 'existing') return [{ did, read: true, write: true }]
-          throw Object.assign(Error(), { error: status })
-        },
-      }),
+      open: () =>
+        nobodyShared({
+          members: async () => {
+            if (status === 'existing') return [{ did, read: true, write: true }]
+            throw Object.assign(Error(), { error: status })
+          },
+        }),
     }),
   })
   const a = browser()
@@ -1099,12 +1091,12 @@ test('a Space that its owner filled up says so, without ending the session', asy
   const fail = async () => {
     throw refused
   }
-  const opened = {
+  const opened = nobodyShared({
     members: async () => (late ? members : fail()),
     ownerCatalog: fail,
     snapshotWithMembers: fail,
     snapshotWithCollections: fail,
-  }
+  })
   const manager = { space, role: 'manager', identifier: owner }
   const hub = integrations([{ kind: 'manager', profile: 'manager', space }], {
     login: async () => ({
@@ -1244,6 +1236,7 @@ test(
       }
     }
     await as(alice, 'owner')(['grant', bob.did, 'writer'])
+    await bob.open(space).agree()
     const provider = as(bob, 'provider')
     const lens = (await provider(['catalog', 'publish'], mapping())).ref
     const { ref } = await provider(['apps', 'offer', lens.rkey], {

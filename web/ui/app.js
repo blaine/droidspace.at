@@ -1,8 +1,16 @@
 import { sourcePanel } from './sources.js'
 import { renderExplorer } from './explorer.js'
-import { messagesOf, renderHistory } from './history.js'
+import { accessOf, messagesOf, renderHistory } from './history.js'
 import { landscape } from './landscape.js'
-import { hiding, renderHides, showRest } from './removal.js'
+import {
+  hiding,
+  keepingIt,
+  renderApps,
+  renderChoice,
+  renderHides,
+  showRest,
+} from './removal.js'
+import { agreementLink, agreementOf, comesBackWords, showAgreement } from './agreement.js'
 
 document.head.append(
   Object.assign(document.createElement('link'), {
@@ -69,10 +77,10 @@ function form(fn, ...children) {
   }
   return f
 }
-function message(text) {
+function message(text, ms = 3600) {
   clearTimeout(timer)
   $('#progress').textContent = text
-  timer = setTimeout(() => ($('#progress').textContent = ''), 3600)
+  timer = setTimeout(() => ($('#progress').textContent = ''), ms)
 }
 function alertUser(text) {
   $('#alerts').textContent = text
@@ -103,6 +111,13 @@ async function run(fn) {
       error.publicMessage ||
         'Could not reach the console. Reload to check the current state before retrying.',
     )
+    // Somebody was removed, and what they shared can still be readable.
+    const { hide } = error
+    if (hide)
+      $('#alerts').append(
+        ' ',
+        button('Hide everything…', () => run(() => preview(hide, 'hide')), 'danger'),
+      )
   } finally {
     busy = false
     controls.forEach((b) => (b.disabled = false))
@@ -167,6 +182,12 @@ async function api(path, body, signal) {
       // makes room. That says nothing about access.
       wait: response.status === 503,
       review: response.status === 409,
+      busy: result.busy,
+      // Whom the message calls "this account", and whose records can still be hidden.
+      about: result.about,
+      hide: result.hide,
+      // A sign-in for the agreement that has ended.
+      over: response.status === 410,
     }
   return result
 }
@@ -194,27 +215,33 @@ function showDialog(title, ...children) {
   dialog.replaceChildren(stack(heading, ...children))
   dialog.showModal()
 }
-// `action` names the button if it says more than the title.
+// `action` names the button if it says more than the title. What this returns gives the button
+// another name, once the owner chooses something else on the page.
 function review(title, fn, children, action = title) {
   const cancel = button('Cancel', () => dialog.close())
-  const actions = el(
-    'div',
-    'line review-actions',
-    cancel,
-    button(
-      action,
-      () => {
-        dialog.close()
-        run(fn)
-      },
-      'primary',
-    ),
+  // This button can stand right where the one was that opened the review. So the second half of
+  // a double click or tap must not confirm what nobody has read. `event.detail` doesn't tell a
+  // slow one.
+  const opened = performance.now()
+  const confirm = button(
+    action,
+    () => {
+      if (performance.now() - opened < 500) return
+      dialog.close()
+      run(fn)
+    },
+    'primary',
   )
+  const actions = el('div', 'line review-actions', cancel, confirm)
   showDialog(title, ...children, actions)
   cancel.focus({ preventScroll: true })
   // Opening it scrolls to whatever can be focused first. A long review begins at its top.
   dialog.scrollTop = 0
-  showRest(dialog, actions, { el })
+  const changed = showRest(dialog, actions, { el })
+  return (action) => {
+    confirm.textContent = action
+    changed()
+  }
 }
 // A link may suggest a short project key. Never take the account, service,
 // permissions or consent from it. Mixed fragments retain normal invitation handling.
@@ -234,8 +261,9 @@ function invite(hash = location.hash) {
     ? { space, role }
     : null
 }
-const accountName = (did) =>
+const accountName = (did, more) =>
   state.handles?.[did] ||
+  more?.[did] ||
   state.demoUsers?.find((u) => u.did === did)?.name ||
   'Handle unavailable'
 const spaceName = (ref) => accountName(ref.split('/')[1]) + ' / ' + ref.split('/').at(-1)
@@ -358,10 +386,10 @@ function continueLogin({ url, service }) {
   location.assign(url)
 }
 
-function accountField() {
+function accountField(known) {
   const handle = input('@you.example.org', 253)
-  if (state.identity && state.handles?.[state.identity])
-    handle.value = state.handles[state.identity]
+  const did = state.identity ?? state.account?.identifier
+  handle.value = known ?? state.handles?.[did] ?? ''
   const suggestions = suggest(handle)
   const picker = select(state.services.map((origin) => [origin, new URL(origin).hostname]))
   const toggle = button('Choose a server instead', () => {
@@ -592,6 +620,12 @@ function dashboard() {
     ),
   )
 }
+// The same as in bb's review of an invitation. Readers share nothing, and Spaces of an earlier
+// preview never ask.
+const invitedToShare =
+  'What you share here can stay readable if you are removed or made a reader. You will be asked to agree before you share anything, and you can take that back at any time.'
+const asksToAgree = ({ space, role }) =>
+  role === 'writer' && space.split('/')[2] === 'at.droidspace.project'
 function postcard(entry, webAction, webLabel = 'Open on the web') {
   const name = entry.space.split('/').at(-1)
   const owner = small('Checking Space owner…')
@@ -675,6 +709,7 @@ function postcard(entry, webAction, webLabel = 'Open on the web') {
           ? 'As a writer you can read shared conversations here and contribute in bb.'
           : 'As a reader you can explore shared conversations and decisions.',
       ),
+      asksToAgree(entry) ? small(invitedToShare) : null,
       el('div', 'identity', owner, small('You’ll need an account with access.')),
       host.value ? saved : area,
       open,
@@ -729,6 +764,7 @@ function login(initial = 0, webOnly = false) {
           ? 'You can read shared history.'
           : 'Read history here and contribute in bb. Your own threads stay private until sharing is turned on for them.',
       ),
+      ...(asksToAgree(entry) ? [el('small', 'invited-to-share', invitedToShare)] : []),
     )
     try {
       const info = await api('invitation', entry)
@@ -874,49 +910,95 @@ function login(initial = 0, webOnly = false) {
     ),
   )
 }
-async function mutate(path, body, success) {
-  await api(path, body)
+// `who` is the account that the answer is about. The dialog that named it is closed by then.
+function naming(error, who) {
+  if (error.about) error.publicMessage = `${who}: ${error.publicMessage}`
+  return error
+}
+async function mutate(path, body, success, who) {
+  let done
+  try {
+    done = await api(path, body)
+  } catch (error) {
+    // Part of a change can be made, so the members have to be those of now.
+    if (path === 'confirm' && state) await refresh().catch(() => {})
+    throw naming(error, who)
+  }
   await refresh()
-  message(success)
+  // Two or three sentences take longer to read.
+  if (done.about) message(`${who}: ${done.about}`, 10000)
+  else message(success)
 }
 async function preview(member, access) {
-  const result = await api('preview', { member, access })
+  const result = await api('preview', { member, access }).catch(async (error) => {
+    if (!error.about) throw error
+    // Somebody else has changed the access since this page was loaded.
+    const who = accountName(error.about)
+    if (state) await refresh().catch(() => {})
+    throw naming(error, who === 'Handle unavailable' ? error.about : who)
+  })
   if (!state?.account) return
   const did = result.change.member
   const current = result.roster.find((m) => m.did === did)
   const before = current ? (current.write ? 'writer' : 'reader') : 'no access'
-  const title =
-    access === 'none' ? 'Remove member' : result.hides ? 'Make reader' : 'Confirm access'
-  review(
+  const later = access === 'hide'
+  const title = later
+    ? 'Hide everything this account shared'
+    : access === 'none'
+      ? 'Remove member'
+      : result.hides
+        ? 'Make reader'
+        : 'Confirm access'
+  const link = location.origin + '/#agreement=' + encodeURIComponent(result.space)
+  const agree = () => copy('Copy link to agree', link)
+  const tools = { el, small, accountName, agree }
+  const name = result.handle || accountName(did)
+  const who = name === 'Handle unavailable' ? did : name
+  const { stays, hides } = result
+  const hidden = later ? 'Hide everything' : title + hiding(hides)
+  let { approval } = result
+  const rename = review(
     title,
     async () => {
-      await mutate('confirm', { approval: result.approval }, 'Membership updated')
-      if (access === 'none' || state.account?.space !== result.space) return
+      await mutate('confirm', { approval }, 'Membership updated', who)
+      if (['none', 'hide'].includes(access) || state.account?.space !== result.space) return
+      // They are in the Space already, and what this change did is what the owner should read.
+      if (before === 'writer' && access === 'reader') return
       const member = state.members?.find((m) => m.did === did)
       if (!member?.read || member.write !== (access === 'writer')) return
       const link =
         location.origin + '/#' + new URLSearchParams({ space: result.space, role: access })
       showDialog(
         'Your invitation is ready',
-        small(
-          (result.handle || accountName(did)) +
-            ' has ' +
-            access +
-            ' access. Send the link privately.',
-        ),
+        small(name + ' has ' + access + ' access. Send the link privately.'),
         copy('Copy invitation', link, 'primary'),
         button('Done', () => dialog.close()),
       )
     },
     [
-      el('strong', '', result.handle || accountName(did)),
+      el('strong', '', name),
       code(did),
-      el('strong', '', before + ' → ' + (access === 'none' ? 'no access' : access)),
+      later
+        ? null
+        : el('strong', '', before + ' → ' + (access === 'none' ? 'no access' : access)),
       small(spaceName(result.space)),
-      ...renderHides(result.hides, { el, small, accountName }),
+      ...(stays
+        ? [
+            renderChoice(
+              result,
+              (keeping) => {
+                approval = keeping ? result.approval : result.approvalToHide
+                rename(keeping ? title + keepingIt(stays) : hidden)
+              },
+              tools,
+            ),
+          ]
+        : renderHides(hides, tools)),
+      ...(result.comesBack ? comesBackWords(result.comesBack.about, el) : []),
       note(result.notice),
+      ...renderApps(result.apps, { el }),
     ],
-    title + hiding(result.hides),
+    stays ? title + keepingIt(stays) : hidden,
   )
 }
 function memberRow(m) {
@@ -949,6 +1031,43 @@ function memberRow(m) {
   for (const b of tools)
     b.setAttribute('aria-label', b.textContent + ' · ' + (name || 'Handle unavailable'))
   return row
+}
+// Who shared here and can't any more. Only the owner gets these.
+function formerRow({ did, records }) {
+  const name = state.handles?.[did] || state.demoUsers?.find((u) => u.did === did)?.name
+  const readable = records === 'readable'
+  const hide = readable
+    ? button('Hide everything…', () => run(() => preview(did, 'hide')), 'danger')
+    : null
+  hide?.setAttribute('aria-label', 'Hide everything… · ' + (name || did))
+  return el(
+    'div',
+    'person',
+    line(
+      name ? el('strong', '', name) : code(did),
+      state.members?.some((m) => m.did === did && m.read)
+        ? el('span', 'tag', 'Can still read')
+        : null,
+    ),
+    small(
+      readable
+        ? 'What it shared is readable, unless this account took it back.'
+        : 'What it shared is hidden.',
+    ),
+    hide && el('div', 'tools', hide),
+  )
+}
+function formerPart({ former = [], formerIncomplete }) {
+  if (!former.length && !formerIncomplete) return []
+  return [
+    el(
+      'section',
+      'former',
+      el('h3', '', 'Can no longer share here'),
+      formerIncomplete ? small(formerIncomplete) : null,
+      el('div', '', ...former.map(formerRow)),
+    ),
+  ]
 }
 function agentSetup(plan) {
   // Allowlist the public connection fields. Never serialize the browser session,
@@ -1094,19 +1213,18 @@ function historyPanel() {
     controller = new AbortController()
     const { signal } = controller
     body.replaceChildren(small('Checking access and loading what was shared here…'))
-    const roster = (members) =>
-      JSON.stringify(members.map((m) => [m.did, m.read, m.write]).sort())
+    // What the page shows is for this account, these members and these notes by the owner.
+    let notes
     async function read(path, body = {}) {
       const data = await api(
         path,
         body,
-        AbortSignal.any([signal, AbortSignal.timeout(path === 'access' ? 15000 : 90000)]),
+        AbortSignal.any([signal, AbortSignal.timeout(path === 'access' ? 15000 : 130000)]),
       )
-      if (
-        data.reader !== session.account.identifier ||
-        data.space !== session.account.space ||
-        roster(data.members) !== roster(session.members)
-      )
+      if (path === 'history') notes = data.notes
+      const { members, account } = session
+      const { identifier: reader, space } = account
+      if (accessOf(data) !== accessOf({ reader, space, members, notes }))
         throw Error('Access changed')
       return data
     }
@@ -1137,10 +1255,11 @@ function historyPanel() {
     async function ask(citation) {
       clearTimeout(checkTimer)
       try {
-        const { found, incomplete } = await read('quote', { citation })
-        return found ?? (incomplete && { incomplete })
+        const { found, incomplete, keptWriters } = await read('quote', { citation })
+        return found ?? ((incomplete || keptWriters) && { incomplete, keptWriters })
       } catch (error) {
-        if (!signal.aborted && error.wait) clear(error.publicMessage)
+        // Everything else on the page is still right if the console was only busy.
+        if (!signal.aborted && error.wait && !error.busy) clear(error.publicMessage)
         throw error
       } finally {
         if (!signal.aborted && checkAt !== undefined) schedule()
@@ -1149,6 +1268,8 @@ function historyPanel() {
     try {
       const data = await read('history')
       if (signal.aborted || document.hidden || session !== state) return
+      // Also of those who can no longer share, whom only the owner sees among the members.
+      const nameOf = (did) => accountName(did, data.handles)
       body.replaceChildren(
         renderExplorer({
           ...data.memory,
@@ -1156,10 +1277,10 @@ function historyPanel() {
           rest: data.rest,
           record,
           ask,
-          accountName,
+          accountName: nameOf,
           unread: data.shared === null,
           browse: (page) =>
-            renderHistory(data, { el, button, small, stack, accountName, ...page }),
+            renderHistory(data, { el, button, small, stack, accountName: nameOf, ...page }),
         }),
         el(
           'div',
@@ -1226,6 +1347,11 @@ function project() {
       button('Refresh', () => run(refresh)),
     ),
   )
+  const agreement = agreementLink(account, { el })
+  // For somebody who can't open the Space any more. It is the same if there never was one.
+  const stillYours = () =>
+    agreement &&
+    el('p', '', 'Did you share something here before? You can still hide it. ', agreement)
   if (state.invitation) {
     const canView =
       state.invitation === 'review' &&
@@ -1272,6 +1398,7 @@ function project() {
             : note(
                 'This account couldn’t be verified for the invited role. Check your connection and account or ask the owner for an updated invitation.',
               ),
+          canView ? null : stillYours(),
           button('Use another account', () =>
             run(async () => {
               const link =
@@ -1305,6 +1432,7 @@ function project() {
               : problem ||
                   'Could not verify membership. Check the account and Space address.',
           ),
+          stillYours(),
           owner && state.missing
             ? button(
                 'Create private Space',
@@ -1381,6 +1509,7 @@ function project() {
   view.replaceChildren(
     stack(
       title,
+      agreement,
       historyPanel(),
       actual === 'reader'
         ? note(
@@ -1401,6 +1530,7 @@ function project() {
             'Readers can see available earlier exchanges and the member list. Removal can hide a writer’s records. Existing copies may persist.',
           ),
           el('div', '', ...members.map(memberRow)),
+          ...formerPart(state),
         ),
         stack(add, setup()),
       ),
@@ -1419,7 +1549,9 @@ function expire() {
   dialog.replaceChildren()
   view.replaceChildren(button('Return to console', () => location.reload()))
   $('#actions').replaceChildren()
-  alertUser('Session ended. Reload to verify access.')
+  alertUser(
+    'This page was closed, because your sign-in or what you can read here may have changed. Choose “Return to console” to go on.',
+  )
 }
 // The picker carries only the public request digest across dashboard sign-in.
 // Entering a code and approving the destination still happen on /pair/connect.
@@ -1434,6 +1566,20 @@ function pendingChoice() {
       return entry
     sessionStorage.removeItem('ds.choose')
   } catch {}
+}
+const agreementTools = {
+  ...{ api, run, view, dialog, el, small, note, code, button, form, field, line, card },
+  ...{ review, accountField, accountName, continueLogin, select },
+  get state() {
+    return state
+  },
+  async renew() {
+    state = await api('state')
+  },
+  home() {
+    history.replaceState(null, '', '/')
+    run(refresh)
+  },
 }
 async function refresh(webOnly = false) {
   leaveLanding()
@@ -1450,9 +1596,11 @@ async function refresh(webOnly = false) {
   if ((active || state.identity) && Number.isFinite(state.expiresInMs))
     expiryTimer = setTimeout(expire, state.expiresInMs)
   $('#intro').hidden = active
-  $('main').classList.toggle('project', active)
+  const agreement = agreementOf()
+  $('main').classList.toggle('project', active || Boolean(agreement))
+  $('main').classList.toggle('agreement', Boolean(agreement))
   const choice = pendingChoice()
-  if (choice && active && state.handoff && state.setupLink && !invite()) {
+  if (choice && active && state.handoff && state.setupLink && !invite() && !agreement) {
     sessionStorage.removeItem('ds.choose')
     location.replace(
       '/pair/connect#request=' + choice.host + ':' + choice.challenge + '&flow=2',
@@ -1490,14 +1638,17 @@ async function refresh(webOnly = false) {
         run(async () => {
           sessionChanges?.postMessage('closed')
           await api('logout', {})
-          location.replace(invite() ? '/' + location.hash : '/')
+          location.replace(invite() || agreement ? '/' + location.hash : '/')
         }),
       ),
     )
   }
   const suggested = state.mode === 'hosted' && suggestedKey()
   const incoming = invite()
-  if (active && incoming && state.mode === 'hosted') {
+  if (agreement) {
+    $('#intro').hidden = true
+    await showAgreement(agreement, agreementTools)
+  } else if (active && incoming && state.mode === 'hosted') {
     $('#intro').hidden = true
     $('main').classList.add('project')
     view.replaceChildren(
@@ -1559,7 +1710,8 @@ async function refresh(webOnly = false) {
   if (!first) view.focus()
 }
 addEventListener('hashchange', () => {
-  if (!busy && (!state?.account || suggestedKey() || invite())) run(refresh)
+  const agreement = agreementOf() || $('main').classList.contains('agreement')
+  if (!busy && (!state?.account || suggestedKey() || invite() || agreement)) run(refresh)
 })
 addEventListener('pageshow', (event) => {
   if (event.persisted) location.reload()

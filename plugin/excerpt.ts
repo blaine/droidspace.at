@@ -47,15 +47,15 @@ export async function excerpt(
     throw new Error('Expected a thread and two ordered message sequences.')
 
   const threads = bb.sdk.threads
-  // Message rows lack a turn completion flag. Exclude running or failed threads.
+  // Not whether it is idle: the next message can be running already. Whether this turn has
+  // completed is asked below.
   const thread = await threads.get({ threadId })
   if (
     thread.id !== threadId ||
     thread.visibility !== 'visible' ||
-    thread.deletedAt !== null ||
-    thread.status !== 'idle'
+    thread.deletedAt !== null
   )
-    throw new SkipError('incomplete', 'Expected a visible, undeleted, idle thread.')
+    throw new SkipError('incomplete', 'Expected a visible, undeleted thread.')
 
   async function read(seq: number) {
     const { message } = await threads.message({ threadId, seq })
@@ -78,18 +78,24 @@ export async function excerpt(
 
   const user = await read(userSeq)
   if (
-    user.role !== 'user' ||
-    user.initiator !== 'user' ||
-    user.senderThreadId !== null ||
-    user.systemMessageKind !== 'unlabeled' ||
-    user.systemMessageSubject !== null ||
-    user.mentions.length ||
-    user.turnRequest.kind !== 'message' ||
-    user.turnRequest.isGrouped !== false
+    user.role === 'user' &&
+    (user.initiator !== 'user' ||
+      user.senderThreadId !== null ||
+      user.systemMessageKind !== 'unlabeled' ||
+      user.systemMessageSubject !== null)
   )
-    throw new SkipError('prompt-type', 'Expected a plain user message.')
-  if (user.turnRequest.status !== 'accepted')
-    throw new SkipError('incomplete', 'Expected an accepted user message.')
+    throw new SkipError('automatic', 'Expected a message that a person wrote.')
+  // A `steer` is a message that somebody added while the agent worked.
+  if (
+    user.role !== 'user' ||
+    user.turnRequest.kind !== 'message' ||
+    user.turnRequest.status !== 'accepted'
+  )
+    throw new SkipError('incomplete', 'Expected a plain user message that was accepted.')
+  if (user.turnRequest.isGrouped !== false)
+    throw new SkipError('grouped', 'Expected a plain user message, not several.')
+  if (user.mentions.length)
+    throw new SkipError('mention', 'Expected a plain user message without mentions.')
   sizedText(user.text)
   const assistant = await read(assistantSeq)
   if (

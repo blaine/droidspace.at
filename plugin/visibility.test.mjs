@@ -116,7 +116,7 @@ test('native header separates future sharing, current readers and authorized cop
   assert.equal(row().textContent, 'Sharing · orchard')
   assert.match(row().title, /^Sharing on · orchard · 2 readers · @writer/)
   assert.equal(row().getAttribute('aria-label'), row().title)
-  assert.equal(row().querySelector('button,a,[tabindex]'), null)
+  assert(!row().querySelector('button,a,[tabindex]'))
   await render()
   assert.match(
     summary().textContent,
@@ -126,7 +126,7 @@ test('native header separates future sharing, current readers and authorized cop
   assert.match(row().title, /^Sharing on · orchard · Inherited/)
   assert.equal(row().querySelector('i').dataset.icon, 'Sent')
   summary().focus()
-  assert.equal(document.activeElement, summary())
+  assert(document.activeElement === summary())
   await act(async () => summary().click())
   assert.ok(document.querySelector('details').open)
   assert.match(details(), /Droidspace · Sharing · orchard.*Shared section · Garden team/)
@@ -219,6 +219,28 @@ test('native header separates future sharing, current readers and authorized cop
   assert.match(document.body.textContent, /Read only.*Import exchanges into bb/)
   assert.equal(row().textContent, 'Read only · orchard')
   assert.equal(summary(), null)
+  const tags = () =>
+    [...document.querySelectorAll('span')].filter(
+      (node) => node.textContent === 'Can no longer share here',
+    )
+  assert.equal(tags().length, 0)
+  state.snapshot.cannotShare = [guest]
+  await refresh()
+  assert.equal(tags().length, 1)
+  assert.match(
+    document.body.textContent,
+    /did:web:guest\.invalid Can no longer share here · orchard · Read only/,
+  )
+  // Its look. jsdom keeps the sheets of a panel that is gone, so getComputedStyle can't tell.
+  assert.ok(
+    [...document.querySelectorAll('style')].some((node) =>
+      node.textContent.includes('.ds-badge{'),
+    ),
+  )
+  state.snapshot.cannotShare = [repo]
+  await refresh()
+  assert.equal(tags().length, 0, 'only whose conversation it is')
+  delete state.snapshot.cannotShare
   assert.equal(syncs.length, 0)
   state.target = { space, did: repo, connectionId: 'test' }
   state.mirrors[0].native = true

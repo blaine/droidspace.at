@@ -3,12 +3,15 @@ import { cidForLex } from '@atproto/lex-cbor'
 import { uniqueJson } from './lenses.mjs'
 import { UsageError } from './commands.mjs'
 import { named } from './names.mjs'
+import { requireAgreement } from './agreement.mjs'
+import { isProgram, requireNoReturn } from './coming-back.mjs'
 import { given } from './refusal.mjs'
 import { refuseKeys } from './secrets.mjs'
 import {
   incomparable,
   incomplete,
   omission,
+  requireActive,
   requireKey,
   requireWriter,
   taken,
@@ -66,7 +69,7 @@ export async function appState(project, space, ownerOnly = false) {
     members = snapshot.members
     result = snapshot.result
   }
-  const state = applications(space, members, select(appNames))
+  const state = applications(space, members, select(appNames), result?.kept?.accounts)
   // Whole writers only. brief lists single records that were left out.
   const unreadable = (result?.excluded ?? []).filter((row) => !row.collection)
   return { ...state, select, members, result, partial: !!result?.unavailable, unreadable }
@@ -150,7 +153,10 @@ async function shareReport(project, state, session, installation, summary) {
     (members, result, select) =>
       result.snapshot.space === space &&
       !!authorize(
-        { ...applications(space, members, select(appNames)), result },
+        {
+          ...applications(space, members, select(appNames), result.kept?.accounts),
+          result,
+        },
         session,
         installation,
       ),
@@ -225,6 +231,9 @@ export async function appCommand(
     )
   const state = await appState(project, space, disconnect)
   const { members, lenses, heads, blocked, releases } = state
+  // A report brings back as much as a record. A program starts with the list, and its own
+  // offer can be hidden there, so it learns the reason from that.
+  if (op !== 'list' || isProgram(role)) requireNoReturn(state.result)
   const base = { space, untrusted: true }
   if (op === 'list') {
     const { partial, unreadable, view } = state
@@ -238,8 +247,10 @@ export async function appCommand(
       installations,
     }
   }
-  if (op === 'install') requireWriter(state.result, rest[0])
-  else requireKey(state.result, { repo: did })
+  if (op === 'install') {
+    requireActive(state.result, rest[0], 'app')
+    requireWriter(state.result, rest[0])
+  } else requireKey(state.result, { repo: did })
   check(
     members.some((m) => m.did === did && m.write),
     changed,
@@ -276,6 +287,7 @@ export async function appCommand(
     const lens = lenses.releases.get(did + '/' + rest[0])
     if (!lens) requireWriter(state.result, did)
     check(lens, 'Publish your lens first.')
+    await requireAgreement(project, state.result, space)
     const body = await input()
     const offer = given(() => uniqueJson(body))
     check(

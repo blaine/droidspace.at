@@ -18,7 +18,10 @@ test('pairing metadata limits management to explicit owner grants for canonical 
   const broker = createPairing({ origin })
   for (const role of ['reader', 'writer']) {
     const info = pairMetadata(origin, space, role)
-    assert.equal(info.scope, loginTarget(space, role).scope)
+    // For a writer, test/stored-scopes.test.mjs has the exact text.
+    const asked = loginTarget(space, role).scope
+    if (role === 'reader') assert.equal(info.scope, asked)
+    for (const scope of asked.split(' ')) assert(info.scope.split(' ').includes(scope))
     assert.equal(info.client_name, 'Droidspace for bb')
     assert(!info.scope.includes('manage='))
     assert.deepEqual(info.redirect_uris, [origin + '/pair/callback'])

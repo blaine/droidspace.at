@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { renderHides, showRest } from '../web/ui/removal.js'
+import { renderApps, renderHides, showRest } from '../web/ui/removal.js'
 
 // A minimal DOM, as in explorer.test.mjs. The core suite has no browser.
 class Node {
@@ -140,4 +140,14 @@ test('a review that fits has no sign', (t) => {
   const { dialog, actions } = review(500)
   showRest(dialog, actions, tools)
   assert.ok(!('data-more' in actions.attrs))
+})
+
+test('what happens to apps stands there as text, and only if there are any', () => {
+  assert.deepEqual(renderApps(undefined, tools), [])
+  const [note, ...more] = renderApps({ about: 'First <b>one</b>.\n\nSecond.' }, tools)
+  assert.deepEqual(more, [])
+  assert.deepEqual(
+    note.children.map(({ children }) => children),
+    [['First <b>one</b>.'], ['Second.']],
+  )
 })

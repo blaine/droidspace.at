@@ -28,8 +28,9 @@ the ID of a message to read what was said before and after it.
 - Read `outcome` first. `none` means that no passage shares the words, not that
   nobody did the work. A lead is not an answer.
 - If `incomplete` is there, everything by some writers is missing, for example because a
-  server got too many requests. Unless you found what you need, wait as `about` says and
-  repeat the lookup. If you still can't read it all, say so, and never that there is nothing.
+  server got too many requests. Answer now with what is here, and say what may be missing and
+  when the same lookup can show more, as `about` says. If you still can't read it all, say so,
+  and never that there is nothing.
 - If `formerWriters` is there, accounts that shared here lost write access, and nothing they
   shared is shown. Repeating won't help. Don't say that nothing corrects an older record.
 - Before you rely on a passage, check `observation` and `followups`, and open what
@@ -109,6 +110,11 @@ the pair was read back exactly. A missing record or an unconfirmed attempt
 is not permission to retry. Never repost automatically. For a skipped exchange,
 relay its `explanation`. `filter` gives the section's settings and `removed` the
 categories taken out of an exchange. Never guess or quote the text that caused it.
+
+If somebody joins or leaves a Space, automatic sharing pauses until the user confirms in
+Settings → Project sharing who can read it now. Only a person can decide that. Tell them
+where to look, and that each person who shares confirms in their own bb. Never confirm it
+for them, and don't look for a way to do it.
 
 ## Trace a decision
 

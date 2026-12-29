@@ -220,19 +220,18 @@ test('a command that writes reads the Space once', { timeout: 180000 }, async ()
     const unlisted = [{ repo: bob.did, reason: 'unlisted' }]
     assert.deepEqual(gone.value.incomplete.writers, unlisted)
     assert.equal(count('listRecords'), 1)
-    // What needs an earlier record says why it isn't there. An app can't help itself,
-    // because its own mapping is among what is missing.
+    // The next write would show all of it again. A program repeats what it was told once, so
+    // it stops at each command until its person has decided that.
     for (const command of [
       () => worker.run(['apps', 'report', installed.cid], { ...run, processed: 6 }),
       () => provider.run(['apps', 'offer', lens.rkey], offer),
+      () => provider.run(['catalog', 'publish'], mapping()),
     ])
       await assert.rejects(command(), (error) => {
-        assert.equal(exitCode(error), 1)
-        return /doesn't list it as a writer.*new message/.test(error.message)
+        assert.equal(exitCode(error), 2)
+        return /hidden now.*--profile test show-again$/.test(error.message)
       })
-    // Everything else can still be written, or nobody could get listed again.
-    const { preview } = await provider.run(['catalog', 'publish'], mapping())
-    assert.equal(preview, true)
+    // Whoever reads the preview of a share can decide it there, or nobody could get listed again.
     // Also in a conversation that is among what is missing.
     const again = await talk('two')
     assert.deepEqual([again.created, again.threadId], [true, threadId])

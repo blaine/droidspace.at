@@ -2,9 +2,18 @@ import { SpaceRef, isValidRecordKey } from '@atproto/syntax'
 import { cidForLex } from '@atproto/lex-cbor'
 import { UsageError } from './commands.mjs'
 import { named } from './names.mjs'
+import { requireAgreement } from './agreement.mjs'
+import { isProgram, requireNoReturn } from './coming-back.mjs'
 import { afterWrite, coded, given, refusal, retryable } from './refusal.mjs'
 import { refuseKeys } from './secrets.mjs'
-import { absent, omission, requireKey, requireWriter, taken } from './left-out.mjs'
+import {
+  absent,
+  omission,
+  requireActive,
+  requireKey,
+  requireWriter,
+  taken,
+} from './left-out.mjs'
 import { recordId } from './model.mjs'
 import { namespace } from './namespace.mjs'
 import { activeApp, appNames, applications, hold, limits, publisherOnly } from './apps.mjs'
@@ -64,9 +73,9 @@ function requireRelease(result, heads, collection) {
 }
 
 // Managed workers must still have the exact authority-selected installation.
-function capturePin(session, members, select, lens) {
+function capturePin(session, members, select, lens, kept) {
   if (!session.installation) return lens
-  const state = applications(session.space, members, select(appNames))
+  const state = applications(session.space, members, select(appNames), kept)
   const args = [state, lens.collection, session.identifier, session.installation]
   const app = activeApp(...args)
   requireThat(
@@ -78,8 +87,8 @@ function capturePin(session, members, select, lens) {
 
 // What the owner's choice holds back would be shared for nobody to read. Refuse it
 // before it reaches the writer's repository, and name no words of it.
-function requireAllowed(space, members, select, lens, location, value, projection) {
-  const limited = limits(applications(space, members, select(appNames)))(location)
+function requireAllowed(state, lens, location, value, projection) {
+  const limited = limits(state)(location)
   const { heldBack } = hold(projection, lens, value, limited).item
   if (!heldBack) return
   const { fields, choice } = heldBack
@@ -124,12 +133,15 @@ export async function capturePolicy(account, session, collection) {
     account.did === identifier && role === 'source:' + collection,
     'Use the source:' + collection + ' profile.',
   )
-  const { members, select, result } = await catalogSnapshot(account.open(space), space)
+  const project = account.open(space)
+  const { members, select, result } = await catalogSnapshot(project, space)
   requireKey(result, { repo: identifier })
   requireThat(
     members.some((m) => m.did === identifier && m.write),
     'Writer access required.',
   )
+  requireNoReturn(result)
+  await requireAgreement(project, result, space)
   const registry = catalog(space, select(catalogNames))
   requireRelease(result, registry.heads, collection)
   requireThat(
@@ -145,6 +157,7 @@ export async function capturePolicy(account, session, collection) {
       members,
       select,
       registry.heads.get(collection.toLowerCase()),
+      result.kept?.accounts,
     ),
   }
 }
@@ -201,18 +214,24 @@ export async function catalogCommand(account, session, args, input, resolve = un
   function plan(members, select, result) {
     const registry = catalog(space, select(catalogNames))
     const { heads, releases, view, blocked } = registry
+    if (op === 'enable') requireActive(result, rest[0], 'mapping')
     if (op === 'export' || op === 'enable') requireWriter(result, rest[0])
+    const kept = result?.kept?.accounts
     if (op === 'export') {
       const selected = releases.get(rest[0] + '/' + rest[1])
       requireThat(selected, 'Unknown publisher or lens digest.')
       return selected.document
     }
+    // Whose records are readable is for the answers that show records.
+    const { keptWriters, ...lacking } = omission(result)
     if (op === 'list')
       return {
         ...base,
-        ...omission(result),
+        ...lacking,
         ...view,
-        releases: [...releases.values()].map(summary),
+        releases: [...releases.values()]
+          .filter(({ publisher }) => !kept?.includes(publisher))
+          .map(summary),
       }
     requireKey(result, { repo: did })
     requireThat(
@@ -259,12 +278,13 @@ export async function catalogCommand(account, session, args, input, resolve = un
       const { projection } = sample
       const installation = heads.get(name.toLowerCase())
       review = {
-        installation: capturePin(session, members, select, installation),
+        installation: capturePin(session, members, select, installation, kept),
         projection,
         ...(after && { after }),
       }
       const location = { repo: did, collection: name }
-      requireAllowed(space, members, select, lens, location, value, projection)
+      const state = applications(space, members, select(appNames), kept)
+      requireAllowed(state, lens, location, value, projection)
     } else {
       requireThat(
         role === 'curator' && did === ref.spaceDid,
@@ -326,8 +346,10 @@ export async function catalogCommand(account, session, args, input, resolve = un
     result = state.result
     position = state.position
   }
+  if (op === 'publish' || isProgram(role)) requireNoReturn(result)
   const prepared = plan(members, proposal, result)
   if (op === 'list' || op === 'export') return prepared
+  if (op === 'publish' || op === 'capture') await requireAgreement(project, result, space)
   const { schema, preview } = prepared
   const existing = proposal([schema.$type]).find(
     (row) => row.ref.repo === did && row.ref.rkey === preview.rkey,

@@ -15,7 +15,8 @@ box, the same stands in a word or two, such as **Sharing** or **Sharing paused**
   by itself when it has its old name back. bb notices that within about five seconds, or
   within 30 if its own quick check fails.
 - **"Sharing was paused when we last checked. Your next message stays here unless that has changed."**
-  Other people can read the Space now, your account can't write to it, or the Space has
+  Other people can read the Space now, your account can't write to it, you
+  [haven't agreed yet](#agree-to-what-stays-readable) to what stays readable, or the Space has
   stopped. The reason follows, and what starts sharing again. bb isn't told when that
   happens, so the next message can be shared before the line changes. To be sure that it
   isn't, move the thread to a section that doesn't share.
@@ -26,12 +27,89 @@ box, the same stands in a word or two, such as **Sharing** or **Sharing paused**
 
 It says what bb knew at its last look, about half a minute ago at most, or up to a few
 minutes ago if a Space is slow. bb checks again when the agent gets your message, and that check decides.
-**Published** means that an earlier copy exists. Open the line for the readers and more.
+**Published** means that an earlier copy exists, not that every message is in it. If bb knows
+that a recent message of yours wasn't shared, the line says so. Open it for the reason, the readers
+and more.
 
 A message that the agent gets during a pause is never shared later. One that still waits in
 bb's queue is checked only when the agent gets it, so it can be shared if the pause is over by
 then. If you don't want a waiting message to be shared, take it out of the queue. A later
 answer can still repeat what you wrote.
+
+### Agree to what stays readable
+
+Before you share anything in a Space for the first time, you agree that it can stay readable if you
+are removed or made a reader. Nobody can do that for you, and the owner isn't asked. If you shared
+there before this version, nothing changes. [What it means](../docs/interfaces.md#agree-that-it-can-stay-readable).
+
+- **With a decision, a question or an answer,** the preview shows the text right above its button,
+  which then says **Agree and share** or **Agree and publish**.
+- **With automatic sharing,** the dialog that creates the shared section shows it. Your agreement is
+  saved right then. If that fails, sharing stays off.
+- **If sharing is on and you haven't agreed,** it pauses. That happens if you took your agreement
+  back, or if sharing was on before the update but nothing had been shared. **Settings → Project
+  sharing** shows the text, the projects that wait, and **Agree and go on sharing**. One agreement
+  counts for all your projects in that Space.
+
+**An automatic share never agrees for you.** Until you do, an exchange is skipped. It isn't sent
+later, also not if you agree while the agent is still answering. A message that still waits in the
+queue is only checked when the agent gets it, so it is shared if you have agreed by then.
+
+If you connected this bb with an earlier version, its sign-in can't save your agreement. bb then
+opens a page of the web console that asks you to sign in once, only for that. If this bb was signed
+in on the command line, it names the two commands instead. Sharing goes on by itself within about
+half a minute. Don't disconnect for this, because that stops sharing for all projects of that Space.
+
+**To take your agreement back,** open **Settings → Space access → Manage connection** and follow
+**Agree or take it back in the web console**. You can do that at any time, also when you can no longer
+share there. If this bb was signed in on the command line, use
+[`droidspace withdraw agreement`](../docs/cli.md#take-back-your-agreement) instead. More about
+[that page of the web console](../docs/browser.md#agree-that-it-can-stay-readable-or-take-that-back).
+
+### If hidden records would become readable again
+
+If you were removed or made a reader, what you shared can be hidden. If you may share there again
+later, your next change makes all of it readable again, whatever it is. So bb sends nothing by
+itself until you have confirmed that. **Settings → Project sharing** says so, names the projects that
+wait, and has one button for all of them: **Make it readable and go on sharing**.
+
+- The button itself shares nothing. The next message that an agent gets does, and brings the rest
+  back.
+- What was skipped until then isn't sent later. A message that still waits in the queue is only
+  checked when the agent gets it.
+- If you share a decision, a question or an answer yourself, its preview says the same, and sharing
+  goes on after it.
+- It counts for this one time. If you lose access again and get it back, bb asks again.
+- If you also have to agree to what stays readable, there is only that one text and one button for
+  both.
+- If bb can't tell whether something would come back, it sends nothing and tries again with the next
+  message.
+
+To keep it hidden, don't confirm. Nothing is shared by itself then. Ask the owner for read access
+only, and until you have it, share or change nothing there. After that, you can take back single
+items or your agreement without making anything readable.
+
+If nothing of yours is hidden, you notice nothing of this.
+
+### When somebody joins or leaves
+
+If the people who can read a Space change, sharing from this bb pauses. **Settings → Project
+sharing** then names who is new, with the whole ID, who can no longer read, and everybody who can
+read now. **Confirm and go on sharing** lets it go on in the same sections, for all the projects that
+the card names. You don't need a new section, and no thread has to move.
+
+- Whoever is new can already read what is there, also from before. Confirming or not confirming
+  doesn't change that. Only the owner of the Space can remove somebody.
+- What the agent got during the pause, or is still answering when you confirm, isn't sent later. A
+  message that still waits in the queue goes out if you confirm before the agent gets it.
+- If something else waits for you too, such as the agreement, it comes next, and sharing goes on
+  after that.
+- It counts for exactly the list that you saw. If it changes again before you press the button,
+  nothing is confirmed, and you can look at the new list.
+- Each person who shares confirms in their own bb. An agent mustn't do it for you.
+- If exactly the people you confirmed last can read again, sharing goes on by itself.
+
+### See what you share
 
 Open **Droidspace → What I’m sharing** to search outgoing sidebar threads across
 all connected Spaces by title, project, Space or reader. Select a thread to open
@@ -170,6 +248,9 @@ A notice also comes when more is shared than before:
   **Settings** say since when a section is open.
 - **A filter lets more through.** The notice names what is shared now and wasn't before.
   The button makes the filter as strict as it was.
+- **New readers were confirmed.** Somebody joined the Space, and in this bb they were
+  confirmed, so sharing goes on with them. The button stops sharing for all the projects
+  that the notice names. Only the owner can take somebody off the list.
 
 While the Space can't be reached or sharing is paused, these buttons stop sharing instead,
 because only that needs no Space.
@@ -375,7 +456,8 @@ account through this plugin. Only install on a server you trust.
 1. Open **Droidspace**. Verify the Space, account handle and current reader
    list against the invitation. Start with search if you only need to read.
 2. Choose a local project and click **Create shared section…**. Review the
-   audience and confirm consent in the dialog.
+   audience and confirm consent in the dialog. If you are new in this Space, it also shows
+   [what stays readable](#agree-to-what-stays-readable).
    Move a test thread into the new section using bb. In the native thread list
    enable row metadata for compact indicators. An explicit section overrides
    a parent's section. Unsectioned children inherit within the same project.
@@ -389,9 +471,22 @@ account through this plugin. Only install on a server you trust.
 
 Only new observed eligible plain user prompts and completed final replies
 are sent. The first eligible prompt supplies a short shared title. Exchanges with
-attachments, tools, mentions or a malformed turn are skipped, and each message
+attachments, tools, mentions, commands, skills or a malformed turn are skipped, and each message
 is limited to 4096 graphemes and 16384 bytes. Skipped turns and offline periods
 are not backfilled.
+
+**Some messages are never shared automatically,** and neither are the answers to them:
+
+- what another agent sends into a thread that has begun,
+- what an automation sends, also if it starts the thread,
+- what bb itself sends.
+
+The plugin goes by the sender that bb records, never by the text. If bb records no sender, or one
+that isn't in this list, the message counts as written by you and is shared as before. Two kinds of
+messages are shared for that reason, if their thread is in a shared section:
+
+- **the first message of a thread that an agent starts,** because bb records it as yours,
+- **what a plugin other than Automations sends,** for example your answer to a pending question.
 
 If the account owns the Space and has shared nearly as much as readers can load, new exchanges
 are skipped, and the panel says why. Run `droidspace withdraw list`
@@ -413,8 +508,9 @@ Do not use confidential text.
 
 The writer checks the reader set against the approved list, including a
 pre-publication recheck. Membership can still change during a write. New
-members can see earlier records. A changed list pauses publication while
-the mismatch persists. Review access and stop sharing if membership changes.
+members can see earlier records. A changed list pauses sharing until you
+confirm the new list in Settings, or until exactly the people you confirmed can
+read again. Each person confirms for their own bb.
 The UI uses a recent snapshot and can lag revocation. Remote records are
 rendered as inert text. They never initiate a model turn or tool execution.
 

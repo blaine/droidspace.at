@@ -2,6 +2,8 @@
 import { createHash } from 'node:crypto'
 import { cidForLex } from '@atproto/lex-cbor'
 import { l } from '@atproto/lex-schema'
+import { requireAgreement } from './agreement.mjs'
+import { requireNoReturn } from './coming-back.mjs'
 import { identity, ref } from './model.mjs'
 import { collections } from './wire.mjs'
 import { recordId } from './collaboration.mjs'
@@ -12,6 +14,8 @@ import {
   absent,
   incomplete,
   formerWriters,
+  lacks,
+  withKept,
   inconclusive,
   omission,
   outOfReach,
@@ -155,8 +159,8 @@ export function connector({
     )
     const lacking = incomplete(result)
     const about = beyond(name, total, selector)
-    const note = total ? about : inconclusive(lacking, about)
-    return {
+    const note = total ? about : inconclusive({ incomplete: lacks(result) }, about)
+    const answer = {
       ...envelope(space),
       ...lacking,
       ...formerWriters(result),
@@ -166,6 +170,7 @@ export function connector({
       truncated: total > items.length,
       ...((!total || !selector) && { note }),
     }
+    return withKept(answer, result)
   }
 
   async function command(args, account, session, options = {}) {
@@ -205,6 +210,9 @@ export function connector({
       result.snapshot.space === space && members.some((m) => m.did === did && m.write),
       'Writer access required.',
     )
+    // Before the source is asked for anything.
+    requireNoReturn(result)
+    await requireAgreement(project, result, space)
     const row = result.snapshot.records.find(
       (r) => r.collection === collections[1] && recordId(ref(space, r)) === message,
     )

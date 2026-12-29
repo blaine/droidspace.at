@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { SpaceClient } from '@atproto/lex-space'
 import { network } from './network.mjs'
 import { beforeRemoval } from '../src/before-removal.mjs'
+import { HiddenReturns } from '../src/coming-back.mjs'
 import { bindProject } from '../src/client.mjs'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,7 @@ import { snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
 import { collections } from '../src/wire.mjs'
 import { publicationOperation } from '../src/transport.mjs'
+import { mayHaveWritten, NotApproved } from '../src/refusal.mjs'
 
 const draft = (key) => ({
   threadKey: 'thread-' + key,
@@ -73,12 +75,15 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
   const net = await network()
   t.after(net.close)
   const { alice, bob, carol, processAll } = net
-  async function project(key, cache) {
+  // Bob is new in each, so they agree before they share.
+  async function project(key, cache, { agrees = true } = {}) {
     const space = await alice.create(key)
     await processAll()
     const owner = bindProject(alice, space)
     await owner.grant(bob.did, 'writer')
     await owner.grant(carol.did, 'reader')
+    await processAll()
+    if (agrees) await bob.open(space).agree()
     await processAll()
     return {
       space,
@@ -114,7 +119,13 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
         if (!asked++) await owner.remove(carol.did)
         return members.some((m) => m.did === carol.did)
       }),
-      /not approved/,
+      // bb calls it "skipped" for these two reasons, and "unconfirmed" otherwise.
+      (error) => {
+        assert.match(error.message, /not approved/)
+        assert(error instanceof NotApproved)
+        assert.equal(mayHaveWritten(error), false)
+        return true
+      },
     )
     assert.equal(asked, 2)
     await processAll()
@@ -126,6 +137,7 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
     'a write whose response was lost is found, and never repeated',
     async (t) => {
       const { writer, reader } = await project('ambiguous')
+      const other = await project('unknown')
       const send = SpaceClient.prototype.applyWrites
       let sent = 0
       const mock = t.mock.method(
@@ -143,7 +155,6 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
       const look = t.mock.method(SpaceClient.prototype, 'getRecord', async () => {
         throw Error('Offline')
       })
-      const other = await project('unknown')
       await assert.rejects(other.writer.append(draft('bob'), yes), (error) => {
         assert.equal(publicationOperation(error), 'applyWrites')
         return true
@@ -395,7 +406,9 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
   })
 
   await t.test('readers learn that somebody who shared here was removed', async () => {
-    const { owner, writer, reader, space } = await project('former')
+    const { owner, writer, reader, space } = await project('former', undefined, {
+      agrees: false,
+    })
     const former = async (who = reader) => (await who.state()).former
     // Being invited, or only reading, is not sharing.
     assert.equal(await former(), undefined)
@@ -404,6 +417,7 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
     await processAll()
     assert.equal(await former(), undefined)
     await owner.grant(bob.did, 'writer')
+    await bob.open(space).agree()
     await writer.append(draft('bob'), yes)
     await processAll()
     assert.equal(await former(), undefined)
@@ -413,7 +427,7 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
     const before = await shown()
     const { total, again } = await beforeRemoval(owner.lookup.open(space), space, bob.did)
     assert.equal(total, 3)
-    assert.match(again, /come back only after it shares something new/)
+    assert.match(again, /come back only after it shares or changes something here/)
     // Made a reader, removed, and added again before anything new.
     for (const change of [
       () => owner.grant(bob.did, 'reader'),
@@ -427,8 +441,10 @@ test('several people sharing at once', { timeout: 180000 }, async (t) => {
       assert.deepEqual(await former(), { total: 1 })
       assert.deepEqual(await former(owner), { total: 1, accounts: [bob.did] })
     }
-    // Something new brings all of it back.
-    await writer.append(draft('bob-2'), yes)
+    // Something new brings all of it back, once its person has confirmed that.
+    await assert.rejects(writer.append(draft('bob-2'), yes), HiddenReturns)
+    const { id } = await bob.open(space).returning()
+    await writer.append(draft('bob-2'), yes, { returns: id })
     await processAll()
     assert.equal(await former(), undefined)
     assert.equal(texts(await reader.history()).length, 6)

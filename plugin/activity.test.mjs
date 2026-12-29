@@ -118,7 +118,7 @@ test('browser receipts track only visited conversations and isolate account and 
   assert.equal(rows().length, 2)
   assert.match(button('Research').textContent, /Date unknown/)
   assert.equal(storage.length, 0)
-  assert.equal(button('Unread'), undefined)
+  assert(!button('Unread'))
   Object.defineProperty(document, 'visibilityState', {
     configurable: true,
     value: 'hidden',

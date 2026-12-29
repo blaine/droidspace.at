@@ -1,6 +1,6 @@
 {
   "name": "droidspace",
-  "version": "0.10.0-preview.18",
+  "version": "0.10.0-preview.19",
   "description": "Shared project history for developers and their agents",
   "license": "Apache-2.0",
   "private": true,
@@ -44,6 +44,7 @@
     "@atproto-labs/did-resolver": "^0.4.1",
     "@atproto/dev-env": "^0.9.1",
     "@atproto/lex": "^0.8.3",
+    "@atproto/lex-document": "^0.2.1",
     "@atproto/lex-password-session": "^0.4.0",
     "@atproto/lex-resolver": "0.4.15",
     "prettier": "^3.10.3"

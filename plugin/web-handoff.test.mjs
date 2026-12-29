@@ -48,17 +48,17 @@ async function mount(w) {
   )
   // JSDOM's outside-only mode evaluates classic scripts. Inline the local
   // module in the same realm so its DOM and the shell share a document.
+  // By the name of the file, because the names in the braces change with the page.
+  const from = (name) => new RegExp(`^import \\{[^}]*\\} from '\\./${name}'$`, 'm')
+  const inlined = (name) => () => asset(name).replaceAll('export ', '')
   w.eval(
     asset('app.js')
-      .replace("import { sourcePanel } from './sources.js'", '')
-      .replace("import { renderExplorer } from './explorer.js'", '')
-      .replace("import { landscape } from './landscape.js'", '')
-      .replace("import { hiding, renderHides, showRest } from './removal.js'", () =>
-        asset('removal.js').replaceAll('export ', ''),
-      )
-      .replace("import { messagesOf, renderHistory } from './history.js'", () =>
-        asset('history.js').replaceAll('export ', ''),
-      ),
+      .replace(from('sources.js'), '')
+      .replace(from('explorer.js'), '')
+      .replace(from('landscape.js'), '')
+      .replace(from('removal.js'), inlined('removal.js'))
+      .replace(from('agreement.js'), inlined('agreement.js'))
+      .replace(from('history.js'), inlined('history.js')),
   )
   await new Promise((resolve) => setImmediate(resolve))
 }
@@ -111,7 +111,7 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
     await mount(w)
     const button = (text) =>
       [...w.document.querySelectorAll('button')].find((b) => b.textContent === text)
-    assert.equal(button('Copy Space link'), undefined)
+    assert(!button('Copy Space link'))
     if (role === 'owner') {
       button('Copy invite link').click()
       assert.equal(new URLSearchParams(new URL(copied).hash.slice(1)).get('role'), 'writer')
@@ -139,13 +139,13 @@ for (const role of ['owner', 'writer', 'reader', 'revoked']) {
     if (role === 'owner') {
       assert.ok(w.document.querySelector('.mx-root'))
       button('Close').click()
-      assert.equal(w.document.querySelector('.mx-root'), null)
+      assert(!w.document.querySelector('.mx-root'))
       button('Open again').click()
       await new Promise((resolve) => setImmediate(resolve))
       assert.ok(w.document.querySelector('.mx-root'))
       Object.defineProperty(w.document, 'hidden', { value: true })
       w.dispatchEvent(new w.Event('visibilitychange'))
-      assert.equal(w.document.querySelector('.mx-root'), null)
+      assert(!w.document.querySelector('.mx-root'))
     }
   })
 }
@@ -179,7 +179,7 @@ test('setup link only suggests a key, keeps account choice local and never submi
       )
       back.click()
       assert.equal(w.location.hash, '')
-      assert.equal(w.document.querySelector('input[placeholder=garden]'), null)
+      assert(!w.document.querySelector('input[placeholder=garden]'))
     }
   }
 })
@@ -553,7 +553,7 @@ test('web invitation holds history until confirmation and hides creation during 
     await mount(w)
     const button = (label) =>
       [...w.document.querySelectorAll('button')].find((b) => b.textContent === label)
-    assert.equal(button('Create private Space'), undefined)
+    assert(!button('Create private Space'))
     assert.deepEqual(requests, ['/api/state'])
     if (scenario === 'review') {
       assert.match(w.document.body.textContent, /@mira.example.org/)
@@ -565,7 +565,7 @@ test('web invitation holds history until confirmation and hides creation during 
         '/api/state',
         '/api/history',
       ])
-    } else assert.equal(button('View shared history'), undefined)
+    } else assert(!button('View shared history'))
   }
 })
 
@@ -628,7 +628,7 @@ test('signed-out visitors can explore the example offline and reach each account
   const doc = w.document
   const click = (text) =>
     [...doc.querySelectorAll('button')].find((b) => b.textContent === text).click()
-  assert.equal(doc.querySelector('input'), null)
+  assert(!doc.querySelector('input'))
   for (const id of ['share', 'recall', 'history']) {
     const panel = doc.getElementById(id)
     assert.equal(panel.hidden, false)
@@ -674,7 +674,7 @@ test('a pending bb connection still goes directly to the account picker', async 
     json: async () => ({ mode: 'hosted', services: [], spaces: [] }),
   })
   await mount(w)
-  assert.equal(w.document.querySelector('.hero'), null)
+  assert(!w.document.querySelector('.hero'))
   assert.match(w.document.body.textContent, /Cancel setup/)
   assert.match(w.document.querySelector('#view').textContent, /Sign in with AT Protocol/)
 })
@@ -1011,7 +1011,7 @@ test('the review of a removal says what disappears, before its button', async (t
   )
   assert.doesNotMatch(text, /Invalid Date/)
   // The whole words open there, and none of them is markup.
-  assert.equal(dialog.querySelector('img'), null)
+  assert(!dialog.querySelector('img'))
   assert(dialog.querySelector('details .hides-text').textContent === long)
   // Its start can sound harmless, so it says that there is more.
   const summary = dialog.querySelector('summary')
@@ -1040,6 +1040,307 @@ test('the review of a removal says what disappears, before its button', async (t
   const harmless = await open('Remove')
   assert.match(harmless.textContent, /Remove member$/)
   assert.equal(harmless.querySelector('.primary').getAttribute('aria-describedby'), null)
+})
+
+test('the owner chooses on one page what becomes of the records', async (t) => {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/',
+    runScripts: 'outside-only',
+    pretendToBeVisual: true,
+  })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  w.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  w.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    this.dispatchEvent(new w.Event('close'))
+  }
+  w.HTMLElement.prototype.scrollIntoView = () => {}
+  w.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  // A review can only be confirmed after half a second.
+  let clock = 1000
+  w.performance.now = () => clock
+  const waits = []
+  const { setTimeout: later } = w
+  w.setTimeout = (fn, ms) => {
+    if (ms >= 3600 && ms <= 10000) waits.push(ms)
+    return later(fn, ms)
+  }
+  const people = ['owner', 'bob', 'dan', 'eve']
+  const [owner, bob, dan, eve] = people.map((name) => `did:web:${name}.example.org`)
+  const space = 'at:space/' + owner + '/at.droidspace.project/garden'
+  let members = [owner, bob].map((did) => ({ did, read: true, write: true }))
+  members.push({ did: dan, read: true, write: false })
+  let former = [
+    { did: dan, records: 'readable' },
+    { did: eve, records: 'hidden' },
+  ]
+  const decisions = {
+    ...{ total: 1, heading: '1 decision disappears' },
+    items: [{ id: 'e', kind: 'decision', createdAt: 'never', text: '<b>Weigh</b> it.' }],
+  }
+  const stays = {
+    ...{ total: 12, about: 'The 12 records stay.', after: 'Nobody corrects them.' },
+    ...{ older: 'Older versions see nothing.', otherwise: 'The 12 records disappear.' },
+    mapping: { kinds: ['a.b.c'], about: 'The rules come from this account.' },
+  }
+  const hides = {
+    ...{ total: 12, about: '12 records disappear.', decisions },
+    ...{ final: 'Not by yourself.', again: 'Not undone at once.' },
+  }
+  let review = { stays, hides, approval: 'keep', approvalToHide: 'hide' }
+  const asked = []
+  let answer = { about: 'It is done.' }
+  w.fetch = async (path, options) => {
+    const body = options?.body && JSON.parse(options.body)
+    if (path === '/api/preview') asked.push([body.member, body.access])
+    if (path === '/api/confirm') asked.push(body.approval)
+    const said = path === '/api/confirm' ? answer : path === '/api/preview' ? review : {}
+    return {
+      ok: !said.error,
+      status: said.error ? 409 : 200,
+      json: async () => {
+        if (path === '/api/confirm' || said.error) return said
+        if (path === '/api/preview')
+          return {
+            space,
+            roster: members,
+            change: body,
+            notice: 'Copies remain.',
+            ...review,
+          }
+        return {
+          ...{ mode: 'hosted', csrf: 'test', members, former, space, items: [] },
+          account: { identifier: owner, space, role: 'owner' },
+          handles: { [bob]: '@bob.example.org', [dan]: '@dan.example.org' },
+        }
+      },
+    }
+  }
+  await mount(w)
+  const tick = async () => {
+    for (let n = 0; n < 6; n++) await new Promise((resolve) => setImmediate(resolve))
+  }
+  await tick()
+  const dialog = d.querySelector('dialog')
+  const named = (label, root = d) =>
+    [...root.querySelectorAll('button')].filter((b) => b.textContent === label)
+  const press = async (b) => {
+    b.click()
+    await tick()
+  }
+  const primary = () => dialog.querySelector('.primary')
+  const described = (node) =>
+    (node.getAttribute('aria-describedby') ?? '')
+      .split(' ')
+      .filter(Boolean)
+      .map((id) => d.getElementById(id).textContent)
+
+  // Everything can stay, and that is chosen.
+  await press(named('Remove')[0])
+  assert.equal(
+    dialog.querySelector('fieldset legend').textContent,
+    'What happens to what this account shared?',
+  )
+  const [keep, hide] = dialog.querySelectorAll('input[type=radio]')
+  assert.deepEqual(
+    [keep, hide].map((input) => [input.checked, input.closest('label').textContent]),
+    [
+      [true, 'Keep it readable'],
+      [false, 'Hide everything'],
+    ],
+  )
+  assert.equal(keep.name, hide.name)
+  // Both stand together above what the chosen one means, so neither moves.
+  const [first, second] = [keep, hide].map((input) => input.closest('label'))
+  assert.equal(first.nextElementSibling, second)
+  for (const words of [
+    ...['The 12 records stay.', 'Nobody corrects them.', 'Older versions see nothing.'],
+    ...['The rules come from this account.', 'The 12 records disappear.', 'Copies remain.'],
+  ])
+    assert(dialog.textContent.includes(words), words)
+  assert.doesNotMatch(dialog.textContent, /Weigh|Not by yourself|null|undefined/)
+  assert.equal(primary().textContent, 'Remove member and keep 12 records')
+  assert.deepEqual(described(primary()), [])
+  assert.equal(d.activeElement.textContent, 'Cancel')
+
+  // Hiding opens the page of before in its place, and the button says so.
+  hide.click()
+  assert.equal(primary().textContent, 'Remove member and hide 12 records')
+  assert.deepEqual(described(primary()), ['1 decision disappears'])
+  assert.deepEqual(described(dialog), ['12 records disappear.', '1 decision disappears'])
+  assert.match(
+    dialog.textContent,
+    /<b>Weigh<\/b> it\..*Not by yourself\.Not undone at once\./,
+  )
+  assert.doesNotMatch(dialog.textContent, /Nobody corrects them|The 12 records disappear/)
+  assert(!dialog.querySelector('b'))
+  assert.equal(first.nextElementSibling, second)
+  assert(
+    [...dialog.querySelectorAll('.agreement-lead')].some(
+      (p) => p.textContent === 'Not by yourself.',
+    ),
+  )
+  // It is the same choice again, and the approval goes with what is chosen last.
+  keep.click()
+  assert.equal(primary().textContent, 'Remove member and keep 12 records')
+  assert.deepEqual([described(primary()), described(dialog)], [[], []])
+  assert.doesNotMatch(dialog.textContent, /Weigh/)
+  await press(primary())
+  assert.deepEqual(asked, [[bob, 'none']], 'a double click confirms nothing')
+  clock += 1000
+  await press(primary())
+  assert.deepEqual(asked, [[bob, 'none'], 'keep'])
+  // The page is closed by then, so it says who. There is time to read it.
+  assert.equal(d.querySelector('#progress').textContent, '@bob.example.org: It is done.')
+  assert.equal(waits.at(-1), 10000)
+  await press(named('Make reader')[0])
+  dialog.querySelectorAll('input[type=radio]')[1].click()
+  assert.equal(primary().textContent, 'Make reader and hide 12 records')
+  clock += 1000
+  asked.length = 0
+  // Nobody knows how far it came, so the members are those of now.
+  answer = { error: 'Some of it can still be readable.', about: bob, hide: bob }
+  members = members.filter((m) => m.did !== bob)
+  former = [{ did: bob, records: 'readable' }, ...former]
+  await press(primary())
+  assert.deepEqual(asked, ['hide'])
+  const alerts = d.querySelector('#alerts')
+  assert.match(
+    alerts.textContent,
+    /^@bob\.example\.org: Some of it can still be readable\. Hide everything…$/,
+  )
+  assert.equal(alerts.querySelector('button').className, 'danger')
+  assert.equal(named('Remove').length, 1, 'only Dan is left')
+
+  // The button there opens the page for hiding, which has no choice.
+  review = { hides, approval: 'later' }
+  answer = { about: 'Hidden.' }
+  asked.length = 0
+  await press(named('Hide everything…', alerts)[0])
+  assert.deepEqual(asked, [[bob, 'hide']])
+  assert.equal(
+    dialog.querySelector('h2').textContent,
+    'Hide everything this account shared',
+  )
+  assert.equal(primary().textContent, 'Hide everything')
+  assert(!dialog.querySelector('fieldset'))
+  assert.doesNotMatch(dialog.textContent, /→|undefined|null/)
+  clock += 1000
+  await press(primary())
+  assert.deepEqual(asked.at(-1), 'later')
+  assert.equal(alerts.textContent, '')
+
+  // Who can no longer share stands below the members.
+  const rows = [...d.querySelectorAll('.person')].slice(-3)
+  assert.deepEqual(
+    rows.map((row) => row.textContent),
+    [
+      '@bob.example.orgWhat it shared is readable, unless this account took it back.Hide everything…',
+      '@dan.example.orgCan still readWhat it shared is readable, unless this account took it back.Hide everything…',
+      eve + 'What it shared is hidden.',
+    ],
+  )
+  assert(
+    [...d.querySelectorAll('h3')].some((h) => h.textContent === 'Can no longer share here'),
+  )
+
+  // Dan can share again by now. The page says so, and shows who can share now.
+  const listed = () => named('Hide everything…').length
+  assert.equal(listed(), 2)
+  review = { error: 'It can share here again.', about: dan }
+  former = former.filter((f) => f.did !== dan)
+  await press(named('Hide everything…')[1])
+  assert.equal(alerts.textContent, '@dan.example.org: It can share here again.')
+  assert(!dialog.open)
+  assert.equal(listed(), 1)
+
+  // Without a certain number, and if nothing can stay.
+  review = {
+    stays: { ...stays, total: undefined },
+    hides,
+    approval: 'a',
+    approvalToHide: 'b',
+  }
+  await press(named('Remove')[0])
+  assert.equal(primary().textContent, 'Remove member and keep its records')
+  dialog.close()
+  const agree = () => named('Copy link to agree', dialog)[0]
+  review = { hides: { ...hides, why: 'No room.' }, approval: 'a' }
+  await press(named('Remove')[0])
+  assert(!dialog.querySelector('fieldset'))
+  assert.match(dialog.textContent, /No room\..*12 records disappear\./)
+  assert(!agree())
+  dialog.close()
+  // They need a link that opens the page for this Space, with agreeing chosen.
+  const copied = []
+  Object.defineProperty(w.navigator, 'clipboard', {
+    value: { writeText: async (text) => copied.push(text) },
+  })
+  review = { hides: { ...hides, why: 'No agreement.', ask: 'Send this.' }, approval: 'a' }
+  await press(named('Remove')[0])
+  assert.match(
+    dialog.textContent,
+    /No agreement\.Send this\.Copy link to agree12 records disappear\./,
+  )
+  await press(agree())
+  assert.deepEqual(copied, [w.location.origin + '/#agreement=' + encodeURIComponent(space)])
+  assert(dialog.open)
+  dialog.close()
+  review = {
+    hides: { why: 'Gone?', about: 'Unknown.', final: 'F', again: 'A' },
+    approval: 'a',
+  }
+  await press(named('Remove')[0])
+  assert.equal(primary().textContent, 'Remove member and hide its records')
+  dialog.close()
+  // A number would be wrong, because some of it can stay.
+  review = { hides: { why: 'Kept earlier.' }, approval: 'a' }
+  await press(named('Remove')[0])
+  assert.equal(primary().textContent, 'Remove member')
+  assert.doesNotMatch(dialog.textContent, /undefined|null/)
+  dialog.close()
+
+  // Whoever was a writer is in the Space already, so no invitation covers what the page says.
+  const change = async (label, write) => {
+    await press(named(label)[0])
+    members = members.map((m) => (m.did === bob ? { ...m, write } : m))
+    clock += 1000
+    await press(primary())
+  }
+  members = [owner, bob].map((did) => ({ did, read: true, write: true }))
+  await press(named('Refresh')[0])
+  review = { stays, hides, approval: 'keep', approvalToHide: 'hide' }
+  answer = { about: 'It stays readable.' }
+  await change('Make reader', false)
+  assert(!dialog.open)
+  assert.match(d.querySelector('#progress').textContent, /It stays readable\.$/)
+  review = { approval: 'a' }
+  answer = {}
+  await change('Make writer', true)
+  assert(dialog.open)
+  assert.equal(dialog.querySelector('h2').textContent, 'Your invitation is ready')
+  dialog.close()
+
+  // Somebody new needs the invitation, also just for reading.
+  const gil = 'did:web:gil.example.org'
+  const add = named('Review access')[0].closest('form')
+  add.querySelector('input:not([type=checkbox])').value = gil
+  assert.equal(add.querySelector('select').value, 'reader')
+  await press(named('Review access')[0])
+  assert.match(dialog.textContent, /no access → reader/)
+  members = [...members, { did: gil, read: true, write: false }]
+  clock += 1000
+  await press(primary())
+  assert(dialog.open)
+  assert.equal(dialog.querySelector('h2').textContent, 'Your invitation is ready')
+  assert.match(dialog.textContent, /has reader access/)
 })
 
 test('the box of a Space searches what apps shared, and its answers name the account', async (t) => {
@@ -1226,6 +1527,14 @@ test('a limit is named with the time to wait, and ends no session', async (t) =>
   await tick()
   await timers.at(-1)()
   assert(!d.contains(panel))
+  // It can't tell which of the two it was, and the way back has its own button.
+  assert.equal(
+    d.querySelector('#alerts').textContent,
+    'This page was closed, because your sign-in or what you can read here may have changed. Choose “Return to console” to go on.',
+  )
+  assert(
+    [...d.querySelectorAll('button')].some((b) => b.textContent === 'Return to console'),
+  )
 })
 
 test('a citation check never moves the next access check', async (t) => {
@@ -1307,9 +1616,393 @@ test('a citation check never moves the next access check', async (t) => {
   // A limit clears the page, also if someone tries again and again.
   await cite(refused(503))
   assert(d.contains(panel) && panel.textContent.includes(error))
-  assert.equal(panel.querySelector('textarea'), null)
+  assert(!panel.querySelector('textarea'))
   await open()
   now += 30000
   await timers.at(-1).run()
   assert(!d.contains(panel))
+})
+
+const text = (w) => w.document.body.textContent.replace(/\s+/g, ' ')
+const settled = async () => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+// The page at a link, with answers by path. It keeps what the page sent.
+async function visit(t, hash, answers = {}, state = {}) {
+  const dom = new JSDOM(asset('index.html'), {
+    url: 'https://console.example.org/' + hash,
+    runScripts: 'outside-only',
+  })
+  const w = dom.window
+  t.after(() => w.close())
+  w.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  w.HTMLElement.prototype.scrollIntoView = () => {}
+  w.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  w.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+  }
+  let now = 1000
+  w.performance.now = () => now
+  const later = async (ms) => void (now += ms)
+  const sent = []
+  w.fetch = async (path, { body } = {}) => {
+    const data = body && JSON.parse(body)
+    if (path !== '/api/state') sent.push([path.slice(5), data])
+    const base = { mode: 'hosted', services: ['https://pds.example.org'], csrf: 'x' }
+    const name = path === '/api/state' ? 'state' : data?.action || path.slice(5)
+    const answer = { invitation: { handle: '@mira.example.org' }, ...answers }[name]
+    const found = typeof answer === 'function' ? answer(data) : answer
+    const { status = 200, ...rest } = found ?? {}
+    const all = name === 'state' ? { ...base, ...state, ...rest } : rest
+    return { ok: status < 300, status, json: async () => structuredClone(all) }
+  }
+  await mount(w)
+  await settled()
+  const button = (label) =>
+    [...w.document.querySelectorAll('button')].find((b) => b.textContent === label)
+  const click = async (label) => {
+    assert(button(label), label + ' in: ' + text(w))
+    button(label).click()
+    await settled()
+  }
+  return { w, sent, button, click, later, text: () => text(w) }
+}
+const garden = 'at:space/did:web:mira.example.org/at.droidspace.project/garden'
+
+test('an invitation tells writers, and only them, what can stay readable', async (t) => {
+  const source = readFileSync(new URL('./onboarding.tsx', import.meta.url), 'utf8')
+  // The same words as in bb.
+  const [, said] = source.match(/invitedToShare =\s+'([^']+)'/)
+  const link = (role, space = garden) => '#' + new URLSearchParams({ space, role })
+  const legacy = garden.replace('at.droidspace', 'app.getbb')
+  for (const [hash, expected] of [
+    [link('writer'), true],
+    [link('reader'), false],
+    // Spaces of this kind never ask.
+    [link('writer', legacy), false],
+  ]) {
+    const page = await visit(t, hash)
+    assert.match(page.text(), /Join garden\./)
+    assert.equal(page.text().includes(said), expected, hash)
+    await page.click('Open on the web')
+    assert.match(page.text(), /Open your invitation/)
+    assert.equal(page.text().includes(said), expected, hash)
+
+    const form = await visit(t, '', {}, { spaces: [] })
+    await form.click('Join by invitation')
+    const field = form.w.document.querySelector(
+      '[placeholder="Paste your invitation link"]',
+    )
+    field.value = 'https://console.example.org/' + hash
+    field.dispatchEvent(new form.w.Event('input'))
+    await settled()
+    assert.match(form.text(), /Owned by @mira/)
+    assert.equal(form.text().includes(said), expected, 'pasted ' + hash)
+  }
+})
+
+const agreementHash = '#agreement=' + encodeURIComponent(garden)
+const takeBackHash = '#take-back=' + encodeURIComponent(garden)
+const signedIn = (role) => ({
+  agreement: { space: garden, role, identifier: 'did:web:bob', expiresInMs: 600000 },
+  handles: { 'did:web:bob': '@bob.example.org' },
+})
+test('the page of the agreement signs in for one of the two', async (t) => {
+  for (const [label, role, submit, may] of [
+    ['Agree', 'agreement', 'Sign in to agree →', 'store'],
+    [
+      ...['Take back my agreement', 'withdraw:agreement'],
+      ...['Sign in to take it back →', 'delete'],
+    ],
+  ]) {
+    const login = { status: 400, error: 'Stop here.' }
+    // Also for somebody whose project is open, or who has none any more.
+    for (const state of [
+      {},
+      { account: { space: garden, identifier: 'x', role: 'writer' } },
+    ]) {
+      const page = await visit(t, agreementHash, { login }, state)
+      assert.match(page.text(), /What stays when you can no longer share/)
+      assert.match(page.text(), /Owned by @mira\.example\.org/)
+      await page.click(label)
+      assert(page.text().includes(`can read the Space and ${may} your agreement.`))
+      const field = page.w.document.querySelector('[placeholder="@you.example.org"]')
+      field.value = '@bob.example.org'
+      await page.click(submit)
+      assert.deepEqual(page.sent.at(-1), [
+        'login',
+        { service: '@bob.example.org', role, target: garden },
+      ])
+      assert.match(page.text(), /Stop here\./)
+    }
+  }
+  // A link says which of the two is chosen first. Somebody can still switch.
+  for (const [hash, chosen, submit, other] of [
+    [agreementHash, 'Agree', 'Sign in to agree →', 'Take back my agreement'],
+    [takeBackHash, 'Take back my agreement', 'Sign in to take it back →', 'Agree'],
+  ]) {
+    // The account that has a Space open is filled in, as it is without one.
+    for (const [state, handle] of [
+      [{}, ''],
+      [{ identity: 'did:web:bob', spaces: [] }, '@bob.example.org'],
+      [
+        { account: { space: garden, identifier: 'did:web:bob', role: 'writer' } },
+        '@bob.example.org',
+      ],
+    ]) {
+      const { handles } = signedIn('agreement')
+      const page = await visit(t, hash, {}, { handles, ...state })
+      const pressed = () => page.w.document.querySelector('[aria-pressed=true]').textContent
+      assert.equal(pressed(), chosen)
+      assert(page.text().includes(submit))
+      const field = page.w.document.querySelector('[placeholder="@you.example.org"]')
+      assert.equal(field.value, handle)
+      await page.click(other)
+      assert.equal(pressed(), other)
+    }
+  }
+  // A link that names anything else is none.
+  for (const hash of [
+    '#agreement=garden',
+    agreementHash + '&role=writer',
+    agreementHash + '&' + takeBackHash.slice(1),
+    '#take-back=garden',
+    agreementHash.replace('at.droidspace', 'app.getbb'),
+  ])
+    assert.doesNotMatch(
+      (await visit(t, hash, {}, { spaces: [] })).text(),
+      /What stays when you can no longer share/,
+    )
+})
+
+const lead = 'If you agree, this applies:'
+const agreed = { state: 'agreed', lead: 'You agreed to this on 28 December 2026:' }
+test('it says where the account stands, with one way on', async (t) => {
+  const preview = { lead, text: 'The text.', approval: 'a' }
+  const done = { signedOut: true }
+  // These words come from the server, the same as for the command line.
+  const about = 'Where you stand.'
+  for (const [role, answer, first, label] of [
+    ['agreement', { state: 'needed', sharing: true, ...preview }, lead, 'Agree'],
+    [
+      ...['agreement', { state: 'before', sharing: true, about, ...preview }],
+      ...[about, 'Agree'],
+    ],
+    [
+      ...['agreement', { state: 'needed', asked: true, sharing: true, about, ...preview }],
+      ...[about, 'Agree'],
+    ],
+    [
+      ...['withdraw:agreement', { state: 'before', sharing: true, about, ...done }],
+      ...[about, 'Agree…'],
+    ],
+    [
+      ...['agreement', { ...agreed, text: 'The text.', sharing: true, ...done }],
+      ...[agreed.lead, 'Take back my agreement…'],
+    ],
+    [
+      ...[
+        'withdraw:agreement',
+        { ...agreed, sharing: true, notice: [{ text: 'N' }], approval: 'a' },
+      ],
+      ...[agreed.lead, 'Take back my agreement…'],
+    ],
+    [
+      ...[
+        'withdraw:agreement',
+        { ...agreed, sharing: false, notice: [{ text: 'N' }], approval: 'a' },
+      ],
+      'What you shared here can still be readable. The owner may have hidden it.',
+      'Hide everything I shared…',
+    ],
+    [
+      ...['agreement', { ...agreed, sharing: false, ...done }],
+      ...['What you shared here can still be readable.', 'Hide everything I shared…'],
+    ],
+    [
+      ...['agreement', { state: 'before', sharing: false, about, ...done }],
+      'What you shared here is hidden. There is nothing to take back except single items.',
+    ],
+    [
+      ...['agreement', { state: 'needed', asked: false, sharing: false, ...done }],
+      'You can’t share here now, or there is no such Space.',
+    ],
+    [
+      'agreement',
+      { state: 'not-asked', about: 'Nobody asks you.', ...done },
+      'Nobody asks',
+    ],
+  ]) {
+    const page = await visit(t, agreementHash, { read: answer }, signedIn(role))
+    const name = role + ' ' + JSON.stringify(answer)
+    assert.deepEqual(
+      page.sent.filter(([path]) => path === 'agreement'),
+      [['agreement', { action: 'read', space: garden }]],
+    )
+    assert.match(page.text(), /Your account: @bob\.example\.org/)
+    assert(page.text().includes(first), name)
+    const ways = [
+      ...['Agree', 'Agree…', 'Take back my agreement…', 'Hide everything I shared…'],
+    ].filter((way) => page.button(way))
+    assert.deepEqual(ways, label ? [label] : [], name)
+    assert.equal(!!page.button('Sign out, change nothing'), 'approval' in answer, name)
+    assert.equal(page.text().includes('You are signed out again.'), 'signedOut' in answer)
+    // What somebody can no longer share isn't shown as if it still applied.
+    if (answer.sharing === false) assert(!page.text().includes(agreed.lead), name)
+    // Whoever has another account can start again with that.
+    const account = () => page.w.document.querySelector('[placeholder="@you.example.org"]')
+    if (first.startsWith('You can’t share')) {
+      await page.click('Use another account')
+      assert.equal(account().value, '')
+    } else assert(!page.button('Use another account'), name)
+    // Red is only for what hides something at once.
+    const red = page.w.document.querySelectorAll('#view .danger').length
+    assert.equal(red, label?.startsWith('Hide') ? 1 : 0, name)
+    // For the other of the two, the person doesn't have to enter their handle again.
+    if ('signedOut' in answer && label) {
+      await page.click(label)
+      assert.equal(account().value, '@bob.example.org')
+    }
+    assert.doesNotMatch(page.text(), /undefined|null/)
+  }
+})
+
+test('agreeing and taking back send what was read, and say what to do next', async (t) => {
+  const read = {
+    state: 'needed',
+    sharing: true,
+    lead,
+    text: 'One.\n\nTwo.',
+    approval: 'a1',
+  }
+  const confirm = { ...agreed, text: 'One.\n\nTwo.', sharing: true, signedOut: true }
+  const page = await visit(t, agreementHash, { read, confirm }, signedIn('agreement'))
+  await page.click('Agree')
+  assert.deepEqual(page.sent.at(-1), [
+    'agreement',
+    { action: 'confirm', space: garden, approval: 'a1' },
+  ])
+  assert.match(page.text(), /You agreed to this on 28 December 2026: ?One\. ?Two\./)
+  assert.match(page.text(), /Did you come from bb\? Go back to it\./)
+  assert.match(page.text(), /You are signed out again\./)
+
+  const back = { ...agreed, sharing: false, approval: 'b2' }
+  back.notice = [{ text: 'This hides it.' }, { text: 'For good.', strong: true }]
+  const gone = {
+    state: 'withdrawn',
+    sharing: false,
+    notice: 'It is gone.',
+    signedOut: false,
+  }
+  const other = await visit(
+    ...[t, agreementHash, { read: back, confirm: gone }],
+    signedIn('withdraw:agreement'),
+  )
+  await other.click('Hide everything I shared…')
+  const dialog = other.w.document.querySelector('dialog')
+  assert.equal(dialog.open, true)
+  assert.match(dialog.textContent, /This hides it\./)
+  assert.equal(dialog.querySelector('.agreement-lead').textContent, 'For good.')
+  // The button that confirms can stand where the one before was. So the second half of a
+  // double click or tap doesn't count, however slow it was.
+  const confirmed = () => other.sent.some(([, data]) => data?.action === 'confirm')
+  await other.click('Hide everything I shared')
+  await other.later(499)
+  await other.click('Hide everything I shared')
+  assert.equal(confirmed(), false)
+  assert.equal(dialog.open, true)
+  await other.later(1)
+  await other.click('Hide everything I shared')
+  assert.deepEqual(other.sent.at(-1)[1], {
+    ...{ action: 'confirm', space: garden, approval: 'b2' },
+  })
+  assert.match(other.text(), /It is gone\./)
+  assert.match(other.text(), /didn’t confirm that it is over\./)
+  assert.match(other.text(), /What you shared here is hidden/)
+  assert(!other.button('Agree again…'))
+})
+
+test('after a refusal the page shows what is true now', async (t) => {
+  let reads = 0
+  const read = () =>
+    ++reads === 1
+      ? { state: 'needed', sharing: true, lead, text: 'T', approval: 'a' }
+      : { ...agreed, text: 'T', sharing: true, signedOut: true }
+  const confirm = { status: 409, error: 'The server didn’t confirm this.' }
+  const page = await visit(t, agreementHash, { read, confirm }, signedIn('agreement'))
+  await page.click('Agree')
+  assert.match(page.w.document.querySelector('#alerts').textContent, /didn’t confirm this/)
+  assert.match(page.text(), /You agreed to this on 28 December 2026:/)
+
+  // Once the sign-in is over, the page begins again.
+  const over = { status: 410, error: 'This sign-in has ended.' }
+  const late = await visit(t, agreementHash, { read: over }, signedIn('withdraw:agreement'))
+  assert.match(late.w.document.querySelector('#alerts').textContent, /has ended/)
+  assert(late.button('Sign in to take it back →'))
+
+  // A read that fails can be repeated, and leaving is possible.
+  let fails = true
+  const busy = await visit(
+    ...[t, agreementHash],
+    {
+      read: () =>
+        fails
+          ? { status: 503, error: 'Busy.' }
+          : { state: 'needed', sharing: true, lead, text: 'T', approval: 'a' },
+      leave: { signedOut: true },
+    },
+    signedIn('withdraw:agreement'),
+  )
+  assert.match(busy.text(), /Busy\./)
+  fails = false
+  await busy.click('Try again')
+  await busy.click('Sign out, change nothing')
+  assert.deepEqual(busy.sent.at(-1)[0], 'agreement')
+  assert.match(busy.text(), /Nothing was changed\. ?You are signed out again\./)
+  // Whoever decided against taking it back isn't asked to agree.
+  assert(busy.button('Sign in to take it back →'))
+})
+
+test('the page of a Space leads there, also if it can’t be opened', async (t) => {
+  const [mira, bob] = ['did:web:mira.example.org', 'did:web:bob']
+  const legacy = garden.replace('at.droidspace', 'app.getbb')
+  const open = (space, identifier, role, members, more) =>
+    visit(t, '', {}, { account: { space, identifier, role }, members, spaces: [], ...more })
+  const link = ({ w }) => w.document.querySelector('.agreement-link')
+  const members = [
+    { did: mira, read: true, write: true },
+    { did: bob, read: true, write: false },
+  ]
+  const still = /Did you share something here before\? You can still hide it\./
+  for (const [role, list, more = {}] of [
+    ['reader', members],
+    ['reader', null],
+    ['writer', null],
+    // It says the same as if there never was such a Space.
+    ['writer', null, { invitation: 'unavailable' }],
+    ['writer', members, { invitation: 'mismatch' }],
+  ]) {
+    const page = await open(garden, bob, role, list, more)
+    const name = JSON.stringify([role, list, more])
+    assert.equal(link(page)?.getAttribute('href'), takeBackHash, name)
+    assert.equal(link(page).textContent, 'What stays when you can no longer share')
+    assert.equal(still.test(page.text()), !list || 'invitation' in more, name)
+  }
+  for (const page of [
+    await open(garden, mira, 'owner', members),
+    await open(garden, mira, 'owner', null),
+    await open(legacy, bob, 'reader', members),
+    await open(legacy, bob, 'writer', null),
+  ]) {
+    assert.equal(link(page), null)
+    assert.doesNotMatch(page.text(), still)
+  }
+  // While somebody still decides on an invitation, nothing else asks for a decision.
+  const invited = { invitation: 'review', approval: 'a' }
+  assert.equal(link(await open(garden, bob, 'reader', members, invited)), null)
 })

@@ -36,6 +36,9 @@ somebody withdrew comes back by itself. For that it needs a Droidspace that has 
 so 0.10.0-preview.18 or a later one. `test/sequences.test.mjs` mixes edits, withdrawals and lost
 answers at random. For a longer look, set `SEQUENCES=5000` and another `SEED`.
 
+A run stops if the account has to do something itself first, such as agreeing that what it shares can
+stay readable. `status` then has the reason under `stopped`. If you schedule runs, watch for that.
+
 The full guide is `docs/build-an-app.md` in the Droidspace repository.
 
 State is in a folder named after the app in your home directory, readable only by

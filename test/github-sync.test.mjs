@@ -2,10 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, stat, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { githubOffer, runWorker } from '../examples/github/worker.mjs'
 import { appCommand } from '../src/app-command.mjs'
-import { githubSync, localGithub, inventory } from '../src/github-sync.mjs'
+import { HiddenReturns } from '../src/coming-back.mjs'
+import { UsageError } from '../src/refusal.mjs'
+import { minding, showAgain } from '../src/show-again.mjs'
+import { githubSync, localGithub, inventory, watching } from '../src/github-sync.mjs'
 import { github, lens } from '../src/github.mjs'
 import { catalogCommand } from '../src/catalog-command.mjs'
 import { connectorState } from '../src/profile.mjs'
@@ -95,6 +98,47 @@ async function disk(t) {
   const file = join(dir, 'state')
   return { file, store: connectorState(file) }
 }
+// `passes` are what each one gives or throws. It says what the watch printed and how often it
+// waited until it ended.
+async function watched(...passes) {
+  const [said, end] = [[], Error('No more passes')]
+  let waits = 0
+  const ended = await watching(
+    async () => {
+      if (!passes.length) throw end
+      const next = passes.shift()
+      if (next instanceof Error) throw next
+      return next
+    },
+    {
+      wait: async () => void waits++,
+      report: (result) => said.push(result),
+      refuse: (error) => said.push(error.message),
+    },
+  ).catch((error) => error)
+  return { said, waits, ended: ended === end ? undefined : ended }
+}
+test('a watch waits for what only the person can do, and says it once', async () => {
+  const hidden = () => new HiddenReturns({ state: 'hidden', id: 'a' })
+  const agree = () => Object.assign(new UsageError('Agree first.'), { needs: 'agreement' })
+  const [{ message }, first, second] = [hidden(), { pending: 1 }, { pending: 0 }]
+  assert.deepEqual(await watched(hidden(), hidden(), hidden(), first, second), {
+    ...{ said: [message, first, second], waits: 5, ended: undefined },
+  })
+  // Another reason is said, and so is the same one after it went on in between.
+  assert.deepEqual(
+    (await watched(hidden(), agree(), agree(), first, agree(), hidden())).said,
+    [message, 'Agree first.', first, 'Agree first.', message],
+  )
+  // Everything else ends it, also while it waits.
+  for (const error of [new UsageError('Source changed.'), Error('Connection lost')]) {
+    assert.deepEqual(await watched(error, first), { said: [], waits: 0, ended: error })
+    assert.deepEqual(await watched(first, hidden(), hidden(), error, first), {
+      ...{ said: [first, message], waits: 3, ended: error },
+    })
+  }
+})
+
 test('offline disconnect works even after corruption and logout', async (t) => {
   const { store } = await disk(t)
   store.save({ checkpoint: [] })
@@ -282,6 +326,63 @@ test(
         /changed/,
       )
       assert.equal(queryMemory(await history(), 'Ferry report 9').total, 0)
+
+      // Bob was removed while this ran, everything by Bob is hidden, and Bob may write again.
+      // The next write would show all of it, so nothing goes out before Bob confirms that.
+      s.threads.splice(0, s.threads.length, issue(50))
+      const mine = { ...session, profile: 'github' }
+      const stateDir = join(dirname(file), 'github-state')
+      const minded = (work) => {
+        const mind = minding(account, mine, { stateDir })
+        return mind.run(() => work(mind.account))
+      }
+      const again = (args) =>
+        minded((account) =>
+          githubSync(args, account, session, { store: connectorState(file), read: s.read }),
+        )
+      await lab.admin.remove(bob)
+      await settle()
+      await lab.admin.grant(bob, 'writer')
+      await settle()
+      const before = await readFile(file, 'utf8')
+      // As often as somebody starts it.
+      for (const args of [['sync'], ['sync', '--refresh'], ['sync', '--dry-run'], ['sync']])
+        await assert.rejects(again(args), (error) => {
+          assert(error instanceof HiddenReturns, String(error))
+          assert.match(error.message, /To go on: droidspace --profile github show-again$/)
+          return true
+        })
+      await settle()
+      assert.equal((await history()).resources.length, 0)
+      assert.equal(await readFile(file, 'utf8'), before)
+      const confirm = (...args) =>
+        minded((account) => showAgain(args, account, mine, { stateDir }))
+      // A watch stays, says it once, and goes on by itself after that.
+      const [said, reports, end] = [[], [], Error('Enough')]
+      let waits = 0
+      const staying = watching(() => again(['sync']), {
+        report: (result) => reports.push(result),
+        refuse: (error) => said.push(error.needs),
+        async wait() {
+          await settle()
+          if (++waits === 2) {
+            assert.equal(await readFile(file, 'utf8'), before)
+            await confirm('--approve', (await confirm()).approval)
+            await settle()
+            assert.equal((await history()).resources.length, 0)
+          }
+          if (waits === 4) throw end
+        },
+      })
+      await assert.rejects(staying, end)
+      assert.deepEqual(said, ['returning'])
+      assert.deepEqual(
+        reports.map((r) => r.receipts.map((r) => r.url)),
+        [[s.threads[0].url], []],
+      )
+      assert.equal(queryMemory(await history(), 'Ferry report 50').total, 1)
+      assert.equal(queryMemory(await history(), 'Winter timetable').total > 1, true)
+      assert.equal((await run(['sync'])).pending, 0)
     })
   },
 )

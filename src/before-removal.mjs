@@ -1,8 +1,9 @@
 // What nobody can read any more, once the owner takes away an account's write access. This is
 // for the review before that. It never judges what matters, changes nothing, and must not
 // stop the owner: whoever fills up a Space has to go too.
-import { noneOf } from './left-out.mjs'
-import { memory } from './memory.mjs'
+import { appNames, stopping } from './apps.mjs'
+import { noneOf, recordsOf, silentWriters } from './left-out.mjs'
+import { memoryAndState } from './memory.mjs'
 import { answering, citing, laterMessages, opening } from './recall.mjs'
 
 const listed = 10
@@ -13,9 +14,11 @@ const linked = (r, kind) =>
   r.relations.filter((e) => e.kind === kind && e.status === 'linked').map((e) => e.id)
 
 // All words of the review stand here. The command and the console show the same.
-const words = {
+// Where an owner reviews an app. bb can't, so it names the page that can.
+const manage = { page: 'Manage sources', bb: 'Manage sources in the web console' }
+export const words = {
   again:
-    "Giving this account write access again doesn't undo this at once. Its records come back only after it shares something new.",
+    "Giving this account write access again doesn't undo this at once. Its records come back only after it shares or changes something here.",
   incomplete:
     "This count is incomplete, because some accounts can't be read now. More can disappear.",
   unknown:
@@ -54,7 +57,7 @@ const words = {
       ? '. With at least one of these decisions, ' +
         (partly
           ? "we can't tell whether a later message stays."
-          : 'no later message is shown after that.')
+          : "no later message is shown once this account's records are hidden.")
       : ''),
   // A question, an app's record or a message in the same conversation can still say
   // something about the decision. So this speaks only of later messages.
@@ -62,7 +65,7 @@ const words = {
     if (!n)
       return partly
         ? "We can't tell whether a later message about it stays."
-        : 'After that, no later message is shown with this decision.'
+        : "Once this account's records are hidden, no later message is shown with this decision."
     const least = more || partly ? 'At least ' : ''
     const stays = `${least}${some(n, 'later message')} about it ${n === 1 ? 'stays' : 'stay'}.`
     return stays + (partly ? " We can't tell whether there are more." : '')
@@ -72,6 +75,135 @@ const words = {
   conversations: (n) =>
     `${some(n, 'conversation')} that this account started ${n === 1 ? 'has' : 'have'} messages from other accounts. Search still finds those messages, but the ${n === 1 ? 'conversation' : 'conversations'} can't be opened any more.`,
   decisions: (n) => some(n, 'decision disappears', 'decisions disappear'),
+  // Above `again`. A server that is restored from a backup can bring the records back, so
+  // nothing here may say that there is no way, or only one.
+  final: "You can't undo this yourself.",
+  // What an owner has to do for the apps after any change of access, on a page or with a
+  // command. An app is approved for the people who have access at the time, and it goes with
+  // the account that runs it. Some may have been stopped before, so this never says that
+  // they share now. `place` is where the owner reads this: the console's `page` or `bb`, and
+  // otherwise a command.
+  apps: {
+    // This account's own come first. An owner who confirms at once can still do it afterwards.
+    gone: (n, place) =>
+      (n === 1
+        ? "This account runs an app in this Space. After this change, the app can't share anything new. If you still need it, the same app has to be offered and run from another account that can write here, for example yours. Install it from that offer"
+        : `This account runs ${n} apps in this Space. After this change, the apps can't share anything new. If you still need them, the same apps have to be offered and run from other accounts that can write here, for example yours. Install them from those offers`) +
+      (place
+        ? ` under ${manage[place]}, if possible before you confirm this change.`
+        : ' with droidspace apps install, if possible before you approve this change.'),
+    // `more` if they stand below others.
+    again: (n, more, place) => {
+      const one = n === 1
+      const which = one
+        ? more
+          ? 'another app'
+          : 'an app'
+        : n + (more ? ' other apps' : ' apps')
+      const how = place
+        ? `open ${manage[place]} and choose “Review again…”`
+        : 'droidspace apps list gives the command'
+      return (
+        `After this change, ${which} in this Space can't share anything new until you review ${one ? 'it' : 'each of them'} again: ${how}${one ? '' : ' for each'}. ` +
+        `The same happens whenever you add or remove somebody or change their access. If you do more of that right now, review the ${one ? 'app' : 'apps'} once after the last change.`
+      )
+    },
+    unknown: (place) =>
+      "We can't check now whether there are apps in this Space. If there are, they can't share anything new after this change. After the change, look " +
+      (place ? 'under ' + manage[place] : 'with droidspace apps list') +
+      ' whether you have to review one again.',
+  },
+  stays: {
+    // Without a number, it isn't certain.
+    records: (n) =>
+      (n === undefined
+        ? 'Everything that this account shared stays'
+        : n === 1
+          ? 'The record that this account shared stays'
+          : `The ${n} records that this account shared stay`) +
+      ' readable for everyone who can read the Space, also people who join later. What it shares before you confirm is included.',
+    // What the other choice does, on a page that shows it only when it is chosen.
+    otherwise: (n) =>
+      (n === undefined
+        ? 'Everything that this account shared disappears'
+        : n === 1
+          ? 'The record disappears'
+          : `The ${n} records disappear`) + ' for everybody, you too.',
+    after:
+      "This account can't add or correct anything after that, so if something is wrong, somebody else has to say so. It can take its records back at any time. You can still hide everything later.",
+    older:
+      'People with an older version of Droidspace see nothing that this account shared.',
+    mapping: (kinds) =>
+      `The rules for reading ${recordsOf(kinds)} come from this account. If it takes them back, nobody can read those any more, whoever shared them. To prevent that, let somebody who will still have write access offer the app, and install it again from that offer.`,
+  },
+  // Why the owner has no choice.
+  why: {
+    'no-agreement':
+      'There is no agreement by this account that what it shared can stay readable, so all of it will be hidden. If you want to keep it, ask them to agree first. They can only do that while they can still share here.',
+    unreadable:
+      "This account's server doesn't answer now, so what it shared can't be kept readable. Try again later, or go on and hide all of it.",
+    'sign-in':
+      "Your sign-in can't store what stays readable. Sign in again first, or go on and hide all of it.",
+    'too-large':
+      'This account shared too much to keep it readable, so all of it will be hidden. If it first takes back what nobody needs, that can change.',
+    unknown:
+      "We can't check now whether what this account shared can stay readable. Try again later, or go on and hide all of it.",
+    // Its sign-in can't replace a list from an earlier removal, which then applies again.
+    older:
+      "Your sign-in can't change what stays readable. Some of what this account shared was kept earlier and can stay readable. Sign in again first, or do this in the console.",
+    // The same for somebody who is in the console.
+    olderHere:
+      "Some of what this account shared was kept readable earlier, and your sign-in can't change that. So it can still be readable after this change. To hide it too, sign out and sign in again first.",
+  },
+  // How they agree, only if that is what is missing. An agent may read the one for the command
+  // line, so it says who has to do it. A page has a button below that copies the link.
+  ask: {
+    command:
+      'Only the person whose account this is can agree, with: droidspace agree. Without the command line, they open this Space in the web console and choose “What stays when you can no longer share”, then “Agree”. After that, preview this change again.',
+    page: 'Send them this link. There they can read what they would agree to, and sign in to agree. After that, review this change again.',
+  },
+  // What came of a change. `now` says how the owner hides everything at once.
+  outcome: {
+    kept: 'This account can no longer share here. What it shared stays readable.',
+    // The list of an earlier removal goes on. That asks nothing of the account's server.
+    'kept-before':
+      'This account can no longer share here. What it shared is readable, unless this account took it back.',
+    hidden:
+      'This account can no longer share here, and what it shared is hidden. Open pages may show it a little longer.',
+    'no-agreement':
+      "Nothing was changed. This account has taken back its agreement, so what it shared can't stay readable. Review the change again.",
+    unreadable: (now) =>
+      `Nothing was changed, because this account's server doesn't answer now. So what it shared can't be kept readable. Try again later. If this account has to go at once, ${now}, but you can't undo that yourself.`,
+    unchecked: (now) =>
+      `Nothing was changed, because we couldn't check whether what this account shared can stay readable. Try again. If this account has to go at once, ${now}, but you can't undo that yourself.`,
+    'too-large':
+      'Nothing was changed, because this account has shared too much by now to keep it readable. Review the change again.',
+    'sign-in':
+      "Nothing was changed, because your sign-in can't store what stays readable. Sign in again first, and then review the change again.",
+    changed:
+      "Nothing was changed, because what this account shared can't be kept readable any more. Review the change again.",
+    'not-stored': (now) =>
+      `Nothing was changed, because we couldn't store what stays readable. Try again. If this account has to go at once, ${now}, but you can't undo that yourself.`,
+    still:
+      'This account can still share here, and nothing that it shared has changed. Try again.',
+    'still-hidden': 'This account can still share here. Try again.',
+    unknown:
+      "We couldn't check whether the change was made. Look at the members before you try again.",
+    older:
+      'This account can no longer share here, but some of what it shared can still be readable. Hide it now.',
+    'not-hidden':
+      "We couldn't hide what this account shared, so it can still be readable. Try again.",
+    'hiding-unknown': "We couldn't check whether everything is hidden now. Try again.",
+  },
+  later: {
+    // For a page. The command line names its commands instead.
+    again:
+      'Nothing was changed. This account can share here again. To hide what it shared, choose “Remove” or “Make reader” under Members, and then “Hide everything”.',
+    done: 'Hidden. Open pages may show it a little longer. Copies that people made stay.',
+    already: 'Nothing that this account shared is kept readable here. Nothing was changed.',
+    incomplete:
+      "Accounts that can no longer share here may be missing, because we couldn't get the list of who has shared. Try again later.",
+  },
 }
 
 // The nearest decisions of other accounts that this message is about. Like the list under
@@ -156,12 +288,16 @@ function pairsOf(mentions, { alone, left }, { row, incomplete }) {
   }
 }
 
-function hidden({ resources, catalog, apps, incomplete }, did, whole) {
+function hidden({ resources, catalog, apps, ...view }, did, whole, silent) {
+  // Former writers who can't be read now count too, though no answer calls it incomplete.
+  const incomplete = view.incomplete ?? (silent.length > 0 && { writers: [] })
   const lost = resources.filter((r) => r.ref.repo === did)
   // Without its records, a count would be wrong, and so would "none".
   const unread =
     incomplete &&
-    (incomplete.total || incomplete.writers.some((writer) => writer.repo === did)) &&
+    (silent.includes(did) ||
+      incomplete.total ||
+      incomplete.writers.some((writer) => writer.repo === did)) &&
     !lost.length
   const said = (r) => {
     const text = r.passages[0].text
@@ -264,8 +400,59 @@ function hidden({ resources, catalog, apps, incomplete }, did, whole) {
  */
 export async function beforeRemoval(project, space, did, whole = false) {
   try {
-    return hidden(await memory(project, space), did, whole)
+    const { view, state } = await memoryAndState(project, space)
+    return hidden(view, did, whole, silentWriters(state))
   } catch {
     return { about: words.unknown, again: words.again }
+  }
+}
+
+/**
+ * What a change of access from `before` to `after` means for the apps here. Undefined if it
+ * stops none. It never stops the owner, so what can't be known is only said.
+ * `place` is as in `words.apps`.
+ * @param {'page' | 'bb'} [place]
+ */
+export async function appsAfter(project, space, before, after, place) {
+  let found
+  try {
+    const { select } = await project.ownerCatalog()
+    found = stopping(space, select(appNames), before, after)
+  } catch {}
+  if (!found) return { about: words.apps.unknown(place) }
+  const { again, gone } = found
+  const about = [
+    ...(gone ? [words.apps.gone(gone, place)] : []),
+    ...(again ? [words.apps.again(again, gone > 0, place)] : []),
+  ]
+  return about.length ? { about: about.join('\n\n') } : undefined
+}
+
+// Nothing by this account is shown now, and nothing depends on it. Then there is no choice.
+export const nothingShown = ({ total, mapping }) => total === 0 && !mapping
+/** The same review if everything is hidden by a choice, or because of a `reason`. */
+export function hiding({ again, ...rest }, reason, choosing = false) {
+  // Some of it can stay, so no number here is true.
+  if (reason === 'older') return { why: words.why[choosing ? 'olderHere' : reason] }
+  const why = reason && { why: words.why[reason] }
+  const ask = words.ask[choosing ? 'page' : 'command']
+  return {
+    ...why,
+    ...(reason === 'no-agreement' && { ask }),
+    ...rest,
+    ...(again && { final: words.final, again }),
+  }
+}
+/** The review if everything stays readable, from the same read. */
+export function staying({ total, incomplete, mapping }, choosing = false) {
+  const n = incomplete ? undefined : total
+  const { records, after, older, otherwise, mapping: rules } = words.stays
+  return {
+    ...(n !== undefined && { total: n }),
+    about: records(n),
+    after,
+    older,
+    ...(mapping && { mapping: { kinds: mapping.kinds, about: rules(mapping.kinds) } }),
+    ...(choosing && { otherwise: otherwise(n) }),
   }
 }

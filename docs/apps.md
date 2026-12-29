@@ -57,6 +57,21 @@ It imports a local Discourse converter and has no Droidspace dependency.
 The CLI handles the authenticated AT Protocol writes. Any independent
 client can instead implement the record contract below.
 
+If the account shared nothing in this Space before, its person first
+[agrees](interfaces.md#agree-that-it-can-stay-readable) to what stays readable if they are removed or made
+a reader. That is once for the account, and needs a sign-in only for that. Without it, every offer,
+mapping and record is refused with exit code 2 and the reason. Accounts that already run an app go on.
+
+```sh
+bin/droidspace --profile agree login "$PDS" "$SPACE" agreement
+bin/droidspace --profile agree agree
+bin/droidspace --profile agree agree --approve "$APPROVAL"
+bin/droidspace --profile agree logout
+```
+
+If the first `agree` answers `"status": "agreed"` and has no `approval`, the account agreed before. Then
+only log out.
+
 ```sh
 bin/droidspace --profile forum-offers login "$PDS" "$SPACE" provider
 bin/droidspace --profile forum-offers catalog publish < examples/community/discourse.json
@@ -153,12 +168,17 @@ beside each of its records.
 **An app whose operator can no longer write can't be reviewed.** That is so if you removed
 them or made them a reader. Its status is `unavailable`, and `apps list` gives no command. It
 needs its operator's write access back, or another operator, who offers the app from their own
-account. With the access back, the operator's records can still be missing until they
-[share something again](interfaces.md#7-the-port-between-an-app-and-a-manager). If the status is then `audience
+account. What it shared stays readable only if [you kept it](interfaces.md#what-the-owner-decides), and
+its mapping with it. If you hid it, all of it is missing until the operator has the access back and
+makes any change here. The app doesn't do that by itself: [they decide it
+first](interfaces.md#if-somebody-gets-write-access-back). If the status is then `audience
 changed`, review the app.
 
 If the same people have the same access as before, the status is `installed` again without a
-review. The previews of `grant` and `remove` remind you of all this.
+review. If an app can't share anything new after a change, the preview of `grant` or `remove` says so
+under `apps`, and what you have to do. If there is no such app, it says nothing about apps. If the
+installed apps can't be read, it says that this can't be checked now. An invitation in bb says the
+same before you give access.
 
 ### Operator · contribute and report
 

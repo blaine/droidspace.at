@@ -4,7 +4,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, resolve } from 'node:path'
 import { cidForLex } from '@atproto/lex-cbor'
 import { isValidDid, SpaceRef } from '@atproto/syntax'
-import { incomplete } from './left-out.mjs'
+import { incomplete, keptWriters, silentWriters } from './left-out.mjs'
 import { hasCut, identity, reconstruct, ref } from './model.mjs'
 import { supported } from './namespace.mjs'
 import { pin } from './wire.mjs'
@@ -145,7 +145,9 @@ export async function archive(args, account, config, options = {}) {
     // This format has no place for a revision that isn't there, so nobody could verify
     // a record that names one.
     const complete = snapshot.records.filter((row) => !hasCut(row.value))
-    const omitted = (state.omitted ?? 0) + snapshot.records.length - complete.length
+    // Also former writers who can't be read now, because nobody else says what a file lacks.
+    const lost = (state.omitted ?? 0) + silentWriters(state).length
+    const omitted = lost + snapshot.records.length - complete.length
     const records = complete.map((row) => ({
       ...row,
       cid: revisions.get(identity(ref(space, row))),
@@ -163,6 +165,7 @@ export async function archive(args, account, config, options = {}) {
       path,
       omitted,
       ...incomplete(state),
+      ...keptWriters(state),
       records: records.length,
       gaps: history.gaps.length,
       uncheckedCids: history.unchecked.length,

@@ -181,6 +181,7 @@ export function historyReader() {
     spaces.updated()
     sharing.updated()
   }
+  const again = () => spaces.updated()
   return function useReader(): {
     views: View[] | null
     // The same for the panel, which also keeps them for a while without bb.
@@ -190,6 +191,8 @@ export function historyReader() {
     // What is turned on, as far as bb knows, and whether that is from before a change.
     on: OnNow | null
     stale: boolean
+    // Reads the Spaces now, because somebody may have written something.
+    again: () => void
   } {
     const rpc = useRpc<typeof contract>()
     const latest = useRef(rpc)
@@ -216,8 +219,11 @@ export function historyReader() {
       return () => detach.forEach((leave) => leave(lost.current))
     }, [connected])
     return connected
-      ? { views: wait === 'reading' ? null : shown, shown, wait, on: on.data, stale }
-      : { views: null, shown, wait: 'offline', on: on.data, stale: true }
+      ? {
+          views: wait === 'reading' ? null : shown,
+          ...{ shown, wait, on: on.data, stale, again },
+        }
+      : { views: null, shown, wait: 'offline', on: on.data, stale: true, again }
   }
 }
 
@@ -233,12 +239,16 @@ function current(view: View, on: OnNow): View {
           g.sectionId === group.sectionId && g.space === group.space && g.did === group.did,
       )
       if (!read) return group
-      const access = ['readers', 'writer'].includes(read.paused!) ? read.paused : undefined
+      const access = ['readers', 'writer', 'agreement', 'returning'].includes(read.paused!)
+        ? read.paused
+        : undefined
       const paused = group.paused ?? access
       return {
         ...group,
         paused,
         enabled: read.enabled && !paused,
+        // Who is new and who is gone, as long as that is why it is paused.
+        ...(paused === 'readers' && read.asks && { asks: read.asks }),
         recent: read.recent,
       }
     }),

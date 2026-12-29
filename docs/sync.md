@@ -11,7 +11,16 @@ The same authority download supplies project records and membership. After
 reconstruction, a fresh client renews authorization and checks that the
 authority's policy and roster still match that download. If its commit moved, it
 reads the changes and compares those records. Publication checks
-again after an approval callback. The PDS enforces access at write time.
+again after an approval callback.
+
+The console and a few commands look at the members first, before they read anything else.
+The read right after that gets its own credential and decides on access again. It asks for
+the authority's latest commit, which the SDK verifies like an archive. If that is still the
+one that was just checked, the archive isn't loaded again. After any change it is, so a
+changed member list, policy or choice of an app counts as before. A copy that was kept on
+disk never gets this shortcut, because its contents have to be checked first.
+
+The PDS enforces access at write time.
 Independent PDS reads and the final write cannot form one atomic transaction.
 A writer can still edit a record after its repository was read.
 
@@ -65,6 +74,17 @@ answered, that read is sent once more.
   access. None of the other counts has them. If a
   cited message is there in another version, records that cite the old one stay,
   [without the link](memory.md#if-a-source-changed).
+- **A former writer takes nobody's place.** The owner can keep a list of what such an account
+  shared. If the account agreed, readers show the records on it for as long as nobody changes
+  them, and `former` leaves the account out. [When there is a list](interfaces.md#what-the-owner-decides).
+  These repositories are loaded last, for at most 10 seconds each and 15 seconds together, and
+  get only the room that everybody else leaves. Without a list, nobody asks their server.
+- **A former writer's silent server costs three seconds at most.** While the active writers
+  load, each of these servers gets a small question, eight at once. Whoever hasn't answered
+  three seconds after the start, or a quarter of a second after the active writers are done if
+  that is later, is `unavailable` in this read, and nobody loads their records. All of them
+  together cost no more than that, and nothing is remembered for the next read. A server that
+  answers and then sends its records too slowly still costs the 10 or 15 seconds.
 - **The authority stays strict.** A failure in its repository, policy or roster
   fails the read. If it is too large, only its owner can change that, so new shares by the owner
   [end at three quarters of these limits](interfaces.md#if-the-owners-records-are-too-large).
@@ -152,7 +172,7 @@ refresh after a bb restart downloads only changes. There is nothing to configure
   against the host's current commit. A damaged file is deleted and downloaded again.
 - The key and files are deleted when the authority denies access or the Space is
   disconnected. A writer who loses write access has their file deleted on the
-  next read. A network failure deletes nothing. Copies unused for 30 days are
+  next read, unless the owner kept what they shared. A network failure deletes nothing. Copies unused for 30 days are
   deleted when bb starts or its connections change.
 - A changed repository is written at most every five minutes.
 - Without a plugin directory, or if storage fails, history stays in memory only.

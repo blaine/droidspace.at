@@ -325,6 +325,74 @@ test('a turn key that is taken says so', async () => {
   assert.match(taken.err, /^Turn key already used for another exchange/)
   assert.equal(taken.code, 2)
 })
+test('Bob takes the agreement back, and agrees again in both ways', async () => {
+  const { bob } = people
+  const json = async (...args) => {
+    const { code, value, err } = await cli(...args)
+    assert.equal(code, 0, err)
+    return value
+  }
+  const signIn = (name, role) => json(name, ['login', bob.pds, space, role])
+  const share = [
+    ['share', 'bulbs', 'turn-2'],
+    { title: 'About bulbs', prompt: 'How deep?', reply: 'Ten centimetres.' },
+  ]
+  async function takeBack() {
+    await signIn('take-agreement', 'withdraw:agreement')
+    await approve('take-agreement', ['withdraw', 'agreement'])
+    assert.deepEqual(await json('take-agreement', ['logout']), {
+      signedOut: 'take-agreement',
+    })
+  }
+  // This Space starts with Bob's agreement, so that an app can be tried at once.
+  await signIn('agree', 'agreement')
+  const there = await json('agree', ['agree'])
+  assert.deepEqual(
+    [there.status, there.created, there.approval],
+    ['agreed', false, undefined],
+  )
+
+  await takeBack()
+  const roots = card('2026-01-04T00:00:00Z', 'Order roots')
+  const alone = await cli('cards', ['catalog', 'capture'], roots)
+  assert.equal(alone.code, 2)
+  assert.equal(alone.value.needs, 'agreement')
+  const agreed = await approve('agree', ['agree'])
+  assert.deepEqual([agreed.status, agreed.created], ['agreed', true])
+  await json('agree', ['logout'])
+  assert.match((await cli('agree', ['agree'])).err, /^Unknown profile/)
+
+  // The name is free again. A writer's sign-in agrees with its first share.
+  await takeBack()
+  const preview = await json('writer', ...share)
+  assert(preview.agreement.text)
+  await approve('writer', ...share)
+  await signIn('agree', 'agreement')
+  assert.equal((await json('agree', ['agree'])).status, 'agreed')
+  await json('agree', ['logout'])
+})
+test('a sign-in or sign-out that would not work for real, or break a folder, is refused', async () => {
+  const { bob } = people
+  for (const [role, text] of [
+    ['manager', /^Sign in as the Space owner to manage lenses or apps/],
+    ['curator', /^Sign in as the Space owner to manage lenses or apps/],
+    ['owner', /^Unexpected Space owner or project type/],
+  ]) {
+    const { code, err } = await cli('not-mine', ['login', bob.pds, space, role])
+    assert.match(err, text)
+    assert.equal(code, 2, role)
+  }
+  assert.match((await cli('not-mine', ['whoami'])).err, /^Unknown profile/)
+
+  // Without a profile, a command here means the reader, whose folder can't sign in again.
+  for (const profile of [null, 'reader', 'checker']) {
+    const { code, err } = await cli(profile, ['logout'])
+    assert.match(err, /^The reader and checker folders need this sign-in/)
+    assert.equal(code, 2)
+  }
+  for (const name of ['reader', 'checker'])
+    assert.equal((await cli(null, ['whoami'], undefined, join(dir, name))).code, 0)
+})
 test('the reader folder cannot write, sign in or borrow another profile', async () => {
   const desk = join(dir, 'reader')
   for (const [profile, args] of [
@@ -333,6 +401,7 @@ test('the reader folder cannot write, sign in or borrow another profile', async 
     ['new', ['login', people.bob.pds, space, 'writer']],
     ['reader', ['login', people.bob.pds, space, 'writer']],
     ['reader', ['grant', people.carol.did, 'writer']],
+    ['reader', ['logout']],
   ])
     assert.equal((await cli(profile, args, undefined, desk)).code, 2, args.join(' '))
   // An agent's shell may leave standard input open for good.

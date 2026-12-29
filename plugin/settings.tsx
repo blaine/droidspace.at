@@ -14,8 +14,15 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
+import { useAppeared } from './appeared.ts'
 import { panel, route } from './history.tsx'
-import { projectCollections } from './conversation.tsx'
+import {
+  AgreeElsewhere,
+  Agreement,
+  AgreementLink,
+  ComesBack,
+  projectCollections,
+} from './conversation.tsx'
 import {
   describePolicy,
   filterKinds,
@@ -26,8 +33,10 @@ import {
   readPolicy,
   type FilterPolicy,
 } from './filter-policy.ts'
-import { skipNote } from './skip-reason.ts'
+import { MoreBelow, useMoreBelow } from './more-below.tsx'
+import { skipNote, unmissed } from './skip-reason.ts'
 import { date, own, ownStop, turnedOn } from './notice.tsx'
+import { ReadersChanged, asksReaders } from './readers.tsx'
 import { because, few, lastChecked, others } from './says.ts'
 import type { State, contract } from './server.ts'
 
@@ -75,12 +84,18 @@ export const settingsStyles = `
 .ds-pill{display:inline-flex;gap:5px;align-items:center;justify-self:end;padding:4px 9px;font-size:12px;font-weight:400;line-height:16px;border-radius:20px;background:var(--muted);color:var(--foreground)}
 .ds-pill.ds-success{color:#a9eac6;background:#1d3c30}
 .ds-pill.ds-connected::before{content:'';width:5px;height:5px;border-radius:50%;background:currentColor}
-.ds-hub dialog{box-sizing:border-box;inset:0;margin:auto;border:1px solid var(--ds-outline);background:var(--popover,var(--background));color:var(--foreground);width:min(470px,calc(100vw - 28px));max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain;border-radius:14px;padding:22px;box-shadow:0 18px 70px #0003;font:inherit}
+.ds-hub dialog{box-sizing:border-box;inset:0;margin:auto;border:1px solid var(--ds-outline);background:var(--popover,var(--background));color:var(--foreground);width:min(470px,calc(100vw - 28px));max-height:calc(100dvh - 40px);overflow:hidden;border-radius:14px;padding:0;box-shadow:0 18px 70px #0003;font:inherit}
 .ds-hub dialog::backdrop{background:#0008}
+.ds-hub dialog[open]{display:flex;flex-direction:column}
+.ds-dialog-body{flex:auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px 22px 4px}
+.ds-hub dialog>.ds-more{box-sizing:border-box;flex:none;min-height:18px;line-height:1.2;pointer-events:none}
+.ds-hub .ds-dialog-body:focus-visible{outline:none}
+.ds-hub dialog:has(>.ds-dialog-body:focus-visible){outline:2px solid var(--primary);outline-offset:2px}
 .ds-dialog-head{margin-bottom:16px}
 .ds-hub .ds-close{border:0;padding:4px 8px;font-size:20px;line-height:20px;color:var(--muted-foreground)}
 .ds-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px}
-.ds-hub button.ds-primary{background:var(--primary);color:var(--primary-foreground)}
+.ds-hub :is(a,button).ds-primary{background:var(--primary);color:var(--primary-foreground)}
+.ds-hub a.ds-primary{border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:13px;font-weight:550;text-decoration:none}
 .ds-hub button.ds-danger{color:var(--destructive,var(--foreground))}
 .ds-review{display:flex;align-items:baseline;gap:8px}
 .ds-review input{flex:none;margin:0}
@@ -136,9 +151,15 @@ export function Dialog({
   useLayoutEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
+    // Otherwise the browser would take the box that scrolls, which has no name to read out.
+    dialog.querySelector<HTMLElement>('.ds-close')!.focus()
     setContainer(dialog)
     return () => dialog.close()
   }, [])
+  const body = useRef<HTMLDivElement>(null)
+  const { more } = useMoreBelow(body)
+  // Some dialogs ask in a second step, with another title.
+  useAppeared(title)
   return (
     <dialog
       ref={ref}
@@ -153,28 +174,39 @@ export function Dialog({
       onClick={(event) => {
         if (reading && pressed.current && beside(event)) close()
       }}
+      onWheel={(event) => {
+        // The line stands below the box that scrolls and lets the pointer through to here.
+        if (event.target === event.currentTarget && !beside(event) && !event.ctrlKey)
+          body.current!.scrollTop += event.deltaY
+      }}
     >
-      <div className="ds-dialog-head">
-        <h2 id={id}>{title}</h2>
-        <button className="ds-close" aria-label="Close" onClick={close}>
-          ×
-        </button>
-      </div>
-      <MenuContainer.Provider value={container}>
-        <div className="ds-stack">
-          {children}
-          {reading && (
-            <div className="ds-actions">
-              <button onClick={close}>Close</button>
-            </div>
-          )}
+      {/* Its last 4 pixels are for the outline of a button that has the focus. With the line
+          below they are as high as the space on the other sides. With the tabIndex the keys
+          scroll the text also after a click into it. */}
+      <div ref={body} className="ds-dialog-body" tabIndex={-1}>
+        <div className="ds-dialog-head">
+          <h2 id={id}>{title}</h2>
+          <button className="ds-close" aria-label="Close" onClick={close}>
+            ×
+          </button>
         </div>
-      </MenuContainer.Provider>
+        <MenuContainer.Provider value={container}>
+          <div className="ds-stack">
+            {children}
+            {reading && (
+              <div className="ds-actions">
+                <button onClick={close}>Close</button>
+              </div>
+            )}
+          </div>
+        </MenuContainer.Provider>
+      </div>
+      <MoreBelow more={more} />
     </dialog>
   )
 }
 
-function Row({
+export function Row({
   field,
   children,
   action,
@@ -221,8 +253,10 @@ export function Picker({
   choices: readonly { id: string; name: string; detail?: ReactNode }[]
   heading?: boolean
 }) {
+  const [open, setOpen] = useState(false)
+  useAppeared(open || undefined)
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={setOpen}>
       <DropdownMenuTrigger
         className={heading ? 'ds-picker' : 'ds-picker ds-control'}
         aria-label={label + ', ' + title}
@@ -383,6 +417,7 @@ function RepairWriter({ state }: { state: State }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [plan, setPlan] = useState<{ url: string; id: string; readers: string[] }>()
+  useAppeared(plan)
   const callback = useRef<HTMLInputElement>(null)
   const binding = state.target
   if (!binding || !state.account?.writer || binding.space.split('/')[1] === binding.did)
@@ -531,6 +566,18 @@ function Connection({ state, close }: { state: State; close: () => void }) {
             Everyone on this bb server can use this account. Switching the Space you view
             keeps project sharing settings unchanged.
           </p>
+          {state.takeBack && (
+            <section className="ds-stack">
+              <strong>Your agreement</strong>
+              <p>
+                What you share here can stay readable if you are removed or made a reader,
+                but only if you agreed to that.{' '}
+                <a href={state.takeBack} target="_blank" rel="noopener noreferrer">
+                  Agree or take it back in the web console ↗
+                </a>
+              </p>
+            </section>
+          )}
           <RepairWriter state={state} />
           <div className="ds-actions">
             <button className="ds-danger" onClick={() => ask(true)}>
@@ -764,7 +811,7 @@ function FilterReview({
 }
 
 type Change = 'enable' | 'scope' | 'stop'
-function SharingReview({
+export function SharingReview({
   state,
   projectId,
   projectName,
@@ -780,10 +827,19 @@ function SharingReview({
   close: () => void
 }) {
   const rpc = useRpc<typeof contract>()
-  const [approved, check] = useState(false)
+  // Nobody sees a preview of what is shared later, so turning it on is where people agree.
+  const asks = change === 'enable' ? state.agreement : undefined
+  // A checked box counts for what stood above it. Every read can change that.
+  const [checked, mark] = useState<string>()
+  // Turning it on shares nothing, so the decision about what is hidden comes right after it.
+  const later = change === 'enable' && !asks ? state.returning : undefined
+  const shown = [asks?.comesBack?.id ?? later, asks?.text ?? ''].filter(Boolean).join()
+  const approved = checked === shown
+  const check = (on: boolean) => mark(on ? shown : undefined)
   const [busy, saving] = useState(false)
   const [message, report] = useState('')
   const account = state.account
+  const elsewhere = asks && !asks.here
   const consent = change === 'enable' || (change === 'scope' && !group?.anyProject)
   const title =
     change === 'enable'
@@ -793,7 +849,7 @@ function SharingReview({
         : 'Stop sharing?'
   const confirm =
     change === 'enable'
-      ? 'Create shared section'
+      ? (asks ? 'Agree and create' : 'Create') + ' shared section'
       : change === 'stop'
         ? 'Confirm stop sharing'
         : group?.anyProject
@@ -816,7 +872,11 @@ function SharingReview({
             (change === 'enable'
               ? !group &&
                 (await own(() =>
-                  rpc.call('enable', { ...account, projectId, consent: true }),
+                  rpc.call('enable', {
+                    ...{ ...account, projectId, consent: true },
+                    ...(asks && { agrees: asks.terms }),
+                    ...(asks?.comesBack && { returns: asks.comesBack.id }),
+                  }),
                 ))
               : group?.enabled &&
                 (await own(() =>
@@ -868,16 +928,40 @@ function SharingReview({
               later.
             </p>
           )}
-          <label className="ds-review">
-            <input
-              type="checkbox"
-              checked={approved}
-              disabled={busy}
-              onChange={(e) => check(e.target.checked)}
+          {later && (
+            <p>
+              Sharing stays paused at first. What you shared here before is hidden now, and
+              your next shared message would make all of it readable again. You decide about
+              that right after this.
+            </p>
+          )}
+          {asks?.comesBack && <ComesBack about={asks.comesBack.about} />}
+          {asks && (
+            <Agreement
+              lead="If you turn on sharing, you also agree to this:"
+              text={asks.text}
             />
-            I verified who can read this Space and want to automatically share these
-            exchanges without per-message review.
-          </label>
+          )}
+          {elsewhere ? (
+            <p>
+              <AgreeElsewhere
+                page={asks.page}
+                space={account?.space ?? ''}
+                next="you can go on here within about half a minute."
+              />
+            </p>
+          ) : (
+            <label className="ds-review">
+              <input
+                type="checkbox"
+                checked={approved}
+                disabled={busy}
+                onChange={(e) => check(e.target.checked)}
+              />
+              I verified who can read this Space and want to automatically share these
+              exchanges without per-message review.
+            </label>
+          )}
         </>
       ) : (
         <p>
@@ -890,26 +974,216 @@ function SharingReview({
         <button disabled={busy} onClick={close}>
           Cancel
         </button>
-        <button
-          className={change === 'stop' ? 'ds-danger' : 'ds-primary'}
-          disabled={busy || (consent && !approved)}
-          onClick={save}
-        >
-          {confirm}
-        </button>
+        {elsewhere ? (
+          <AgreementLink page={asks.page} className="ds-primary" />
+        ) : (
+          <button
+            className={change === 'stop' ? 'ds-danger' : 'ds-primary'}
+            disabled={busy || (consent && !approved)}
+            onClick={save}
+          >
+            {confirm}
+          </button>
+        )}
       </div>
     </Dialog>
   )
 }
 
+// The account's server may have saved it before its answer, or that of bb, got lost.
+const unsure =
+  'bb can’t tell whether your agreement was saved. If it was, sharing goes on by itself. If this still says that sharing is paused in a minute, try again.'
+/** Names in one sentence. */
+export const conjunction = (names: string[]) =>
+  new Intl.ListFormat('en-GB', { type: 'conjunction' }).format(names)
+/** The names of projects, in the order in which bb shows them. */
+export function projectNames(
+  ids: readonly string[],
+  projects: readonly { id: string; name: string }[],
+) {
+  const known = projects.filter((p) => ids.includes(p.id))
+  const gone = ids.filter((id) => !projects.some((p) => p.id === id))
+  return conjunction([
+    ...known.map((p) => p.name),
+    ...gone.map(() => 'an unavailable project'),
+  ])
+}
+// An agreement or a confirmation counts for the account in the whole Space, so this names
+// all its projects that wait for it.
+function waiting(
+  state: State,
+  projects: readonly { id: string; name: string }[],
+  cause: 'agreement' | 'returning',
+) {
+  const groups = state.groups.filter((g) => owns(state, g) && g.paused === cause)
+  return projectNames(
+    groups.map((g) => g.projectId),
+    projects,
+  )
+}
+function Unagreed({
+  state,
+  projects,
+  from,
+  stop,
+}: {
+  state: State
+  projects: readonly { id: string; name: string }[]
+  // What stopping covers: one project, or the section if it is open to all of them.
+  from: string
+  stop: () => void
+}) {
+  const rpc = useRpc<typeof contract>()
+  const [busy, saving] = useState(false)
+  const [message, report] = useState('')
+  const [agreed, agreeing] = useState(false)
+  const { agreement: asks, target } = state
+  const names = waiting(state, projects, 'agreement')
+  const back = asks?.comesBack
+  if (agreed)
+    return (
+      <Row field="Status">
+        <strong role="status">
+          You agreed. Sharing goes on with the next message that the agent gets.
+        </strong>
+      </Row>
+    )
+  async function agree() {
+    if (busy || !asks || !target) return
+    saving(true)
+    report('')
+    try {
+      const said = await rpc.call('agree', {
+        ...{ binding: target, agrees: asks.terms },
+        ...(back && { returns: back.id }),
+      })
+      if (said === 'agreed') agreeing(true)
+      else if (said === 'unsaved')
+        report('Your agreement could not be saved. Sharing stays paused. Try again.')
+      else report(unsure)
+    } catch {
+      report(unsure)
+    } finally {
+      saving(false)
+    }
+  }
+  return (
+    <Row field="Status">
+      <div className="ds-stack">
+        <strong>Sharing is paused until you agree</strong>
+        <p>
+          Nothing new is shared from {names}. If you agree, sharing goes on there, also for
+          messages that still wait in the queue. And this applies:
+        </p>
+        {back && <ComesBack about={back.about} />}
+        {asks && <Agreement text={asks.text} />}
+        {asks && !asks.here && (
+          <p>
+            <AgreeElsewhere
+              page={asks.page}
+              space={state.account?.space ?? ''}
+              next="sharing goes on by itself within about half a minute, also for messages that still wait in the queue."
+            />
+          </p>
+        )}
+        {message && <p role="alert">{message}</p>}
+        <div className="ds-line">
+          {asks?.here && (
+            <button className="ds-primary" disabled={busy} onClick={agree}>
+              Agree and go on sharing
+            </button>
+          )}
+          {asks && !asks.here && <AgreementLink page={asks.page} className="ds-primary" />}
+          <button disabled={busy} onClick={stop}>
+            Stop sharing from {from}…
+          </button>
+        </div>
+      </div>
+    </Row>
+  )
+}
+
+// Hidden records would become readable again with the next exchange, so a person decides.
+function Unconfirmed({
+  state,
+  projects,
+  from,
+  stop,
+}: {
+  state: State
+  projects: readonly { id: string; name: string }[]
+  // What stopping covers: one project, or the section if it is open to all of them.
+  from: string
+  stop: () => void
+}) {
+  const rpc = useRpc<typeof contract>()
+  const [busy, saving] = useState(false)
+  const [message, report] = useState('')
+  const [confirmed, confirming] = useState<string>()
+  const { returning, target } = state
+  // If it comes back once more, this asks once more.
+  if (confirmed && (!returning || confirmed === returning))
+    return (
+      <Row field="Status">
+        <strong role="status">
+          Confirmed. Sharing goes on with the next message that the agent gets. That message
+          makes what you shared before readable again.
+        </strong>
+      </Row>
+    )
+  async function confirm() {
+    if (busy || !returning || !target) return
+    saving(true)
+    report('')
+    let done = false
+    try {
+      done = await rpc.call('confirm', { binding: target, returns: returning })
+    } catch {}
+    if (done) confirming(returning)
+    else report('Your answer could not be saved. Sharing stays paused. Try again.')
+    saving(false)
+  }
+  return (
+    <Row field="Status">
+      <div className="ds-stack">
+        <strong>Sharing is paused until you confirm</strong>
+        <p>
+          Nothing new is shared from {waiting(state, projects, 'returning')}. You can share
+          here again, but what you shared here before is hidden now. If you confirm, sharing
+          goes on, also for messages that still wait in the queue. Confirming alone shows
+          nothing yet. The next message that is shared makes everything you shared here
+          before readable again for everyone who can read the Space.
+        </p>
+        <p>
+          To keep it hidden, don’t confirm. Nothing is shared by itself then. Ask the owner
+          for read access only, and until you have it, share or change nothing here. After
+          that, you can take back single items or your agreement without making anything
+          readable.
+        </p>
+        {message && <p role="alert">{message}</p>}
+        <div className="ds-line">
+          <button className="ds-primary" disabled={busy} onClick={confirm}>
+            Make it readable and go on sharing
+          </button>
+          <button disabled={busy} onClick={stop}>
+            Stop sharing from {from}…
+          </button>
+        </div>
+      </div>
+    </Row>
+  )
+}
+
 function SharingRows({
   state,
+  projects,
   projectId,
   projectName,
   group,
   switchTo,
 }: {
   state: State
+  projects: readonly { id: string; name: string }[]
   projectId: string
   projectName: string
   group?: Group
@@ -919,7 +1193,14 @@ function SharingRows({
   const close = () => open(null)
   const account = state.account
   const paused = group?.paused ?? (state.problem ? 'stopped' : undefined)
-  const latest = group?.recent?.[0]
+  const unagreed = paused === 'agreement'
+  // Its card stands above these rows.
+  const readers = asksReaders(state, group)
+  const waits = {
+    ...{ state, projects, stop: () => open('stop') },
+    from: group?.anyProject ? 'this section' : projectName,
+  }
+  const latest = group?.recent?.find((row) => !unmissed(row.reason))
   const activity =
     group?.note && !group.note.startsWith('Last exchange published.')
       ? group.note
@@ -953,31 +1234,40 @@ function SharingRows({
     <>
       {group ? (
         <>
-          <Row
-            field="Status"
-            action={group.enabled && <span className="ds-pill ds-success">On</span>}
-          >
-            <strong>
-              {group.enabled
-                ? 'Automatic sharing on'
-                : paused === 'section-deleted'
-                  ? 'Nothing is shared'
-                  : paused
-                    ? 'Sharing paused' +
-                      (lastChecked(paused) ? ' when we last checked' : '')
-                    : 'Can’t tell whether this is shared'}
-            </strong>
-            <small>
-              {group.enabled
-                ? 'New eligible exchanges in ' + group.name + ' and inheriting children.'
-                : paused === 'section-deleted'
-                  ? 'The section was deleted. To share again, stop sharing and create a new shared section.'
-                  : paused
-                    ? because(paused, group.name)
-                    : 'Check the account and the connection to the Space.'}
-            </small>
-            <small>{turnedOn(group.since)}</small>
-          </Row>
+          {readers ? null : unagreed ? (
+            <Unagreed {...waits} />
+          ) : paused === 'returning' ? (
+            <Unconfirmed {...waits} />
+          ) : (
+            <Row
+              field="Status"
+              action={group.enabled && <span className="ds-pill ds-success">On</span>}
+            >
+              <strong>
+                {group.enabled
+                  ? 'Automatic sharing on'
+                  : paused === 'section-deleted'
+                    ? 'Nothing is shared'
+                    : paused
+                      ? 'Sharing paused' +
+                        (lastChecked(paused) ? ' when we last checked' : '')
+                      : 'Can’t tell whether this is shared'}
+              </strong>
+              <small>
+                {group.enabled
+                  ? 'New eligible exchanges in ' + group.name + ' and inheriting children.'
+                  : paused === 'section-deleted'
+                    ? 'The section was deleted. To share again, stop sharing and create a new shared section.'
+                    : paused
+                      ? because(paused, group.name)
+                      : 'Check the account and the connection to the Space.'}
+              </small>
+              <small>{turnedOn(group.since)}</small>
+              {group.confirmed && (
+                <small>Readers confirmed {date(group.confirmed.at)}</small>
+              )}
+            </Row>
+          )}
           <Row
             field="Destination"
             action={
@@ -995,7 +1285,7 @@ function SharingRows({
               {group.anyProject
                 ? 'Any project in this section' +
                   (group.opened ? ' · since ' + date(group.opened.at) : '')
-                : 'Selected project only'}
+                : 'Only threads of ' + projectName}
             </small>
           </Row>
           <Row
@@ -1033,12 +1323,14 @@ function SharingRows({
               </small>
             </Row>
           )}
-          <Row>
-            <button className="ds-control" onClick={() => open('stop')}>
-              Stop sharing…
-            </button>
-            <small>Published copies remain after sharing stops.</small>
-          </Row>
+          {!readers && !unagreed && paused !== 'returning' && (
+            <Row>
+              <button className="ds-control" onClick={() => open('stop')}>
+                Stop sharing…
+              </button>
+              <small>Published copies remain after sharing stops.</small>
+            </Row>
+          )}
         </>
       ) : (
         <Row
@@ -1281,6 +1573,17 @@ export function ProjectSharing({
       </div>
       {selected ? (
         <>
+          {/* Its key leaves the readers out, because it keeps the list that it showed. */}
+          {group && (!state.target || owns(state, group)) && (
+            <ReadersChanged
+              key={JSON.stringify([selected, state.target, group.sectionId])}
+              state={state}
+              projects={projects}
+              group={group}
+              projectId={selected}
+              projectName={projectName ?? 'Unavailable project'}
+            />
+          )}
           <SharingRows
             key={JSON.stringify([
               selected,
@@ -1294,6 +1597,7 @@ export function ProjectSharing({
               group?.name,
             ])}
             state={state}
+            projects={projects}
             group={group}
             projectId={selected}
             projectName={projectName ?? 'Unavailable project'}

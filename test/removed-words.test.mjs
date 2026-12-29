@@ -190,10 +190,12 @@ const apart = {
   archive: 'writes every record of the Space to a file',
   withdraw:
     'names the items of the account itself, and test/withdraw.test.mjs checks its words',
+  agree: 'counts the items of the account itself and shows nothing of them',
   linear: 'is a connector with a source of its own',
   github: 'is a connector with a source of its own',
   notion: 'is a connector with a source of its own',
   slack: 'is a connector with a source of its own',
+  'show-again': 'shows no record, only who can read them',
   decision: 'shows the writer what their own text cites',
   alternative: 'shows the writer what their own text cites',
   ...Object.fromEntries(
@@ -209,6 +211,7 @@ const apart = {
     ]),
   ),
   observation: 'writes what the person gives it',
+  hide: 'shows what the review of a removal shows, for an account that is gone already',
 }
 
 test('no command that reads gives words that were taken out, unless somebody names them', async (t) => {

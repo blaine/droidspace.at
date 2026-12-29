@@ -40,7 +40,9 @@ async function account(pds, handle) {
   return { did: data.did, handle, password, service: pds.url }
 }
 
-export async function withProject(run, key = 'reconnect') {
+// These accounts are new, so Bob has to agree before Bob can share. Without `agrees`, Bob
+// hasn't, and nothing by Bob is in the Space.
+export async function withProject(run, key = 'reconnect', { agrees = true } = {}) {
   const net = await TestNetworkNoAppView.create({ extraPdses: 2 })
   try {
     const plcDirectoryUrl = net.plc.url
@@ -86,6 +88,13 @@ export async function withProject(run, key = 'reconnect') {
     await admin.grant(bob.did, 'writer')
     await admin.grant(carol.did, 'reader')
     await net.processAll()
+    if (agrees) {
+      const { scope } = profileTarget(space, 'agreement')
+      await fromAgent(await enroll(bob, scope), { didResolver })
+        .open(space)
+        .agree()
+      await net.processAll()
+    }
     const reader = await enroll(carol, loginTarget(space, 'reader').scope)
     const raw = (agent) => SpaceClient.openSpace(project, space, { agent, didResolver })
     async function app(collection, actions = ['create'], person = bob) {
@@ -122,8 +131,14 @@ export async function withProject(run, key = 'reconnect') {
       people: { alice, bob, carol },
       // `wrap` can lose or break an answer between this account and its own server.
       // `fetch` is for the servers of others, and `own` for the signed-in session.
-      signIn: async (person, role, wrap = (agent) => agent, { fetch, own } = {}) =>
-        fromAgent(wrap(await enroll(person, profileTarget(space, role).scope, own)), {
+      // `target` is for another Space than the one here, and `scope` for an older sign-in.
+      signIn: async (
+        person,
+        role,
+        wrap = (agent) => agent,
+        { fetch, own, target = space, scope = profileTarget(target, role).scope } = {},
+      ) =>
+        fromAgent(wrap(await enroll(person, scope, own)), {
           didResolver,
           ...(fetch && { fetch }),
         }),

@@ -1,27 +1,33 @@
 import { appCommand } from '../src/app-command.mjs'
+import { agreementPage } from '../src/agreement.mjs'
 import { namespace } from '../src/namespace.mjs'
+import { change, isAgreementRole, standing } from './agreement.mjs'
 import { IntegrationError } from './integrations.mjs'
 import { identityService, publicOrigin } from './oauth.mjs'
 import { links } from './link.mjs'
 import { handoff } from './handoff.mjs'
+import { createLine } from './line.mjs'
 import { createRelay } from './relay.mjs'
 import { acceptsGzip, partlyZipped, zipper } from './zip.mjs'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { setTimeout as pause } from 'node:timers/promises'
 import { normalizeAndEnsureValidHandle, SpaceRef } from '@atproto/syntax'
 import { recordId } from '../src/collaboration.mjs'
 import { limitReached } from '../src/agent-text.mjs'
-import { forPeople, incomplete, leftOut } from '../src/left-out.mjs'
+import { cannotTell, HiddenReturns } from '../src/coming-back.mjs'
+import { cannotShare, forPeople, incomplete, lacks, leftOut } from '../src/left-out.mjs'
 import { tooMany } from '../src/limit.mjs'
 import { SpaceStopped } from '../src/room.mjs'
-import { builtinLens, identity, reconstruct, ref } from '../src/model.mjs'
+import { builtinLens, identity, reconstructInTurns, ref } from '../src/model.mjs'
 import { command } from '../src/commands.mjs'
 import { memory, memoryAndState, quoteMemory } from '../src/memory.mjs'
 import { loadLenses } from '../src/lenses.mjs'
 import { running } from './build.mjs'
-import { loginTarget, targetSpace } from '../src/profile.mjs'
+import { loginTarget, mayKeep, profileTarget, targetSpace } from '../src/profile.mjs'
 import { connect } from '../src/transport.mjs'
+import { due, turn } from '../src/turns.mjs'
 
 const token = () => randomBytes(32).toString('hex')
 const minute = 60_000
@@ -32,12 +38,27 @@ class RequestError extends Error {
     this.status = status
   }
 }
+// It must not sound as if a server were down or something were missing.
+export function tooBusy() {
+  const words =
+    'This console is busy, so it stopped opening this Space. Try again in a few minutes.'
+  return Object.assign(new RequestError(503, words), { busy: true })
+}
+const expired = () => new RequestError(401, 'Session expired. Refresh the page.')
 // Neither says anything about access, and a refresh would get the same answer. Only waiting
 // helps with a busy server, and only the owner can help if a Space has stopped.
 function noRefresh(error, next = '') {
   if (error instanceof SpaceStopped) return new RequestError(503, error.message)
   const limited = tooMany(error)
   return limited && new RequestError(503, limitReached(limited) + next)
+}
+// A change of access that didn't go as planned has words for a page. `did` is whom they call
+// "this account".
+function forPage(error, did) {
+  if (!error.page) return undefined
+  const failed = Object.assign(new RequestError(409, error.page), { about: did })
+  // Its records can still be hidden, with a review of its own.
+  return error.state === 'older' ? Object.assign(failed, { hide: did }) : failed
 }
 function requireThat(ok, status = 400, message = 'Check the supplied values.') {
   if (!ok) throw new RequestError(status, message)
@@ -56,21 +77,36 @@ function json(res, data, status = 200) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
   res.end(JSON.stringify(data))
 }
+// The JSON of a long list, piece by piece.
+async function inPieces(list) {
+  const pieces = ['[']
+  for (let at = 0; at < list.length; at += 200) {
+    if (due()) await turn()
+    pieces.push((at ? ',' : '') + JSON.stringify(list.slice(at, at + 200)).slice(1, -1))
+  }
+  return [...pieces, ']']
+}
 // One read in two lines: what a page needs at once, and the rest. On a slow line, nobody
 // has to wait for all of it. With `zip`, the messages are compressed, and nothing else: how
 // well a text compresses tells what stands beside it, and anybody who comments where an
 // app reads can choose a part of the rest.
-async function inTwo({ items, ...first }, rest, zip) {
+async function inTwo({ items, ...first }, { resources, ...rest }, zip) {
   const start = JSON.stringify(first).slice(0, -1) + ',"items":'
   const parts = [
-    { text: start },
-    { text: JSON.stringify(items), zip },
-    { text: '}\n' },
-    { text: JSON.stringify(rest) + '\n' },
+    { text: [start] },
+    { text: await inPieces(items), zip },
+    { text: ['}\n'] },
+    {
+      text: [
+        '{"resources":',
+        ...(await inPieces(resources)),
+        ',' + JSON.stringify(rest).slice(1) + '\n',
+      ],
+    },
   ]
   const [head, messages, end, last] = zip
     ? await partlyZipped(parts)
-    : parts.map(({ text }) => text)
+    : parts.map(({ text }) => text.join(''))
   return (res) => {
     res.writeHead(200, {
       'Content-Type': 'application/x-ndjson; charset=utf-8',
@@ -115,6 +151,7 @@ const files = new Map([
   ['/explorer.css', ['explorer.css', 'text/css']],
   ['/history.js', ['history.js', 'text/javascript']],
   ['/removal.js', ['removal.js', 'text/javascript']],
+  ['/agreement.js', ['agreement.js', 'text/javascript']],
   ['/landscape.js', ['../../src/landscape.mjs', 'text/javascript']],
   ['/src/recall.mjs', ['../../src/recall.mjs', 'text/javascript']],
   ['/history.css', ['history.css', 'text/css']],
@@ -136,6 +173,7 @@ const operations = new Set([
   '/api/sources',
   '/api/integrations',
   '/api/access',
+  '/api/agreement',
   '/api/login',
   '/api/logout',
   '/api/switch',
@@ -177,24 +215,31 @@ function guestAudience(config, members) {
   ])
 }
 
+// Whose records may be in an answer: everybody who can write, and the former writers whose
+// records the same read shows. Anybody else's would mean that something is wrong.
+const authorsIn = (members, { kept }) =>
+  new Set([...members.filter((m) => m.write).map((m) => m.did), ...(kept?.accounts ?? [])])
+
 // Project only validated records. Resolve references within this single read,
 // using the same Space-scoped IDs and revision pins as the CLI.
-function browserHistory(view, space, members, resources) {
+async function browserHistory(view, space, members, resources) {
   const made = new Map(resources.map((r) => [r.id, r]))
   const { snapshot, revisions, omitted = 0 } = view
   requireThat(snapshot.space === space, 502, 'Unexpected Space.')
-  const { records, gaps } = reconstruct(snapshot)
-  const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
-  const ids = new Map(
-    records.map((row) => {
-      const target = ref(space, row)
-      return [identity(target), recordId(target)]
-    }),
-  )
+  const { records, gaps } = await reconstructInTurns(snapshot)
+  const authors = authorsIn(members, view)
+  const ids = new Map()
+  for (const row of records) {
+    if (due()) await turn()
+    const target = ref(space, row)
+    ids.set(identity(target), recordId(target))
+  }
   const resolve = (target) => ids.get(identity(target)) ?? null
   // Only what messages say. inTwo() compresses this together, so nothing that an app shared
   // may stand in it, not even a title or a count beside a message.
-  const items = records.map((row) => {
+  const items = []
+  for (const row of records) {
+    if (due()) await turn()
     const target = ref(space, row)
     const changed = made
       .get(recordId(target))
@@ -202,7 +247,7 @@ function browserHistory(view, space, members, resources) {
       .map(({ status, ...edge }) => edge)
     const revision = revisions.get(identity(target))
     requireThat(
-      writers.has(row.repo) && typeof revision === 'string' && revision.length,
+      authors.has(row.repo) && typeof revision === 'string' && revision.length,
       502,
       'Cannot verify history.',
     )
@@ -219,7 +264,7 @@ function browserHistory(view, space, members, resources) {
       repository,
       oid,
     } = row.value
-    return {
+    items.push({
       id: resolve(target),
       ref: target,
       revision,
@@ -237,8 +282,8 @@ function browserHistory(view, space, members, resources) {
       // With these, the page makes the same resource of it as src/memory.mjs.
       citation: made.get(resolve(target))?.passages[0].citation,
       followups: made.get(resolve(target))?.followups,
-    }
-  })
+    })
+  }
   return {
     untrusted: true,
     items,
@@ -265,13 +310,14 @@ function sharedRecords({ resources, apps }) {
 }
 // An app may share records and never report a run. Count what is readable, and
 // leave the count out if a record that was left out could be one of them.
-function countShared({ resources, omitted }, installations) {
+function countShared(view, installations) {
+  const { resources } = view
   return installations.map((app) => {
     if (app.report) return app
     const records = resources.filter(
       ({ ref }) => ref.repo === app.publisher && ref.collection === app.collection,
     ).length
-    return records || !omitted ? { ...app, records } : app
+    return records || !lacks(view) ? { ...app, records } : app
   })
 }
 
@@ -290,6 +336,7 @@ export function createConsole({
   recent,
   maxSessions = 128,
   relay = demo ? null : createRelay({ clock }),
+  line = createLine({ busy: tooBusy }),
 }) {
   const hosted = !demo
   if (
@@ -382,13 +429,29 @@ export function createConsole({
     return s
   }
   const grantKey = (service, space, role) => JSON.stringify([service, space, role])
-  async function drop(s) {
+  // Its reads end at once, and free their places.
+  function end(s) {
     sessions.delete(s.id)
     s.closed = true
+    s.seen = undefined
+    s.ended?.abort(expired())
+  }
+  // The sign-in for the page of the agreement. It is beside whatever else is open, so that
+  // nothing but that page can use it.
+  async function endAgreement(s) {
+    const open = s.agreement
+    s.agreement = null
+    await open?.close()
+  }
+  // The same if nobody waits for it. An open sign-in ends by itself at its own server, too.
+  const forgetAgreement = (s) => void endAgreement(s).catch(() => {})
+  async function drop(s) {
+    end(s)
     s.pending = null
     s.review = null
     const results = await Promise.allSettled([
       s.close?.(),
+      endAgreement(s),
       ...Array.from(s.parked?.values() ?? [], (grant) => grant.close()),
     ])
     if (results.some((r) => r.status === 'rejected')) throw Error('Sign-out failed')
@@ -411,6 +474,7 @@ export function createConsole({
         s.pending = null
       }
       if (s.sourceReview?.until <= clock()) s.sourceReview = null
+      if (s.agreement?.until <= clock() && !s.busy) forgetAgreement(s)
       if (s.until <= clock() && !s.busy) void drop(s).catch(() => {})
     }
   }
@@ -428,6 +492,15 @@ export function createConsole({
       until: clock() + 30 * minute,
     })
   }
+  // Without anything else open, the session has no principal, so nothing of it is kept.
+  function openAgreement(s, res, open) {
+    const until = clock() + 10 * minute
+    if (s.principal) s.agreement = { ...open, until: Math.min(until, s.until) }
+    else {
+      sessions.delete(s.id)
+      issue(res, { agreement: { ...open, until }, until })
+    }
+  }
   async function callback(s, url, res) {
     const pending = s.pending
     s.pending = null
@@ -438,10 +511,8 @@ export function createConsole({
         requireThat(!pending.did || pending.did === auth.identifier)
         requireThat(!s.principal || s.principal === auth.identifier)
         requireThat(!auth.agent || auth.agent.did === auth.identifier)
-        if (pending.invited)
-          requireThat(
-            auth.space === pending.choices.space && auth.role === pending.choices.role,
-          )
+        if (pending.invited || pending.agreement)
+          requireThat(auth.space === pending.space && auth.role === pending.role)
         await verifyService(auth.identifier, pending.service, pending.handle)
       } catch {
         await auth.close()
@@ -458,14 +529,20 @@ export function createConsole({
       try {
         account = await open({ agent: auth.agent })
         requireThat(account.did === auth.identifier && clock() < pending.until)
-        const { identifier, space, role } = auth
-        const active = attach(s, res, account, { identifier, space, role }, async () => {
+        const { identifier, space, role, scope } = auth
+        const close = async () => {
           try {
             await auth.close()
           } finally {
             await account.close()
           }
-        })
+        }
+        if (pending.agreement) {
+          const { service } = pending
+          openAgreement(s, res, { account, identifier, space, role, service, close })
+          return redirect(res, agreementPage('', space))
+        }
+        const active = attach(s, res, account, { identifier, space, role, scope }, close)
         active.service = pending.service
         active.invited = !!pending.invited
         active.issuer = auth.issuer
@@ -683,27 +760,63 @@ export function createConsole({
     const listing = path === '/api/sources'
     // A slow read must never prevent sign-out. Discard results if the
     // session is retired while the PDS requests are outstanding.
+    let ended
     if (browsing) {
+      // Whoever reloads the page has just left a read, which ends in a moment.
+      if (s.reading && path === '/api/history')
+        await Promise.race([s.reading, pause(1000, null, { ref: false })])
       requireThat(!s.reading, 409, 'History is already loading.')
-      s.reading = true
+      s.reading = new Promise((resolve) => (ended = resolve))
     } else if (listing) {
       requireThat((s.lists ?? 0) < 3, 409, 'The sources are already loading.')
       s.lists = (s.lists ?? 0) + 1
     } else s.busy = true
+    // A large read waits for its turn, unless its reader leaves.
+    const inLine = (check, work, person = principal) => {
+      const gone = new AbortController()
+      const left = () => gone.abort(new RequestError(499, 'The page was closed.'))
+      if (res.closed) left()
+      res.once('close', left)
+      s.ended ??= new AbortController()
+      const signal = AbortSignal.any([gone.signal, s.ended.signal])
+      return line.run({ person, signal, check }, work)
+    }
+    // Without an answer, a page shows the ID. Never more than twelve at once.
+    async function handlesOf(dids, look = () => {}) {
+      const handles = {}
+      const ask = async (did) => {
+        try {
+          const identity = await oauth.resolve(did)
+          look(did, identity)
+          if (identity.did === did && identity.handle !== 'handle.invalid')
+            handles[did] = '@' + identity.handle
+        } catch {}
+      }
+      await Promise.all([...dids].slice(0, 12).map(ask))
+      return handles
+    }
     try {
       if (cb) return await callback(s, url, res)
       const { config, account } = s
+      let outcome = {}
       const act = (...args) => command(args, account, config)
+      // The owner sees who can no longer share, and chooses what becomes of their records.
+      const owning = (...args) => command(args, account, config, { keeping: true })
       if (state) {
+        const { scope, ...shown } = config ?? {}
         const info = {
           csrf: s.csrf,
           mode: hosted ? 'hosted' : 'demo',
-          account: config ?? null,
+          account: config ? shown : null,
           directory: Boolean(recent),
           federated,
           members: null,
           demoUsers,
           services: hosted ? services : undefined,
+        }
+        if (s.agreement) {
+          const { space, role, identifier, until } = s.agreement
+          info.agreement = { space, role, identifier, expiresInMs: until - clock() }
         }
         if (recent && !account) {
           info.identity = principal ?? null
@@ -731,7 +844,9 @@ export function createConsole({
           if (s.invited) info.invitation = 'unavailable'
           try {
             if (hosted) await verifyService(principal, s.service)
-            info.members = (await act('members')).members
+            const { members, former, formerIncomplete } = await owning('members')
+            info.members = members
+            if (former) Object.assign(info, { former, formerIncomplete })
             if (s.invited) {
               const stamp = guestAudience(config, info.members)
               if (!stamp || stamp !== s.accepted) {
@@ -754,6 +869,7 @@ export function createConsole({
             }
           } catch (err) {
             s.accepted = null
+            s.seen = undefined
             info.missing = s.missing =
               config.role === 'owner' &&
               config.identifier === config.space.split('/')[1] &&
@@ -764,26 +880,19 @@ export function createConsole({
               'Cannot verify access. Check the project, your membership and PDS availability.'
           }
         }
-        if (hosted && principal && oauth.resolve) {
-          info.handles = {}
+        const self = principal ?? s.agreement?.identifier
+        if (hosted && self && oauth.resolve) {
           const people = new Set([
-            principal,
+            self,
             ...(info.members ?? []).map((m) => m.did),
+            ...(info.former ?? []).map((m) => m.did),
             ...(info.spaces ?? []).map((row) => row.space.split('/')[1]),
           ])
-          await Promise.all(
-            [...people].slice(0, 12).map(async (did) => {
-              try {
-                const identity = await oauth.resolve(did)
-                if (did === principal && !account && recent && identity.didDoc) {
-                  const endpoint = identityService(identity, did)
-                  if (federated || services.includes(endpoint)) info.pairService = endpoint
-                }
-                if (identity.did === did && identity.handle !== 'handle.invalid')
-                  info.handles[did] = '@' + identity.handle
-              } catch {}
-            }),
-          )
+          info.handles = await handlesOf(people, (did, identity) => {
+            if (did !== principal || account || !recent || !identity.didDoc) return
+            const endpoint = identityService(identity, did)
+            if (federated || services.includes(endpoint)) info.pairService = endpoint
+          })
         }
         requireThat(s.until > clock(), 401, 'Session expired. Refresh the page.')
         return json(res, { ...info, expiresInMs: s.until - clock() })
@@ -921,145 +1030,203 @@ export function createConsole({
           )
         checkSession()
         const { space } = config
-        let result, send
-        try {
-          if (hosted) await verifyService(principal, s.service)
-          const opened = account.open(space)
-          // For a person who sees what is missing. Without this, a limit on their own
-          // records would hide everyone else's too.
-          const partial = { partial: true }
-          const project = {
-            members: opened.members,
-            snapshotWithMembers: () => opened.snapshotWithMembers(partial),
-            snapshotWithCollections: (schemas, discover) =>
-              opened.snapshotWithCollections(schemas, discover, partial),
-          }
-          const members = (await project.members()).map(({ did, read, write }) => ({
-            did,
-            read,
-            write,
-          }))
-          requireThat(members.some((m) => m.did === principal && m.read === true))
-          const audience = s.invited && guestAudience(config, members)
-          if (s.invited && (!s.accepted || s.accepted !== audience)) {
-            s.accepted = null
-            // Without an audience, this is not the account that was invited.
-            requireThat(audience, 403, 'Cannot verify project access.')
+        let seen
+        const answer = async (place) => {
+          let result, send, last
+          seen = undefined
+          try {
+            if (hosted) await verifyService(principal, s.service)
+            const opened = account.open(space)
+            // For a person who sees what is missing. Without this, a limit on their own
+            // records would hide everyone else's too.
+            const partial = { partial: true }
+            const project = {
+              members: opened.members,
+              snapshotWithMembers: async () =>
+                (last = await opened.snapshotWithMembers(partial)),
+              snapshotWithCollections: async (schemas, discover) =>
+                (last = await opened.snapshotWithCollections(schemas, discover, partial)),
+            }
+            // The next check of an open page only asks whether the owner's commit is still
+            // the one of the last check. Every other read looks at everything itself.
+            const before = path === '/api/access' ? s.seen : undefined
+            const keep = (now) => (seen = now)
+            const members = (await project.members({ last: before, keep })).map(
+              ({ did, read, write }) => ({ did, read, write }),
+            )
+            requireThat(members.some((m) => m.did === principal && m.read === true))
+            const audience = s.invited && guestAudience(config, members)
+            if (s.invited && (!s.accepted || s.accepted !== audience)) {
+              s.accepted = null
+              // Without an audience, this is not the account that was invited.
+              requireThat(audience, 403, 'Cannot verify project access.')
+              throw new RequestError(
+                409,
+                'Refresh the page and review the audience before opening history.',
+              )
+            }
+            checkSession()
+            // The members stay the same if the owner hides what a former writer shared, but
+            // an open page must close then too. Every other read has its own notes.
+            const noted = (look) => look?.notes && { notes: look.notes }
+            result = { reader: principal, space, members, ...noted(seen) }
+            if (path === '/api/quote' || path === '/api/history') {
+              // The records, what is made of them and the audience must be of the same read.
+              // The access check above may have seen an earlier revision. No client
+              // parameter can choose a Space, lens file or source URL.
+              const roster = (list) =>
+                JSON.stringify(list.map((m) => [m.did, m.read, m.write]).sort())
+              let allRead = false
+              const checkRead = (verified) => {
+                // Whoever has left must not change what this session has accepted since.
+                place.check()
+                checkSession()
+                // Whoever can write messages has read them all, so their size is no news.
+                allRead = verified.every((m) => !m.write || m.read)
+                const reviewed =
+                  !s.invited ||
+                  (s.accepted && s.accepted === guestAudience(config, verified))
+                if (!reviewed) s.accepted = null
+                requireThat(
+                  reviewed,
+                  403,
+                  'Review the current audience before opening history.',
+                )
+                requireThat(
+                  roster(verified) === roster(members),
+                  403,
+                  'Audience changed. Refresh the project before opening it.',
+                )
+                requireThat(verified.some((m) => m.did === principal && m.read))
+              }
+              // It took a while, so ask the Space's server once more, right before the answer.
+              const checkAgain = async () => {
+                if (!place.large) return
+                await last.recheck()
+                checkRead(last.members)
+              }
+              if (path === '/api/quote') {
+                const lenses = lensFile ? await loadLenses(lensFile) : []
+                // The tab resolves every other citation from its own snapshot. Say
+                // only what that can't: the owner's choice holds this passage back.
+                const checked = {
+                  async snapshotWithCollections(...args) {
+                    const read = await project.snapshotWithCollections(...args)
+                    checkRead(read.members)
+                    return read
+                  },
+                }
+                const { hit, view } = await quoteMemory(
+                  checked,
+                  space,
+                  lenses,
+                  data.citation,
+                )
+                const { heldBack, resource } = hit ?? {}
+                result.found = heldBack ? { id: resource.id, heldBack } : null
+                if (view) {
+                  const { incomplete, keptWriters } = view
+                  Object.assign(result, forPeople({ incomplete, keptWriters }))
+                }
+                delete result.notes
+                Object.assign(result, noted(last))
+                checkSession()
+                await checkAgain()
+                return (res) => json(res, result)
+              }
+              let read,
+                shared = null
+              try {
+                const lenses = lensFile ? await loadLenses(lensFile) : []
+                read = await memoryAndState(project, space, lenses, checkRead)
+                if (due()) await turn()
+                shared = sharedRecords(read.view)
+              } catch (error) {
+                // Messages stay readable if the apps' records are too large or
+                // cannot be mapped. The page then says that a search lacks them.
+                place.check()
+                checkSession()
+                // The same read again would only meet the same limit.
+                if (error instanceof RequestError || noRefresh(error)) throw error
+                const { result, members } = await project.snapshotWithMembers()
+                const messages = { result, members, additional: [], invalid: 0 }
+                const only = { snapshotWithCollections: async () => messages }
+                read = await memoryAndState(only, space, [], checkRead)
+              }
+              const { view, citedInTurns, state } = read
+              const authors = authorsIn(members, state)
+              requireThat(view.resources.every((r) => authors.has(r.ref.repo)))
+              const { resources, catalog, apps, ...memory } = view
+              if (due()) await turn()
+              const pairs = (await citedInTurns()).map((c) => ({
+                message: c.message,
+                resource: c.resource.id,
+              }))
+              if (due()) await turn()
+              const left = cannotShare(state).filter((did) =>
+                resources.some((r) => r.ref.repo === did),
+              )
+              // Only the owner's list of members has these names, so they come with the records.
+              const handles =
+                left.length && hosted && oauth.resolve ? await handlesOf(left) : undefined
+              place.check()
+              checkSession()
+              delete result.notes
+              Object.assign(
+                result,
+                noted(last),
+                await browserHistory(state, space, members, resources),
+                {
+                  shared,
+                  handles,
+                  lens: builtinLens('droidspace'),
+                  memory: {
+                    ...forPeople(memory),
+                    ...(left.length && { cannotShare: left }),
+                  },
+                },
+              )
+              const more = {
+                resources: resources.filter((r) => r.source !== 'droidspace'),
+                cited: pairs,
+                catalog,
+                apps,
+              }
+              const zip = allRead && acceptsGzip(req.headers['accept-encoding'])
+              send = await inTwo(result, more, zip)
+              await checkAgain()
+            }
+          } catch (error) {
+            place?.check()
+            checkSession()
+            if (s.invited) s.accepted = null
+            if (error instanceof RequestError && [403, 409].includes(error.status))
+              throw error
+            const review = ' After that, refresh the page and review the audience again.'
+            const busy = noRefresh(error, s.invited ? review : '')
+            if (busy) throw busy
+            if (result)
+              throw new RequestError(502, 'History unavailable. Refresh to check access.')
             throw new RequestError(
-              409,
-              'Refresh the page and review the audience before opening history.',
+              403,
+              'Cannot verify project access. Refresh to check access.',
             )
           }
-          checkSession()
-          result = { reader: principal, space, members }
-          if (path === '/api/quote' || path === '/api/history') {
-            // The records, what is made of them and the audience must be of the same read.
-            // The access check above may have seen an earlier revision. No client
-            // parameter can choose a Space, lens file or source URL.
-            const roster = (list) =>
-              JSON.stringify(list.map((m) => [m.did, m.read, m.write]).sort())
-            let allRead = false
-            const checkRead = (verified) => {
-              checkSession()
-              // Whoever can write messages has read them all, so their size is no news.
-              allRead = verified.every((m) => !m.write || m.read)
-              const reviewed =
-                !s.invited || (s.accepted && s.accepted === guestAudience(config, verified))
-              if (!reviewed) s.accepted = null
-              requireThat(
-                reviewed,
-                403,
-                'Review the current audience before opening history.',
-              )
-              requireThat(
-                roster(verified) === roster(members),
-                403,
-                'Audience changed. Refresh the project before opening it.',
-              )
-              requireThat(verified.some((m) => m.did === principal && m.read))
-            }
-            if (path === '/api/quote') {
-              const lenses = lensFile ? await loadLenses(lensFile) : []
-              // The tab resolves every other citation from its own snapshot. Say
-              // only what that can't: the owner's choice holds this passage back.
-              const checked = {
-                async snapshotWithCollections(...args) {
-                  const read = await project.snapshotWithCollections(...args)
-                  checkRead(read.members)
-                  return read
-                },
-              }
-              const { hit, view } = await quoteMemory(checked, space, lenses, data.citation)
-              const { heldBack, resource } = hit ?? {}
-              result.found = heldBack ? { id: resource.id, heldBack } : null
-              if (view) Object.assign(result, forPeople({ incomplete: view.incomplete }))
-              checkSession()
-              return json(res, result)
-            }
-            let read,
-              shared = null
-            try {
-              const lenses = lensFile ? await loadLenses(lensFile) : []
-              read = await memoryAndState(project, space, lenses, checkRead)
-              shared = sharedRecords(read.view)
-            } catch (error) {
-              // Messages stay readable if the apps' records are too large or
-              // cannot be mapped. The page then says that a search lacks them.
-              checkSession()
-              // The same read again would only meet the same limit.
-              if (error instanceof RequestError || noRefresh(error)) throw error
-              const { result, members } = await project.snapshotWithMembers()
-              const messages = { result, members, additional: [], invalid: 0 }
-              const only = { snapshotWithCollections: async () => messages }
-              read = await memoryAndState(only, space, [], checkRead)
-            }
-            const { view, cited, state } = read
-            const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
-            requireThat(view.resources.every((r) => writers.has(r.ref.repo)))
-            const { resources, catalog, apps, ...memory } = view
-            const pairs = cited().map((c) => ({
-              message: c.message,
-              resource: c.resource.id,
-            }))
-            checkSession()
-            Object.assign(result, browserHistory(state, space, members, resources), {
-              shared,
-              lens: builtinLens('droidspace'),
-              memory: forPeople(memory),
-            })
-            const more = {
-              resources: resources.filter((r) => r.source !== 'droidspace'),
-              cited: pairs,
-              catalog,
-              apps,
-            }
-            const zip = allRead && acceptsGzip(req.headers['accept-encoding'])
-            send = await inTwo(result, more, zip)
-          }
-        } catch (error) {
-          checkSession()
-          if (s.invited) s.accepted = null
-          if (error instanceof RequestError && [403, 409].includes(error.status))
-            throw error
-          const review = ' After that, refresh the page and review the audience again.'
-          const busy = noRefresh(error, s.invited ? review : '')
-          if (busy) throw busy
-          if (result)
-            throw new RequestError(502, 'History unavailable. Refresh to check access.')
-          throw new RequestError(
-            403,
-            'Cannot verify project access. Refresh to check access.',
-          )
+          return send ?? ((res) => json(res, result))
         }
+        // An open page checks its access again and again, and closes if that takes long.
+        const send =
+          path === '/api/access' ? await answer() : await inLine(checkSession, answer)
         checkSession()
-        return send ? send(res) : json(res, result)
+        s.seen = seen
+        return send(res)
       }
       if (path === '/api/switch') {
         exact(data)
         requireThat(recent && account && principal)
         recent.revoke(s.id)
-        sessions.delete(s.id)
-        s.closed = true
+        forgetAgreement(s)
+        end(s)
         const parked = s.parked ?? new Map()
         if (s.reauthorize || parked.size >= 8) await s.close().catch(() => {})
         else
@@ -1099,14 +1266,16 @@ export function createConsole({
         lateSetups.delete(s.id)
         const invited = data.intent === 'invitation'
         exact(data, 'role', 'target', 'service', ...(invited ? ['intent'] : []))
-        requireThat(!account, 409, 'Sign out before switching accounts.')
         const { role, target } = data
+        const agreement = isAgreementRole(role)
+        requireThat(!account || agreement, 409, 'Sign out before switching accounts.')
         if (invited) requireThat(hosted && ['writer', 'reader'].includes(role))
         let service = data.service
         let did = principal,
           handle
         try {
-          if (!(recent && !principal && role === 'directory' && target === 'self'))
+          if (agreement) profileTarget(target, role)
+          else if (!(recent && !principal && role === 'directory' && target === 'self'))
             loginTarget(target, role)
         } catch {
           throw new RequestError(400, 'Check the project key, Space URI and role.')
@@ -1115,15 +1284,35 @@ export function createConsole({
           const user = demoUsers.find((u) => u.did === service)
           requireThat(user)
           const space = role === 'owner' ? targetSpace({ target, role }, user.did) : target
+          if (agreement) {
+            const { did: identifier } = user
+            requireThat(
+              !principal || principal === identifier,
+              400,
+              'Sign out before switching accounts.',
+            )
+            const account = demo[user.name.toLowerCase()]
+            await endAgreement(s)
+            openAgreement(s, res, {
+              account,
+              identifier,
+              space,
+              role,
+              close: async () => {},
+            })
+            return json(res, { url: '/' })
+          }
           attach(s, res, demo[user.name.toLowerCase()], {
             identifier: user.did,
             space,
             role,
+            scope: profileTarget(target, role).scope,
           })
           return json(res, { url: '/' })
         }
         if (s.guest) admit(s)
         s.pending = null
+        await endAgreement(s).catch(() => {})
         const space =
           principal && role === 'owner' ? targetSpace({ target, role }, principal) : target
         // A bookmark is a selector only. Re-establish its binding to this
@@ -1211,14 +1400,80 @@ export function createConsole({
           did,
           handle,
           invited,
+          agreement,
+          space: target,
+          role,
           choices: invited
             ? { space: target, role }
-            : role === 'owner' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(target)
-              ? { create: target }
-              : null,
+            : agreement
+              ? { [role === 'agreement' ? 'agreement' : 'take-back']: target }
+              : role === 'owner' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(target)
+                ? { create: target }
+                : null,
           until: Math.min(until, s.until),
         }
         return json(res, { url: String(location), service })
+      }
+      if (path === '/api/agreement') {
+        const { action, space } = data
+        exact(data, 'action', 'space', ...(action === 'confirm' ? ['approval'] : []))
+        requireThat(['read', 'confirm', 'leave'].includes(action) && !url.search)
+        const open = s.agreement
+        const check = () =>
+          requireThat(
+            open && s.agreement === open && !s.closed && open.until > clock(),
+            410,
+            'This sign-in has ended, and nothing was changed. Sign in again.',
+          )
+        check()
+        const { account, identifier, role } = open
+        requireThat(open.space === space && account.did === identifier, 403)
+        const { review } = open
+        open.review = null
+        // One sign-in is for one action. If the server doesn't confirm that it is over, the
+        // page says so. Without another open project, the session ends with it.
+        const signedOut = async () => {
+          if (!principal) end(s)
+          return endAgreement(s).then(
+            () => ({ signedOut: true }),
+            () => ({ signedOut: false }),
+          )
+        }
+        if (action === 'leave') return json(res, await signedOut())
+        if (hosted) await verifyService(identifier, open.service)
+        check()
+        const project = account.open(space)
+        const who = { did: identifier, space, role }
+        if (action === 'read') {
+          const work = () => standing(project, who)
+          const found = await inLine(check, work, identifier).catch((error) => {
+            if (error instanceof HiddenReturns) throw new RequestError(409, cannotTell)
+            throw noRefresh(error) ?? error
+          })
+          check()
+          const { approval } = found
+          if (!approval) return json(res, { ...found, ...(await signedOut()) })
+          open.review = approval
+          return json(res, found)
+        }
+        requireThat(
+          review && review === data.approval,
+          409,
+          'Nothing was changed. Read this again before you decide.',
+        )
+        const done = await change(project, who, review)
+        requireThat(
+          done,
+          409,
+          'Something changed in the meantime, so nothing was done. Read this again before you decide.',
+        )
+        requireThat(
+          !done.unsure,
+          409,
+          'Your account’s server didn’t confirm this. The page shows what it says now.',
+        )
+        await demo?.processAll()
+        return json(res, { ...done, ...(await signedOut()) })
       }
       requireThat(config?.role === 'owner', 403, 'Sign in as the project owner.')
       if (listing || path === '/api/integrations') {
@@ -1252,21 +1507,22 @@ export function createConsole({
         if (action === 'list') {
           exact(data, 'action', 'space')
           result = integrations ? await integrations.list(space) : { sources: [] }
-          if (SpaceRef.parse(space).spaceType === namespace) {
-            result.apps = await appCommand(account, config, ['list']).catch((error) => {
-              throw noRefresh(error) ?? error
+          if (SpaceRef.parse(space).spaceType === namespace)
+            await inLine(guard, async () => {
+              result.apps = await appCommand(account, config, ['list']).catch((error) => {
+                throw noRefresh(error) ?? error
+              })
+              if (result.apps.installations.some((app) => !app.report)) {
+                // The list is complete without the count.
+                const view = await Promise.resolve(lensFile ? loadLenses(lensFile) : [])
+                  .then((lenses) => memory(account.open(space), space, lenses))
+                  .catch(() => null)
+                guard()
+                if (view)
+                  result.apps.installations = countShared(view, result.apps.installations)
+              }
+              result.canManage = integrations?.canManage?.(space) === true
             })
-            if (result.apps.installations.some((app) => !app.report)) {
-              // The list is complete without the count.
-              const view = await Promise.resolve(lensFile ? loadLenses(lensFile) : [])
-                .then((lenses) => memory(account.open(space), space, lenses))
-                .catch(() => null)
-              guard()
-              if (view)
-                result.apps.installations = countShared(view, result.apps.installations)
-            }
-            result.canManage = integrations?.canManage?.(space) === true
-          }
         } else {
           requireThat(integrations, 409, 'No sources configured.')
           if (action === 'preview' || action === 'install' || action === 'stopApp') {
@@ -1347,7 +1603,7 @@ export function createConsole({
       } else if (path === '/api/preview') {
         s.review = null
         exact(data, 'member', 'access')
-        requireThat(['writer', 'reader', 'none'].includes(data.access))
+        requireThat(['writer', 'reader', 'none', 'hide'].includes(data.access))
         let did
         try {
           did = await account.resolve(data.member)
@@ -1355,9 +1611,26 @@ export function createConsole({
           throw new RequestError(400, 'Cannot resolve that account. Check the handle.')
         }
         requireThat(did !== account.did, 400, 'The owner always has access.')
-        const args = data.access === 'none' ? ['remove', did] : ['grant', did, data.access]
-        const preview = await command(args, account, config, { whole: true })
-        s.review = { approval: preview.approval, args, until: clock() + 10 * minute }
+        const { access } = data
+        requireThat(
+          access !== 'hide' || mayKeep(config),
+          409,
+          "Nothing was hidden, because your sign-in can't change what stays readable. Sign out, sign in again, and then hide it.",
+        )
+        const args =
+          access === 'none'
+            ? ['remove', did]
+            : access === 'hide'
+              ? ['hide', did]
+              : ['grant', did, access]
+        const options = { whole: true, keeping: true, choosing: true }
+        const preview = await command(args, account, config, options).catch((error) => {
+          throw forPage(error, did) ?? error
+        })
+        // Somebody else has hidden it since the page was opened.
+        requireThat(preview.preview, 409, preview.about)
+        const approvals = [preview.approval, preview.approvalToHide].filter(Boolean)
+        s.review = { approvals, args, until: clock() + 10 * minute }
         let handle
         if (hosted && oauth.resolve) {
           try {
@@ -1366,7 +1639,7 @@ export function createConsole({
               handle = '@' + identity.handle
           } catch {}
           if (
-            (!handle && data.access !== 'none') ||
+            (!handle && !['none', 'hide'].includes(data.access)) ||
             (!data.member.startsWith('did:') &&
               handle !== '@' + data.member.replace(/^@/, '').toLowerCase())
           ) {
@@ -1383,14 +1656,18 @@ export function createConsole({
         exact(data, 'approval')
         const review = s.review
         s.review = null
-        requireThat(data.approval === review?.approval, 409, 'Review the change again.')
+        requireThat(
+          review?.approvals.includes(data.approval),
+          409,
+          'Review the change again.',
+        )
         requireThat(
           review.until > clock(),
           409,
           'Nothing was changed. This review was open for too long. Open it again.',
         )
+        const [operation, did, role] = review.args
         try {
-          const [operation, did, role] = review.args
           if (review.handle) {
             const verified = await oauth.resolve(review.handle.slice(1))
             requireThat(
@@ -1399,24 +1676,34 @@ export function createConsole({
                 review.until > clock(),
             )
           }
-          await act(...review.args, '--approve', review.approval)
-          if (operation === 'grant') {
+          const { about } = await owning(...review.args, '--approve', data.approval)
+          outcome = { ...(about && { about }) }
+          // Otherwise the command has looked itself.
+          if (operation === 'grant' && !about) {
             await demo?.processAll()
             const member = (await act('members')).members.find((m) => m.did === did)
             requireThat(member?.read && member.write === (role === 'writer'))
           }
-        } catch {
-          throw new RequestError(
-            409,
-            'Could not confirm this change. Refresh the roster and review again.',
+        } catch (error) {
+          throw (
+            forPage(error, did) ??
+            new RequestError(
+              409,
+              'Could not confirm this change. Refresh the roster and review again.',
+            )
           )
         }
       }
       await demo?.processAll()
-      return json(res, {})
+      return json(res, outcome)
+    } catch (error) {
+      s.seen = undefined
+      throw error
     } finally {
-      if (browsing) s.reading = false
-      else if (listing) s.lists--
+      if (browsing) {
+        s.reading = null
+        ended()
+      } else if (listing) s.lists--
       else s.busy = false
       if (s.guest && !s.pending && sessions.get(s.id) === s) sessions.delete(s.id)
     }
@@ -1438,8 +1725,15 @@ export function createConsole({
         const error = caught instanceof SpaceStopped ? noRefresh(caught) : caught
         if (error instanceof IntegrationError)
           return json(res, { error: error.message }, 409)
-        if (error instanceof RequestError)
-          return json(res, { error: error.message }, error.status)
+        if (error instanceof RequestError) {
+          const { message, busy, about, hide, status } = error
+          const more = {
+            ...(busy && { busy }),
+            ...(about && { about }),
+            ...(hide && { hide }),
+          }
+          return json(res, { error: message, ...more }, status)
+        }
         json(
           res,
           {

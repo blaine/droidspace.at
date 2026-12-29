@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createSafeFetch } from '@atproto-labs/fetch-node'
+import dns from 'node:dns'
+import { createResolverLookup, createSafeFetch } from '@atproto-labs/fetch-node'
 import { bounded } from './bounded.mjs'
 import {
   SpaceClient,
@@ -16,9 +18,12 @@ import {
   normalizeAndEnsureValidHandle,
 } from '@atproto/syntax'
 import { cidForLex } from '@atproto/lex-cbor'
+import { AgreementNeeded, agreeing, agreementState, askedKey } from './agreement.mjs'
 import {
+  agreement,
   collectionsFor,
   installationCollection,
+  namespace,
   releaseCollection,
   applicationCollection,
   appRelease,
@@ -28,14 +33,34 @@ import {
 import { cacheKey } from './cache.mjs'
 import { fateOf, readLog, stateOf, UnusableLog } from './history.mjs'
 import { dependingOn } from './apps.mjs'
+import {
+  agreedIn,
+  agreementKey,
+  formerNote,
+  listOf,
+  listRows,
+  noteAbout,
+  notesOf,
+  shownRows,
+} from './former.mjs'
 import { projectFor, project, readProject } from './wire.mjs'
 import { identity } from './model.mjs'
-import { afterSending, refusal, retryable, UsageError } from './refusal.mjs'
-import { requireUsable } from './left-out.mjs'
+import { idOf, justWritten, past, requireConfirmed } from './coming-back.mjs'
+import {
+  afterSending,
+  mayHaveWritten,
+  NotApproved,
+  refusal,
+  retryable,
+  UsageError,
+} from './refusal.mjs'
+import { requireUsable, silentWriters } from './left-out.mjs'
 import { tooMany } from './limit.mjs'
+import { allow, due, pace, turn } from './turns.mjs'
 import {
   answerLimit,
   archivedBytes,
+  leavesRoom,
   limits,
   recordBytes,
   OwnerFull,
@@ -85,12 +110,19 @@ const refusals = new Set([
   'AppNotAuthorized',
   'NotAuthorized',
 ])
+// Of these, the ones that say of the account itself that it may not read, or that the Space is
+// gone. A server says the same if there never was such a Space. An app that isn't permitted
+// says nothing about the account. Only the Space's server uses them for this request.
+const refusedAccount = new Set(['SpaceNotFound', 'SpaceDeleted', 'AccountNotAuthorized'])
+const withoutAccess = new WeakSet()
+export const hasNoAccess = (error) => withoutAccess.has(error)
 async function authorize(reader, options) {
   try {
     // It only asks for a credential, so a second request does no harm.
     await twice(() => reader.authorize(options), options.signal)
   } catch (error) {
     if (refusals.has(error?.error)) denials.add(refusal(error))
+    if (refusedAccount.has(error?.error)) withoutAccess.add(error)
     throw error
   }
 }
@@ -176,13 +208,13 @@ const sameRead = 5000
 // new credential, roster and consent check. Verified repositories carry over
 // so that a repeat only needs what changed.
 async function retrying(run) {
-  const until = Date.now() + 60000
+  const limit = allow(60000)
   const carry = new Map()
   for (let attempt = 1; ; attempt++) {
     try {
       return await run(carry)
     } catch (error) {
-      if (!conflicts.has(error) || attempt >= attempts || Date.now() > until) throw error
+      if (!conflicts.has(error) || attempt >= attempts || limit.aborted) throw error
       await delay(Math.random() * Math.min(200 * attempt, 1000))
     }
   }
@@ -202,11 +234,14 @@ function overAnswerLimit(error) {
 }
 // All repositories in a read share one budget, including any still arriving.
 // Given the repositories that must stay, the largest of the others is dropped.
-function readBudget(required) {
+function readBudget(mandatory) {
+  let required = mandatory
   const used = new Map()
   // Each with what it had used by then. Infinity if it can't fit alone.
   const dropped = new Map()
   let last
+  // Whoever was left out before the former writers came.
+  let settled = new Set()
   const total = { records: 0, bytes: 0 }
   const share = (use) => Math.max(use.records / limits.records, use.bytes / limits.bytes)
   const none = { records: 0, bytes: 0 }
@@ -225,7 +260,9 @@ function readBudget(required) {
   // or be dropped after it. Then there is room again. It must not cost anyone else theirs,
   // so if it doesn't fit now, it is dropped itself.
   function* again() {
-    const waiting = [...dropped].sort((a, b) => share(a[1]) - share(b[1]))
+    const waiting = [...dropped]
+      .filter(([repo]) => !settled.has(repo))
+      .sort((a, b) => share(a[1]) - share(b[1]))
     for (const [repo, { records, bytes }] of waiting) {
       const all = { records: total.records + records, bytes: total.bytes + bytes }
       if (share(all) > 1) continue
@@ -246,18 +283,27 @@ function readBudget(required) {
   // here. Records arrive in any order, and whoever has the most by then is dropped. So
   // count no more for the others than this one has. Of a dropped one, only what had arrived
   // is known, unless it can't fit alone. Then it is in nobody's way.
-  function swappable(repo, use) {
-    const most = share(use)
-    const lost = [...dropped].filter(([id, use]) => id !== repo && share(use) <= 1).length
-    if (!lost || required.has(repo)) return false
-    return Object.keys(limits).some((kind) => {
-      let sum = use[kind] / limits[kind] + lost * most
-      for (const [id, other] of used) {
-        const part = other[kind] / limits[kind]
-        if (id !== repo) sum += required.has(id) ? part : Math.min(part, most)
-      }
-      return sum > 1
-    })
+  function swappable(repo) {
+    const [inside, outside, required] = [[...used], [...dropped], mandatory]
+    return (use) => {
+      const most = share(use)
+      const lost = outside.filter(([id, use]) => id !== repo && share(use) <= 1).length
+      if (!lost || required.has(repo)) return false
+      return Object.keys(limits).some((kind) => {
+        let sum = use[kind] / limits[kind] + lost * most
+        for (const [id, other] of inside) {
+          const part = other[kind] / limits[kind]
+          if (id !== repo) sum += required.has(id) ? part : Math.min(part, most)
+        }
+        return sum > 1
+      })
+    }
+  }
+  // From here on, only those who come later can be left out. They take what room there is.
+  function settle() {
+    required = new Set([...required, ...used.keys()])
+    settled = new Set(dropped.keys())
+    last = undefined
   }
   function add(repo, records, bytes) {
     if (dropped.has(repo)) throw limitExceeded()
@@ -276,7 +322,7 @@ function readBudget(required) {
     }
     if (dropped.has(repo)) throw limitExceeded()
   }
-  return { add, release, drop, again, room, swappable, dropped }
+  return { add, release, drop, again, room, swappable, settle, dropped }
 }
 
 // A listing by the account's own server that can't be used. It proves nothing about the
@@ -296,7 +342,10 @@ const unfinished = () =>
 // Load one complete repository, verified by the SDK against its host's
 // current commit. A known earlier state only avoids sending unchanged records:
 // the SDK checks that state plus the changes against the same commit.
-function repoLoader(known = undefined, budget = readBudget()) {
+// `verified` has what this process checked itself just now. Unlike a kept copy, it needs no
+// check of its contents, so a verified look at the commit is enough.
+function repoLoader(known = undefined, budget = readBudget(), verified = new Map()) {
+  const pausing = pace()
   // The state that changes apply to. It costs as much as verifying the
   // archive did, so compute it only for a repository that is read again.
   async function headOf({ commit, rows }, repo, signal) {
@@ -342,6 +391,8 @@ function repoLoader(known = undefined, budget = readBudget()) {
     let total = 0
     for await (const row of records) {
       signal.throwIfAborted()
+      const giving = pausing()
+      if (giving) await giving
       const bytes = recordBytes(row.record)
       budget.add(repo, 1, bytes)
       total += bytes
@@ -350,6 +401,14 @@ function repoLoader(known = undefined, budget = readBudget()) {
     return { commit, rows, bytes: total }
   }
   return async (reader, repo, signal) => {
+    const same = verified.get(repo)
+    if (same) {
+      const { body } = await reader.getLatestCommit({ repo, signal })
+      if (sameCommit(body.commit, same.commit)) {
+        budget.add(repo, same.rows.size, same.bytes)
+        return same
+      }
+    }
     const prior = await known?.(repo)
     if (prior) {
       let state
@@ -375,6 +434,7 @@ const governing = new Set([
   'com.atproto.memberspace.member',
   installationCollection,
   appInstallation,
+  formerNote,
 ])
 function sameAccess(before, after) {
   const state = ({ rows }) =>
@@ -389,7 +449,8 @@ function sameAccess(before, after) {
 const sameCommit = (a, b) =>
   a.rev === b.rev && Buffer.from(a.data).equals(Buffer.from(b.data))
 
-async function writers(reader, signal, removed = new Set()) {
+// `removed` gets who has lost write access, each with the revision of that.
+async function writers(reader, signal, removed = new Map()) {
   const active = new Set()
   const cursors = new Set()
   const { repoWrite, repoRemoved } = lexicons.com.atproto.space.defs
@@ -406,7 +467,7 @@ async function writers(reader, signal, removed = new Set()) {
         removed.delete(entry.repo)
       } else if (repoRemoved.isTypeOf(entry)) {
         active.delete(entry.repo)
-        removed.add(entry.repo)
+        removed.set(entry.repo, entry.spaceRev)
       } else throw Error('Invalid writer entry')
     }
     cursor = body.cursor
@@ -419,16 +480,69 @@ async function writers(reader, signal, removed = new Set()) {
   return [...active]
 }
 
+const ended = (signal) =>
+  new Promise((resolve) => {
+    if (signal.aborted) resolve()
+    else signal.addEventListener('abort', resolve, { once: true })
+  })
+// A former writer's server may be gone for good, and nobody should wait long to find out. So
+// each one gets a small question while the active writers load. Nothing of the answers is
+// used, and no records arrive that could take somebody's place.
+// Three seconds are enough for a server with 150 ms each way, a lookup and one lost packet.
+// If the reader's own connection is slow, the active writers take longer too, and the
+// questions get that time and a little more.
+/**
+ * Starts to ask. The function that it returns ends that, and says who has answered, and who
+ * refused because of too many requests.
+ */
+function whoAnswers(reader, repos, signal) {
+  const answered = new Set()
+  const refused = new Map()
+  if (!repos.length) return async () => ({ answered, refused })
+  const waiting = [...repos]
+  const over = new AbortController()
+  const asking = AbortSignal.any([signal, over.signal])
+  async function ask() {
+    while (waiting.length && !asking.aborted) {
+      const repo = waiting.shift()
+      try {
+        await reader.getLatestCommit({ repo, signal: asking })
+        if (!asking.aborted) answered.add(repo)
+      } catch (error) {
+        const limit = !asking.aborted && tooMany(error)
+        if (limit) refused.set(repo, limit)
+      }
+    }
+  }
+  const asked = Promise.all(Array.from({ length: 8 }, ask))
+  const usual = ended(allow(3000))
+  return async () => {
+    const late = Promise.all([usual, ended(allow(250))])
+    await Promise.race([asked, late, ended(signal)])
+    over.abort()
+    signal.throwIfAborted()
+    return { answered, refused }
+  }
+}
+
 // Space and DID discovery requests use the SDK's guarded dispatcher.
 export async function connect({ agent, clientAttestationProvider }) {
   if (!agent) throw Error('An authenticated agent is required')
-  const guarded = createSafeFetch({ responseMaxSize: answerLimit })
+  // As in the library, but it can be told to stop. Otherwise a command that is done would wait
+  // about six seconds for a name server that doesn't answer.
+  const names = new dns.promises.Resolver({ timeout: 2000, tries: 2 })
+  const lookup = createResolverLookup(names)
+  const guarded = createSafeFetch({ responseMaxSize: answerLimit, lookup })
+  const close = () => {
+    names.cancel()
+    return guarded[Symbol.asyncDispose]()
+  }
   const fetch = bounded((url, options) => guarded(url, { ...options, redirect: 'error' }))
   try {
     const api = fromAgent(agent, { fetch, clientAttestationProvider })
-    return { ...api, close: () => guarded[Symbol.asyncDispose]() }
+    return { ...api, close }
   } catch (error) {
-    await guarded[Symbol.asyncDispose]()
+    await close()
     throw error
   }
 }
@@ -564,22 +678,137 @@ export function fromAgent(session, { fetch, ...rest }) {
       await admin.removeMembers([member])
       return member
     }
+    function asOwner() {
+      if (did !== owner) throw Error("Only the Space's owner can do this")
+      if (agent.did !== did) throw denied('Account changed')
+    }
+    // Before somebody gets write access: the members, and what becomes readable by that, see
+    // `past`. The list of who has shared loads beside the owner's records, so this takes about
+    // as long as members(). After that, everything here has three seconds together. A list that
+    // takes longer is as good as none.
+    async function membersAnd(person) {
+      asOwner()
+      const signal = AbortSignal.timeout(60000)
+      const load = repoLoader()
+      const removed = new Map()
+      let listing
+      const { reader, members, authority } = await access(
+        true,
+        signal,
+        (reader, ...rest) => {
+          listing ??= writers(reader, signal, removed).catch(() => undefined)
+          return load(reader, ...rest)
+        },
+      )
+      const { rows } = authority
+      const limit = delay(3000, undefined, { ref: false })
+      const inTime = (work) => Promise.race([work, limit]).catch(() => undefined)
+      const listed = await inTime(listing)
+      const active = listed?.includes(owner) ? listed : undefined
+      let found = past(space, { rows, active, removed }, person)
+      // Only the person's own server knows what they have taken back since.
+      const asking = new AbortController()
+      const options = { repo: person, signal: AbortSignal.any([signal, asking.signal]) }
+      if (found === 'kept') {
+        // That is hidden too if the person has taken back the agreement.
+        const asked = reader.getRecord(agreement, agreementKey, options).then(
+          () => 'kept',
+          (error) => (error?.error === 'RecordNotFound' ? 'hidden' : 'unknown'),
+        )
+        found = (await inTime(asked)) ?? 'unknown'
+      }
+      if (found === 'hidden') {
+        // Without an answer, something may be left.
+        const left = reader.listRecords({ ...few, ...options }).then(
+          ({ body: { records } }) => records.length >= few.limit || records.some(isShare),
+          (error) => error?.error !== 'RepoNotFound',
+        )
+        if ((await inTime(left)) === false) found = undefined
+      }
+      asking.abort()
+      asOwner()
+      // As in roster().
+      verified = new Map([[owner, authority]])
+      return { members, past: found }
+    }
+    // Who can share here now, who has shared, who no longer can, and the owner's own records
+    // with the notes. It asks only the owner's server. Without a usable list of who shared,
+    // `active` is undefined.
+    async function standing() {
+      asOwner()
+      const signal = AbortSignal.timeout(60000)
+      const { reader, members, authority } = await access(false, signal)
+      const removed = new Map()
+      let active
+      try {
+        active = new Set(await writers(reader, signal, removed))
+        if (!active.has(owner)) throw Error('Invalid authority')
+      } catch {
+        // Nobody may stay a member because of this, so whoever asks has to do without it.
+        active = undefined
+      }
+      asOwner()
+      // As in roster(), for a preview that reads the Space right after this.
+      verified = new Map([[owner, authority]])
+      return { members, active, removed, rows: authority.rows }
+    }
+    /**
+     * What to store so that everything by this person that is there now stays readable, or the
+     * reason why that can't be. `held` are the owner's own records. This writes nothing.
+     */
+    async function keepable(person, held) {
+      asOwner()
+      const reader = client()
+      await register(reader, { signal: AbortSignal.timeout(15000) })
+      let state
+      try {
+        // From here on, only the person's own server can be the reason.
+        state = await repoLoader()(reader, person, allow(20000))
+      } catch (error) {
+        asOwner()
+        if (error?.error === 'RepoNotFound') return { reason: 'no-agreement' }
+        const large = overLimit.has(error) || overAnswerLimit(error)
+        return { reason: large ? 'too-large' : 'unreadable' }
+      }
+      if (!agreedIn(space, state.rows)) return { reason: 'no-agreement' }
+      const rows = await listRows(space, person, state.rows)
+      return leavesRoom(held, rows) ? { rows } : { reason: 'too-large' }
+    }
+    // One after the other, since the last one, the note, gives the others their meaning. Each
+    // is a write of its own, because two parts can be too large for one. After an error it
+    // isn't known whether that one is there. While the person can share, none has an effect.
+    async function store(rows) {
+      for (const { rkey, record } of rows) {
+        asOwner()
+        const cid = (await cidForLex(record)).toString()
+        const signal = AbortSignal.timeout(60000)
+        const { body } = await client().putRecord(record, rkey, { signal })
+        if (body.cid?.toString() !== cid) throw Error('The server stored another record')
+      }
+    }
     // Only use the authority's authenticated repo, never a claimed author
     // from conversation content. The PDS maintains these reserved records.
-    async function access(readOnly, signal, load = repoLoader()) {
+    // With `last`, the commit and the members of an earlier look, there is no `authority` in
+    // the result if that is still the commit. Everything else is the same.
+    async function access(readOnly, signal, load = repoLoader(), last = undefined) {
       if (agent.did !== did) throw denied('Account changed')
       const reader = client()
       await register(reader, { signal })
-      const authority = await authorityOf(load, reader, signal)
-      const members = membersIn(authority)
+      const now =
+        last && (await reader.getLatestCommit({ repo: owner, signal })).body.commit
+      const same = last && sameCommit(now, last.commit)
+      const authority = same ? undefined : await authorityOf(load, reader, signal)
+      const members = same ? structuredClone(last.members) : membersIn(authority)
       const self = members.find((m) => m.did === did)
-      if (!self?.read || (!readOnly && !self.write))
-        throw self?.read
-          ? Error('Writer access required')
-          : denied(readOnly ? 'Project access denied' : 'Writer access required')
+      if (!self?.read || (!readOnly && !self.write)) {
+        if (self?.read) throw Error('Writer access required')
+        const error = denied(readOnly ? 'Project access denied' : 'Writer access required')
+        withoutAccess.add(error)
+        throw error
+      }
       signal.throwIfAborted()
       if (agent.did !== did) throw denied('Account changed')
-      if (owner === did) held = authority.rows
+      if (authority && owner === did) held = authority.rows
       return { reader, members, authority }
     }
     // The members and the policy are in there, so without it nobody can read anything.
@@ -643,6 +872,11 @@ export function fromAgent(session, { fetch, ...rest }) {
       signal.throwIfAborted()
       return fresh
     }
+    // For whoever still has long work to do with a read. It fails if the account may no
+    // longer read, or if the members or the choices aren't those of the read.
+    const rechecking = (confirm) => async () => {
+      await confirm(allow(15000))
+    }
     // A Space that stopped, because the owner's records are too large to read. Only the owner
     // gets this view, and only to delete, so nothing else may rest on it. Members, policy and
     // choices come from the owner's own server, which nothing checks against a commit.
@@ -663,6 +897,7 @@ export function fromAgent(session, { fetch, ...rest }) {
       )
       carry.clear()
       for (const [repo, state] of states) carry.set(repo, state)
+      const visible = states
       const excluded = [{ repo: owner, reason: 'too-large' }, ...missing]
       const result = {
         ...{
@@ -674,14 +909,17 @@ export function fromAgent(session, { fetch, ...rest }) {
         ...{ excluded, omitted: excluded.length, unavailable: excluded.length },
       }
       const writer = await confirm(signal)
-      return { result, writer, members, confirm, room: limits, swappable: () => false }
+      const more = { visible, room: limits, swappable: () => false }
+      return { result, writer, members, confirm, ...more }
     }
+    // Without the notes about former writers, because this view shows nothing by them.
     async function governingRecords(reader, signal) {
+      const names = [...governing].filter((name) => name !== formerNote)
       const latest = async () =>
         (await reader.getLatestCommit({ repo: owner, signal })).body.commit
       const commit = await latest()
       const rows = new Map()
-      for await (const { ref: at, value } of api.ownPages([...governing])) {
+      for await (const { ref: at, value } of api.ownPages(names)) {
         signal.throwIfAborted()
         const { collection, rkey, cid } = at
         rows.set(rowPath(at), { collection, rkey, cid, record: value })
@@ -724,15 +962,53 @@ export function fromAgent(session, { fetch, ...rest }) {
       return { states, missing: [...failed.values()] }
     }
     const writable = (members) => new Set(members.filter((m) => m.write).map((m) => m.did))
+    // The owner's notes about former writers, which only this type of Space has.
+    const notesIn = (authority) =>
+      ref.spaceType === namespace ? notesOf(space, authority.rows) : new Map()
+    // Of whom a verified copy may be kept: whoever can write, and whoever could once, as long
+    // as the owner lets readers see what they shared then.
+    function storable(members, authority) {
+      const repos = writable(members)
+      for (const [person, { shown }] of notesIn(authority)) if (shown) repos.add(person)
+      return repos
+    }
+    // Changes with every note. An open page asks for it, since the members stay the same.
+    function notesOfRead(authority) {
+      const rows = [...authority.rows.values()].filter((r) => r.collection === formerNote)
+      if (!rows.length || ref.spaceType !== namespace) return
+      const names = rows.map((row) => rowPath(row) + ' ' + row.cid).sort()
+      return createHash('sha256').update(names.join('\n')).digest('hex')
+    }
     const recall = cache && ((repo) => cache.recall(cached, repo))
-    // The roster read uses the same verified state as a full read.
-    async function roster() {
+    // The owner's archive as members() has just verified it, for the next read alone. That
+    // read still gets its own credential, and loads the archive if its commit has changed.
+    let verified
+    /**
+     * The roster read uses the same verified state as a full read. Whoever asks again and
+     * again can `keep` the commit and the members, and give them back as the `last` ones.
+     * @param {{ last?: Look, keep?: (last: Look) => void }} [options]
+     * `notes` changes with what the owner notes about former writers, if there is any.
+     * @typedef {{ commit: { rev: string, data: Uint8Array }, notes?: string,
+     *   members: { did: string, read: boolean, write: boolean }[] }} Look
+     */
+    async function roster({ last, keep } = {}) {
       const started = cache?.generation()
       try {
-        const signal = AbortSignal.timeout(60000)
-        const { members, authority } = await access(true, signal, repoLoader(recall))
+        const signal = allow(60000)
+        const load = repoLoader(recall)
+        const { members, authority } = await access(true, signal, load, last)
+        if (!authority) {
+          keep?.(last)
+          return members
+        }
+        const { rev, data } = authority.commit
+        const notes = notesOfRead(authority)
+        keep?.({
+          ...{ commit: { rev, data }, members: structuredClone(members) },
+          ...(notes && { notes }),
+        })
         if (cache) {
-          const writers = writable(members)
+          const writers = storable(members, authority)
           const entry = cache.get(cached)
           const repos = new Map(
             [...(entry?.repos ?? [])].filter(([repo]) => writers.has(repo)),
@@ -741,6 +1017,7 @@ export function fromAgent(session, { fetch, ...rest }) {
           repos.set(owner, authority)
           cache.set(cached, { projection, repos }, writers, started)
         }
+        verified = new Map([[owner, authority]])
         return members
       } catch (error) {
         if (denials.has(error)) cache?.forget(cached)
@@ -753,13 +1030,8 @@ export function fromAgent(session, { fetch, ...rest }) {
       const entry = cache?.get(cached)
       try {
         const known = async (repo) => carry.get(repo) ?? (await recall?.(repo))
-        const { projection, ...rest } = await read(known, carry, entry, options)
-        cache?.set(
-          cached,
-          { repos: new Map(carry), projection },
-          writable(rest.members),
-          started,
-        )
+        const { projection, stored, ...rest } = await read(known, carry, entry, options)
+        cache?.set(cached, { repos: new Map(carry), projection }, stored, started)
         return rest
       } catch (error) {
         if (denials.has(error)) cache?.forget(cached)
@@ -774,43 +1046,73 @@ export function fromAgent(session, { fetch, ...rest }) {
     // delete, its own may be too large for a view, and that is why it deletes.
     async function read(known, carry, entry, options) {
       const { writing = false, extra = [], probe, partial = false, own = false } = options
-      const { deleting = false } = options
+      // What goes along with `extra` and is no part of the project's records.
+      const { deleting = false, beside = [] } = options
       const controller = new AbortController()
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
+      const signal = AbortSignal.any([controller.signal, allow(60000)])
       // Leave time to finish when some writers' servers do not answer.
-      const waiting = AbortSignal.timeout(45000)
+      const waiting = allow(45000)
       try {
         const required = new Set(writing && !deleting ? [owner, did] : [owner])
         const budget = readBudget(required)
-        const load = repoLoader(known, budget)
-        const { reader, members, authority } = await access(!writing, signal, load)
+        const load = repoLoader(known, budget, verified)
+        verified = undefined
+        // Whoever may only read now can still delete what they shared before.
+        const readOnly = !writing || deleting
+        const { reader, members, authority } = await access(readOnly, signal, load)
         // Only now, because the Space has stopped only if the owner's records alone are too
         // large, without what is about to be shared.
-        for (const { value } of extra) budget.add(did, 1, recordBytes(value))
+        for (const { value } of [...extra, ...beside])
+          budget.add(did, 1, recordBytes(value))
         const permitted = writable(members)
-        const removed = new Set()
+        const removed = new Map()
         const repos = await writers(reader, signal, removed)
         if (!repos.includes(owner) || repos.some((repo) => !permitted.has(repo)))
           throw conflict('Writer roster changed')
         const states = new Map([[owner, authority]])
         const limits = new Map()
+        // Former writers: those that the server names, and those that the owner noted, because
+        // a server may forget a removal. Without a list, nobody asks their server.
+        const notes = notesIn(authority)
+        const former = new Set([...removed.keys(), ...notes.keys()])
+        for (const repo of [...repos, ...(permitted.has(did) ? [did] : [])])
+          former.delete(repo)
+        const lists = new Map()
+        for (const repo of former) {
+          const list =
+            notes.has(repo) && (await listOf(space, notes.get(repo), authority.rows))
+          if (list) lists.set(repo, list)
+        }
+        // This account's own goes first, and then whoever has the least.
+        const listed = (repo) => notes.get(repo).total
+        const first = (a, b) =>
+          (b === did) - (a === did) || listed(a) - listed(b) || (a < b ? -1 : 1)
+        const queue = [...lists.keys()].sort(first)
+        // It had at least this many, so it can't fit. Most likely it still has them.
+        const fits = (repo) => listed(repo) <= budget.room(repo).records
+        // Whose server answers at all shows while the active writers load.
+        const answering = whoAnswers(reader, queue.filter(fits), signal)
         // The Space's server lists an account when it hears of a write by it, and again
         // only at the next one if the account couldn't write in between. Until then its
         // records look withdrawn to it. Someone who never wrote has none to miss.
         let unlisted
-        const patience = () =>
-          AbortSignal.any([signal, waiting, AbortSignal.timeout(20000)])
+        // Whether its own server has anything that it shared. Undefined without an answer.
+        let shared = false
+        const patience = () => AbortSignal.any([signal, waiting, allow(20000)])
         if (permitted.has(did) && !repos.includes(did)) {
           try {
-            const one = { repo: did, limit: 1, excludeValues: true }
-            const { body } = await reader.listRecords({ ...one, signal: patience() })
+            const { body } = await reader.listRecords({ ...few, signal: patience() })
+            shared = body.records.some(isShare)
             // What this read is for gets the account listed again, so take it as listed.
             // The write may continue what is there, and must not send it a second time.
-            if (body.records.length && own) repos.push(did)
+            const known = { rows: authority.rows, removed, members }
+            const next = own || (counting && confirmed === idOf(space, known, did))
+            if (body.records.length && next) repos.push(did)
             else if (body.records.length) unlisted = 'unlisted'
           } catch (error) {
             signal.throwIfAborted()
             unlisted = 'unavailable'
+            shared = error?.error === 'RepoNotFound' ? false : undefined
             const limit = tooMany(error)
             if (limit && !partial) throw error
             if (limit) limits.set(did, limit)
@@ -820,8 +1122,9 @@ export function fromAgent(session, { fetch, ...rest }) {
         const others = repos
           .filter((repo) => repo !== owner)
           .sort((a, b) => (b === did) - (a === did))
-        async function include(repo) {
-          const limited = required.has(repo) ? signal : patience()
+        // A former writer has a time limit of their own, and never fails the read.
+        async function include(repo, former = undefined) {
+          const limited = former ?? (required.has(repo) ? signal : patience())
           try {
             const state = await load(reader, repo, limited)
             if (!budget.dropped.has(repo)) states.set(repo, state)
@@ -833,7 +1136,7 @@ export function fromAgent(session, { fetch, ...rest }) {
             // Without its own records, an app could take them for withdrawn. A limit
             // can hit one read and not the next, which would seem to confirm that.
             // Only a caller that just shows the answer to a person asks for the rest.
-            if (limit && repo === did && !partial) throw error
+            if (limit && repo === did && !partial && !former) throw error
             if (limit) limits.set(repo, limit)
             if (overAnswerLimit(error)) budget.drop(repo)
             else budget.release(repo)
@@ -841,13 +1144,55 @@ export function fromAgent(session, { fetch, ...rest }) {
           for (const id of budget.dropped.keys()) states.delete(id)
         }
         for (let i = 0; i < others.length; i += 4)
-          await Promise.all(others.slice(i, i + 4).map(include))
+          await Promise.all(others.slice(i, i + 4).map((repo) => include(repo)))
         for (const repo of budget.again()) await include(repo)
+        // What the active writers leave, before anybody who can't write any more takes some.
+        const [room, swappable] = [budget.room(did), budget.swappable(did)]
+        if (lists.size) {
+          budget.settle()
+          const { answered, refused } = await answering()
+          for (const [repo, limit] of refused) limits.set(repo, limit)
+          const all = AbortSignal.any([signal, waiting, allow(15000)])
+          const includeFormer = async (repo) => {
+            if (all.aborted) return
+            if (!fits(repo)) budget.drop(repo, { records: listed(repo), bytes: 0 })
+            else if (answered.has(repo))
+              await include(repo, AbortSignal.any([all, allow(10000)]))
+          }
+          for (let i = 0; i < queue.length; i += 4)
+            await Promise.all(queue.slice(i, i + 4).map(includeFormer))
+          for (const repo of budget.again()) await includeFormer(repo)
+        }
+        // What readers see of each writer. Only these rows go any further. The whole
+        // repositories stay behind for the next check against their commits.
+        const visible = new Map()
+        const unread = []
+        for (const [repo, state] of states) if (!former.has(repo)) visible.set(repo, state)
+        for (const [repo, list] of lists) {
+          const state = states.get(repo)
+          const rows = state && (await shownRows(space, list, state.rows))
+          if (rows) visible.set(repo, { rows })
+          if (!state) unread.push(repo)
+        }
+        const kept = [...lists.keys()].filter((repo) => visible.has(repo)).sort()
+        // Some of them may write again, and haven't since.
+        const again = [...kept, ...unread].filter((repo) => permitted.has(repo)).sort()
+        const of = {
+          accounts: kept,
+          unread: unread.sort(),
+          ...(again.length && { writing: again }),
+          ...(unread.includes(did) && { own: did }),
+        }
+        const silent = silentWriters({ kept: of })
+        const hidden = [...former]
+          .filter((repo) => !visible.has(repo) && !unread.includes(repo))
+          .sort()
         carry.clear()
         for (const [repo, state] of states) carry.set(repo, state)
         // The account itself comes first, because an app has to know if that is missing.
-        const missing = [...new Set([did, ...repos])]
-          .filter((repo) => (repos.includes(repo) ? !states.has(repo) : unlisted))
+        const expected = [...repos, ...unread]
+        const missing = [...new Set([did, ...expected])]
+          .filter((repo) => (expected.includes(repo) ? !states.has(repo) : unlisted))
           .map((repo) => ({
             repo,
             ...(budget.dropped.has(repo)
@@ -857,11 +1202,12 @@ export function fromAgent(session, { fetch, ...rest }) {
                 : { reason: repo === did ? (unlisted ?? 'unavailable') : 'unavailable' }),
           }))
         // Diagnostics never add unlisted records to the shared history.
-        let ownRows = [...(states.get(did)?.rows.values() ?? [])]
+        let ownRows = [...(visible.get(did)?.rows.values() ?? [])]
         async function* allRecords() {
-          for (const repo of repos)
-            for (const row of states.get(repo)?.rows.values() ?? []) {
+          for (const repo of [...repos, ...kept])
+            for (const row of visible.get(repo)?.rows.values() ?? []) {
               if (!collections.includes(row.collection)) continue
+              if (due()) await turn()
               row.valid ??= reader.collectionSchema(row.collection).matches(row.record)
               yield { ...row, repo }
             }
@@ -873,12 +1219,13 @@ export function fromAgent(session, { fetch, ...rest }) {
               cid: await cidForLex(row.value),
             }
         }
-        const version = JSON.stringify(
+        const commits = (repos) =>
           repos.map((repo) => {
             const commit = states.get(repo)?.commit
             return [repo, commit && [commit.rev, Buffer.from(commit.data).toString('hex')]]
-          }),
-        )
+          })
+        // The same commit shows less of somebody who can't write any more.
+        const version = JSON.stringify([commits(repos), commits(kept)])
         let projection = extra.length ? undefined : entry?.projection
         if (projection?.version !== version)
           projection = {
@@ -890,6 +1237,17 @@ export function fromAgent(session, { fetch, ...rest }) {
           }
         // Callers own their result. The kept copy must not change under them.
         const result = cache ? structuredClone(projection.result) : projection.result
+        // Whoever can write and isn't listed has no records, unless that look said otherwise.
+        if (asksToAgree)
+          result.agreement = states.has(did)
+            ? agreementState(states.get(did).rows)
+            : permitted.has(did) && !repos.includes(did) && !unlisted
+              ? 'needed'
+              : 'unknown'
+        // Only for this account: whether its next write brings back what is hidden now.
+        const about = { reader, members, authority, removed }
+        const returning = await comingBack(about, shared, signal, known)
+        if (returning) result.returning = returning
         // Records that anybody shared are read with a mapping, and with the offer of the
         // app that shared them. Those are records too. Without their writer, words by
         // everybody are missing.
@@ -906,22 +1264,27 @@ export function fromAgent(session, { fetch, ...rest }) {
         }
         if (missing.length) {
           result.unavailable = missing.length
-          result.omitted = (result.omitted ?? 0) + missing.length
+          const now = missing
+            .map(({ repo }) => repo)
+            .filter((repo) => !silent.includes(repo))
+          if (now.length) result.omitted = (result.omitted ?? 0) + now.length
           result.excluded = [...missing, ...(result.excluded ?? [])]
           if (limits.has(did)) result.ownLimit = did
-          Object.assign(result, depending(missing.map(({ repo }) => repo)))
+          if (now.length) Object.assign(result, depending(now))
         }
-        // Whoever shared something and lost write access, until a new write by them. That
-        // lasts, so it isn't part of what is missing for now. The server tells everyone who
-        // reads which accounts these are, but only the owner decided it.
-        if (permitted.has(did)) removed.delete(did)
-        if (removed.size)
+        // Whoever shared something and lost write access, until a new write by them, if nothing
+        // of it is shown. That lasts, so it isn't part of what is missing for now. The server
+        // tells everyone who reads which accounts these are, but only the owner decided it.
+        if (hidden.length)
           result.former = {
-            total: removed.size,
-            ...(removed.has(did) && { own: true }),
-            ...depending([...removed]),
-            ...(owner === did && { accounts: [...removed].sort() }),
+            total: hidden.length,
+            ...(hidden.includes(did) && { own: true }),
+            ...depending(hidden),
+            ...(owner === did && { accounts: hidden }),
           }
+        // Those of whom something is shown, and those who can't be read now.
+        if (kept.length || unread.length)
+          result.kept = { ...of, ...(silent.length && depending(silent)) }
         if (extra.length) projection = entry?.projection
         const confirm = confirming(authority, (fresh, signal) =>
           authorityOf(
@@ -932,7 +1295,7 @@ export function fromAgent(session, { fetch, ...rest }) {
         )
         if (probe) {
           const listed = repos.includes(did)
-          let readable = states.has(did)
+          let readable = visible.has(did)
           if (!listed && permitted.has(did)) {
             try {
               ownRows = [...(await load(reader, did, signal)).rows.values()]
@@ -956,11 +1319,18 @@ export function fromAgent(session, { fetch, ...rest }) {
           }
         }
         const writer = await confirm(signal)
-        const room = budget.room(did)
-        const swappable = (use) => budget.swappable(did, use)
         // Where the log of this account's repository stood at this read.
         const position = states.get(did)?.commit.rev
-        const more = { projection, room, swappable, position }
+        const [stored, noted] = [storable(members, authority), notesOfRead(authority)]
+        const more = {
+          projection,
+          stored,
+          visible,
+          notes: noted,
+          room,
+          swappable,
+          position,
+        }
         return { result, writer, members, confirm, ...more }
       } catch (error) {
         // Before a write, only the owner and this account can't be left out.
@@ -973,11 +1343,11 @@ export function fromAgent(session, { fetch, ...rest }) {
     // Collection discovery and record validation use exactly the same verified
     // commit per writer. Only local code can request rows. Do not expose cache
     // references to callbacks or let them choose a network destination.
-    function selection(carry) {
+    function selection(visible) {
       return (names) => {
         const selected = new Set(names)
         const rows = []
-        for (const [repo, state] of carry) {
+        for (const [repo, state] of visible) {
           for (const { collection, rkey, record, cid } of state.rows.values()) {
             if (selected.has(collection))
               rows.push({
@@ -1017,10 +1387,15 @@ export function fromAgent(session, { fetch, ...rest }) {
     async function snapshot(probe = undefined, { own } = {}) {
       return (await retrying((carry) => scan(carry, { probe, own }))).result
     }
-    async function publish(input, allowed) {
+    // With `agrees`, the person has just agreed to the text in agreement.mjs, and the records
+    // for that go along if they aren't there. Without it, an account that has to agree is refused.
+    // `returns` is the ID of a return whose text the person has read, see `comingBack`.
+    async function publish(input, allowed, { agrees = false, returns } = {}) {
       const rows = structuredClone(input)
-      if (!Array.isArray(rows) || !rows.length || rows.length > 200)
-        throw Error('Expected 1–200 new records')
+      const most = agrees ? 198 : 200
+      if (!Array.isArray(rows) || !rows.length || rows.length > most)
+        throw Error(`Expected 1–${most} new records`)
+      const createdAt = new Date().toISOString()
       const keys = new Set()
       for (const row of rows) {
         if (
@@ -1037,14 +1412,19 @@ export function fromAgent(session, { fetch, ...rest }) {
       try {
         await retrying(async (carry) => {
           operation = undefined
-          const view = await scan(carry, { writing: true, own: true, extra: rows })
+          // Too many by a record or two if the agreement is there already.
+          const beside = agrees ? agreeing(space, {}, createdAt) : []
+          const options = { writing: true, own: true, extra: rows, beside }
+          const view = await scan(carry, options)
           const { result: projected, members, writer, confirm, position } = view
+          requireConfirmed(projected.returning, returns)
           requireRoom(rows)
           requireUsable(projected, rows)
+          const consent = await consentFor(projected, agrees, createdAt)
           // Use a newly authorized client after potentially long validation.
           // The caller can bind consent to this exact set of recipients.
           if (allowed !== undefined && (await allowed(members, projected)) !== true)
-            throw Error('Publication was not approved')
+            throw new NotApproved()
           operation = 'confirm'
           const approved =
             allowed === undefined ? writer : await confirm(AbortSignal.timeout(60000))
@@ -1053,17 +1433,123 @@ export function fromAgent(session, { fetch, ...rest }) {
           const { value, ...last } = rows.at(-1)
           const cid = (await cidForLex(value)).toString()
           // All of them are written, or none.
-          await createOnce(approved, { ...last, repo: did, cid, position }, () =>
-            approved.applyWrites((op) =>
-              rows.map(({ value, rkey }) => op.create(value, { rkey })),
-            ),
-          )
+          try {
+            await createOnce(approved, { ...last, repo: did, cid, position }, () =>
+              approved.applyWrites((op) => [
+                ...creating(consent),
+                ...rows.map(({ value, rkey }) => op.create(value, { rkey })),
+              ]),
+            )
+          } catch (error) {
+            // Another device agreed in between, and the server refused everything.
+            if (!answered(error) || mayHaveWritten(error) || !(await isThere(consent)))
+              throw error
+            throw conflict('Agreed on another device meanwhile. Retry.')
+          }
         })
       } catch (error) {
         const stage = operation ?? (conflicts.has(error) ? 'confirm' : undefined)
         if (stage && error instanceof Error) operations.set(error, stage)
         throw error
       }
+    }
+    const asksToAgree = owner !== did && ref.spaceType === namespace
+    // Enough to see whether there is anything but the two records about the agreement.
+    const few = { repo: did, limit: 3, excludeValues: true }
+    const isShare = ({ collection }) => collection !== agreement
+    // The return whose text the person has read. Nothing is said of it any more. With
+    // `counting`, for a program that needs its own mapping or offer to write at all, the
+    // account's records count as listed from then on, as they are after that write.
+    let confirmed
+    let counting = false
+    // What this account's next write brings back, for an account that can write and that the
+    // server doesn't list as a writer. Whoever shared something is hidden then, also if no
+    // removal is known, because a server can forget it.
+    async function comingBack(about, shared, signal, known = undefined) {
+      if (shared === false) return
+      const { reader, members, authority, removed } = about
+      const unknown = { state: 'unknown' }
+      if (shared === undefined) return unknown
+      const id = idOf(space, { rows: authority.rows, removed, members }, did)
+      const back = id === confirmed ? undefined : { state: 'hidden', id }
+      const found = noteAbout(space, authority.rows, did)
+      const note = found?.shown
+      if (!back || (found && !note) || (!found && removed.has(did))) return back
+      try {
+        if (!note) {
+          const { body } = await reader.getLatestCommit({ repo: did, signal })
+          return justWritten(body.commit.rev) ? undefined : back
+        }
+        // Nothing comes back if readers see all of it now. A note can be older than something.
+        const { rows } = await repoLoader(known)(reader, did, signal)
+        const list = await listOf(space, note, authority.rows)
+        const shown = list && (await shownRows(space, list, rows))
+        const seen = ([path, row]) => !isShare(row) || shown?.has(path)
+        return [...rows].every(seen) ? undefined : back
+      } catch (error) {
+        signal.throwIfAborted()
+        return overLimit.has(error) || overAnswerLimit(error) ? back : unknown
+      }
+    }
+    // The same without reading the records of anybody else.
+    async function returning(signal = AbortSignal.timeout(30000)) {
+      if (did === owner) return
+      const { reader, members, authority } = await access(true, signal, repoLoader(recall))
+      const removed = new Map()
+      const listed = await writers(reader, signal, removed)
+      if (!writable(members).has(did) || listed.includes(did)) return
+      const shared = await reader.listRecords({ ...few, signal }).then(
+        ({ body }) => body.records.some(isShare),
+        (error) => (error?.error === 'RepoNotFound' ? false : undefined),
+      )
+      return comingBack({ reader, members, authority, removed }, shared, signal)
+    }
+    // One of this account's own records about its agreement, from its own server.
+    async function ownConsent(reader, rkey, signal) {
+      try {
+        const { body } = await reader.getRecord(agreement, rkey, { repo: did, signal })
+        return body.value
+      } catch (error) {
+        if (!['RecordNotFound', 'RepoNotFound'].includes(error?.error)) throw error
+      }
+    }
+    // Whether this account agreed, by its own server alone. A read of the Space says the same,
+    // if it has this account's records.
+    async function ownAgreement(signal = AbortSignal.timeout(15000)) {
+      if (!asksToAgree) return { state: 'not-asked' }
+      const reader = client()
+      const [value, asked] = await Promise.all(
+        [agreementKey, askedKey].map((rkey) => ownConsent(reader, rkey, signal)),
+      )
+      let state = value ? 'agreed' : 'needed'
+      if (!value && !asked) {
+        const one = { repo: did, limit: 1, excludeValues: true, signal }
+        const some = await reader.listRecords(one).catch((error) => {
+          if (error?.error !== 'RepoNotFound') throw error
+        })
+        if (some?.body.records.length) state = 'before'
+      }
+      if (agent.did !== did) throw denied('Account changed')
+      return { state, value, asked: !!asked }
+    }
+    // What to write with a share, so that this account has agreed. The one place that keeps
+    // it from sharing without that, whichever command, app or program asks.
+    async function consentFor({ agreement: found }, agrees, createdAt) {
+      const known = found === 'unknown' || agrees ? await ownAgreement() : { state: found }
+      if (!agrees && known.state === 'needed') throw new AgreementNeeded(space)
+      const missing = agrees && ['needed', 'before'].includes(known.state)
+      return missing ? agreeing(space, known, createdAt) : []
+    }
+    // The library's own way takes only what every Space of this type has.
+    const creating = (rows) => {
+      const { create } = lexicons.com.atproto.space.applyWrites
+      return rows.map((row) => create.$build(row))
+    }
+    async function isThere(consent) {
+      const signal = AbortSignal.timeout(15000)
+      for (const { rkey } of consent)
+        if (await ownConsent(client(), rkey, signal)) return true
+      return false
     }
     // The full read that this command has just made, for one write. It has to hold this
     // account's own records, which only a read for a write insists on. A review of a
@@ -1080,20 +1566,53 @@ export function fromAgent(session, { fetch, ...rest }) {
       return view.result.excluded?.some(own) ? undefined : view
     }
     // Check a review of one's own write against that read or a new one, just before it.
-    async function approved(allowed, { deleting = false, adding = [] } = {}) {
+    async function approved(allowed, { deleting = false, adding = [], shares } = {}) {
       const { result, members, confirm, select, position } =
         justRead(deleting) ??
-        (await retrying(async (carry) => ({
-          ...(await scan(carry, { writing: true, deleting, alone: deleting })),
-          select: selection(carry),
-        })))
+        (await retrying(async (carry) => {
+          const found = await scan(carry, { writing: true, deleting, alone: deleting })
+          return { ...found, select: selection(found.visible) }
+        }))
+      requireConfirmed(result.returning)
+      if (shares) await consentFor(result, false)
       if (adding.length) requireRoom(adding)
       if (
-        !members.some((member) => member.did === did && member.write) ||
+        !members.some((m) => m.did === did && (m.write || (deleting && m.read))) ||
         (await allowed(members, result, select)) !== true
       )
         throw Error('Publication was not approved')
       return { writer: await confirm(AbortSignal.timeout(60000)), position }
+    }
+    // For an account that was told that it has no access. Ask once more, and look up anew
+    // where the Space's server is, because an old address can say no as well. Any other
+    // answer than a clear no proves nothing. The client can then reach only the account's
+    // own server, which needs no credential for the account's own records.
+    async function stillWithoutAccess() {
+      const reader = client()
+      try {
+        await authorize(reader, { signal: AbortSignal.timeout(15000), renew: true })
+      } catch (error) {
+        if (agent.did === did && hasNoAccess(error)) return reader
+        throw error
+      }
+      throw retryable(
+        new UsageError(
+          'Access to this Space changed just now. Nothing was changed. Run the command again.',
+        ),
+      )
+    }
+    async function approvedAlone(allowed) {
+      const writer = await stillWithoutAccess()
+      if ((await allowed([], structuredClone(ownAlone), () => [])) !== true)
+        throw Error('Publication was not approved')
+      return { writer }
+    }
+    const ownAlone = {
+      withoutAccess: true,
+      snapshot: { space, records: [] },
+      revisions: new Map(),
+      gaps: [],
+      excluded: [],
     }
     // An app and its reviewed lens advance together or neither advances.
     // Disconnect only the app, leaving historical citations readable.
@@ -1151,8 +1670,10 @@ export function fromAgent(session, { fetch, ...rest }) {
       snapshot,
       async snapshotWithMembers(options = {}) {
         const { partial } = options
-        const { result, members } = await retrying((carry) => scan(carry, { partial }))
-        return { result, members }
+        const { result, members, confirm, notes } = await retrying((carry) =>
+          scan(carry, { partial }),
+        )
+        return { result, members, notes, recheck: rechecking(confirm) }
       },
       async ownerCatalog() {
         const { members, select } = await authoritySelection()
@@ -1182,7 +1703,10 @@ export function fromAgent(session, { fetch, ...rest }) {
         const cid = (await cidForLex(value)).toString()
         const kept = last || [releaseCollection, appRelease].includes(name)
         const adding = kept ? [] : [{ collection: name, rkey: key, value }]
-        const { writer, position } = await approved(allowed, { adding })
+        // Readers never see a report by somebody who can't write any more, and an app has to be
+        // able to say that it stopped.
+        const shares = name !== appReport
+        const { writer, position } = await approved(allowed, { adding, shares })
         if (releasePin) await currentRelease(writer, releasePin)
         const made = await createOnce(
           writer,
@@ -1192,6 +1716,39 @@ export function fromAgent(session, { fetch, ...rest }) {
         if (made && made.body.cid.toString() !== cid)
           throw Error('Unexpected record revision')
         return { space, repo: did, collection: name, rkey: key, cid }
+      },
+      ownAgreement,
+      // Only the agreement, for whoever shares with other sign-ins. The caller has shown the
+      // person the text. False if there is one already.
+      async agree({ returns } = {}) {
+        const signal = AbortSignal.timeout(60000)
+        const { reader } = await access(false, signal)
+        const position = await reader
+          .getLatestCommit({ repo: did, signal })
+          .then(({ body }) => body.commit.rev)
+          .catch((error) => {
+            if (error?.error !== 'RepoNotFound') throw error
+          })
+        const found = await ownAgreement(signal)
+        if (found.state === 'not-asked') throw Error('Nobody has to agree here')
+        if (found.state === 'agreed') return false
+        requireConfirmed(await returning(signal), returns)
+        const writes = agreeing(space, found, new Date().toISOString())
+        const { value, ...last } = writes.at(-1)
+        const cid = (await cidForLex(value)).toString()
+        try {
+          await createOnce(reader, { ...last, repo: did, cid, position }, () =>
+            reader.applyWrites(() => creating(writes)),
+          )
+          return true
+        } catch (error) {
+          // If this fails too, it must not hide the first error, which can say that it may be there.
+          const standing = answered(error) && (await ownAgreement().catch(() => undefined))
+          if (standing?.state === 'agreed') return false
+          if (error instanceof Error) operations.set(error, 'applyWrites')
+          // Without a clear answer, it can be there.
+          throw answered(error) ? error : afterSending(error)
+        }
       },
       // This account's records of one kind, complete and from its own server, or an
       // error. A view of the Space can lack a repository that the Space's server
@@ -1203,6 +1760,30 @@ export function fromAgent(session, { fetch, ...rest }) {
         const state = await repoLoader()(reader, did, signal)
         if (agent.did !== did) throw denied('Account changed')
         return selection(new Map([[did, state]]))([name])
+      },
+      // The same for several kinds, without asking the Space's server for access. So whoever
+      // calls this has to know what that server says. If the repository is too large to
+      // check against its commit, its records come page by page.
+      async ownRows(names) {
+        const signal = AbortSignal.timeout(60000)
+        try {
+          const state = await repoLoader()(client(), did, signal)
+          if (agent.did !== did) throw denied('Account changed')
+          return selection(new Map([[did, state]]))(names)
+        } catch (error) {
+          // An account that never shared anything here has no repository for this Space.
+          if (error?.error === 'RepoNotFound') return []
+          if (!overLimit.has(error) && !overAnswerLimit(error)) throw error
+        }
+        const rows = []
+        for await (const { ref, value } of api.ownPages(names)) rows.push({ ref, value })
+        return rows
+      },
+      // What an account without access can still have: a view without anything by others. It
+      // fails if the Space's server doesn't refuse access once more.
+      async withoutAccess() {
+        await stillWithoutAccess()
+        return { result: structuredClone(ownAlone), members: [], select: () => [] }
       },
       // What became of these keys of this account since a position of its repository. The
       // records are looked up first. So a record that arrives after that is in the log.
@@ -1305,12 +1886,17 @@ export function fromAgent(session, { fetch, ...rest }) {
       // The last write is a full one, so the caller puts first what can go first.
       // Never repeated. Only a new read shows what is left.
       // After each write, `more` gets the server's headers and can end it early. The
-      // result is how many of the keys were sent.
-      async withdraw(name, keys, allowed, more = () => true) {
+      // result is how many of the keys were sent. An account that has no access deletes only if
+      // that is so just before, too, and `allowed` gets a view without anything by others.
+      async withdraw(name, keys, allowed, more = () => true, { refused = false } = {}) {
         const own = collections.includes(name) || applicationCollection(name)
-        if (!(own || name === appReport) || !keys.length) throw Error('Invalid withdrawal')
+        const agreed = name === agreement && String(keys) === agreementKey
+        if (!(own || agreed || name === appReport) || !keys.length)
+          throw Error('Invalid withdrawal')
         const left = [...keys]
-        const { writer } = await approved(allowed, { deleting: true })
+        const { writer } = refused
+          ? await approvedAlone(allowed)
+          : await approved(allowed, { deleting: true })
         const { delete: remove } = lexicons.com.atproto.space.applyWrites
         try {
           while (left.length) {
@@ -1349,20 +1935,22 @@ export function fromAgent(session, { fetch, ...rest }) {
           const started = Date.now()
           const found = await scan(carry, { partial, alone })
           const { result, members, confirm, room, swappable, position } = found
-          const select = selection(new Map(carry))
+          const { visible, notes } = found
+          const select = selection(found.visible)
           latest = { started, result, members, confirm, position, select }
           const selected = new Map(initial)
           if (discover) {
-            for (const schema of discover(selection(carry))) add(selected, schema)
+            for (const schema of discover(select)) add(selected, schema)
           }
           const additional = []
           let invalid = 0
-          // scan replaces carry with only the listed, verified repositories
-          // of this attempt and confirms membership again before returning.
-          for (const [repo, { rows }] of carry) {
+          // Only the listed, verified repositories of this attempt, and of a former writer
+          // only what is shown. Membership was confirmed again after they were read.
+          for (const [repo, { rows }] of visible) {
             for (const { collection, rkey, record, cid } of rows.values()) {
               const schema = selected.get(collection)
               if (!schema) continue
+              if (due()) await turn()
               if (!schema.keySchema.matches(rkey) || !schema.matches(record)) {
                 invalid++
                 continue
@@ -1373,13 +1961,15 @@ export function fromAgent(session, { fetch, ...rest }) {
               })
             }
           }
-          return { result, members, additional, invalid, room, swappable, position }
+          const recheck = rechecking(confirm)
+          const more = { room, swappable, position, recheck, notes }
+          return { result, members, additional, invalid, ...more }
         })
       },
       async registration(signal) {
         if (owner === did) throw Error('Authority cannot repair itself')
         const { reader, members, authority } = await access(false, signal)
-        const removed = new Set()
+        const removed = new Map()
         const repos = await writers(reader, signal, removed)
         if (!repos.includes(owner) || agent.did !== did) throw Error('Invalid authority')
         if (repos.includes(did)) return { state: 'listed' }
@@ -1407,6 +1997,16 @@ export function fromAgent(session, { fetch, ...rest }) {
       remove,
       members: roster,
       requireRoom,
+      returning: () => returning(),
+      // For every write from here on, by whoever calls none of them with `returns`.
+      confirmReturn(id, forProgram = false) {
+        confirmed = id
+        counting = forProgram && !!id
+      },
+      standing,
+      membersAnd,
+      keepable,
+      store,
     }
     return api
   }

@@ -159,6 +159,41 @@ test('it arrived, and the source is again exactly as before: readers get that', 
   const [first, , last] = own(f)
   assert.equal(fingerprint(last), fingerprint(first))
 })
+test('the app stops right after a write was confirmed: the next run knows what readers have', async (t) => {
+  for (const version of [1, 2])
+    for (const saves of [0, 1, 2]) {
+      const f = await fixture(t)
+      await f.connect()
+      if (version === 2) {
+        await f.run('sync')
+        f.world.edit()
+      }
+      // After that write it saves its state this many times, and then the computer stops.
+      const { call, store } = f
+      let left = Infinity
+      f.call = async (args, value) => {
+        const answer = await call(args, value)
+        if (isWrite(args, args) && itemOf(value) === f.world.item) left = saves
+        return answer
+      }
+      const save = (state) => {
+        if (left-- <= 0) throw Error('power loss')
+        store.save(state)
+      }
+      f.store = { ...store, save }
+      await assert.rejects(f.run('sync'), /power loss/)
+      Object.assign(f, { call, store })
+      // Somebody undoes the edit, or makes one for which the source gives no later time.
+      if (version === 2) example(f.dir)
+      else f.world.quietEdit()
+      await f.run('sync')
+      const wanted = await f.run('inspect', f.world.selector, f.world.preset, f.world.item)
+      const times = own(f).map((r) => r.revision)
+      const at = `version ${version}, ${saves} saves`
+      assert.equal(fingerprint(own(f).at(-1)), fingerprint(wanted.record), at)
+      assert.deepEqual(times, [...new Set(times)].sort(), at)
+    }
+})
 test('a share by hand goes on from the version that stayed', async (t) => {
   for (const how of ['crossed', 'down']) {
     const prepare = (f) => (f.forgetful = true)

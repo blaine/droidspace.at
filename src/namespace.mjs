@@ -24,6 +24,11 @@ export const installationCollection = 'at.droidspace.lens.installation'
 export const appRelease = 'at.droidspace.app.release'
 export const appInstallation = 'at.droidspace.app.installation'
 export const appReport = 'at.droidspace.app.report'
+// What the owner keeps about a former writer, and what that person agreed to. See former.mjs.
+// They start with the name of the Space type, which every version reserves.
+export const formerNote = namespace + '.former'
+export const formerList = namespace + '.formerList'
+export const agreement = namespace + '.agreement'
 const reserved = [
   'at.droidspace.app',
   'com.atproto',

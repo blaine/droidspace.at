@@ -262,13 +262,18 @@ function lasting({ at, standing: { until, source } }, choice) {
 const partlyShown =
   "The latest report has a part that this version of Droidspace can't show."
 
-// Supplied rows must come from the same verified snapshot as the roster.
-export function applications(space, members, rows) {
+// Supplied rows must come from the same verified snapshot as the roster. `kept` are the
+// former writers whose records are shown. What they offered still names an app, limits what
+// it shared and explains the past, but nothing of it can run or be installed. Somebody who
+// got access again is one of them until their first new write.
+export function applications(space, members, rows, kept = []) {
   const ref = SpaceRef.parse(space)
   if (ref.spaceType !== namespace) throw Error('Expected a Droidspace project')
   const lenses = catalog(space, rows)
   const audience = hash(roster(members))
   const writers = new Set(members.filter((m) => m.write).map((m) => m.did))
+  for (const did of kept) writers.delete(did)
+  const readable = new Set([...writers, ...kept])
   const releases = new Map(),
     groups = new Map(),
     heads = new Map(),
@@ -280,7 +285,7 @@ export function applications(space, members, rows) {
   let invalid = 0
   for (const { ref: r, value: v } of rows) {
     if (r.space !== space || !cid.matches(r.cid)) continue
-    if (r.collection === appRelease && writers.has(r.repo)) {
+    if (r.collection === appRelease && readable.has(r.repo)) {
       if (offerKey(v) !== r.rkey || v.space !== space) {
         invalid++
         continue
@@ -355,6 +360,7 @@ export function applications(space, members, rows) {
     const lens = lenses.heads.get(name)
     const available =
       release &&
+      writers.has(head.publisher) &&
       release.cid === head.offer.cid &&
       release.collection === head.collection &&
       release.choices.some((c) => c.id === head.choice)
@@ -427,7 +433,7 @@ export function applications(space, members, rows) {
     })
   }
   const view = {
-    releases: [...releases.values()],
+    releases: [...releases.values()].filter((r) => writers.has(r.publisher)),
     installations: [...heads.values()],
     invalid: invalid + blocked.size + lenses.view.invalid,
   }
@@ -450,6 +456,29 @@ export function dependingOn(space, rows, writers) {
     ...(unmapped.length && { unmapped: unmapped.sort() }),
     ...(limited.length && { limited: limited.sort() }),
   }
+}
+
+/**
+ * How many apps a change of access stops, by the owner's own `rows` alone, so that nobody has
+ * to be read for it. The owner can review `again` those whose account can still write after the
+ * change, also if it gets that back only now, and not those that are `gone` with theirs. An app
+ * whose account can't write before or after isn't counted, and neither is one that the owner
+ * approved for just the people after the change.
+ * Undefined if a selection can't be followed, because it can be of an app.
+ */
+export function stopping(space, rows, before, after) {
+  if (SpaceRef.parse(space).spaceType !== namespace) return { again: 0, gone: 0 }
+  const { heads, blocked } = applications(space, [], rows)
+  if (blocked.size) return
+  const audience = hash(roster(after))
+  const writes = (members, { publisher }) =>
+    members.some((m) => m.did === publisher && m.write)
+  const stopped = [...heads.values()].filter(
+    (head) => head.enabled && head.audience !== audience,
+  )
+  const again = stopped.filter((head) => writes(after, head)).length
+  const gone = stopped.filter((head) => writes(before, head) && !writes(after, head)).length
+  return { again, gone }
 }
 
 // What a choice allows, or null if it sets no limit. Nobody can tell what a choice

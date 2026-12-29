@@ -25,9 +25,10 @@ import {
   refused,
   statusOf,
 } from '../src/dispatch.mjs'
-import { githubSync, localGithub } from '../src/github-sync.mjs'
+import { githubSync, localGithub, watching } from '../src/github-sync.mjs'
 import { loadLenses, previewLens } from '../src/lenses.mjs'
 import { given } from '../src/refusal.mjs'
+import { minding } from '../src/show-again.mjs'
 import { connect } from '../src/transport.mjs'
 
 async function input() {
@@ -50,6 +51,7 @@ const showLogin = (url, host) => {
   )
   console.error('Callback: http://' + host + '/callback\n' + url)
 }
+const stateDir = (profile) => join(dirname(profileFile(profile)), profile + '-state')
 function reviewedLenses() {
   return loadLenses().catch(() => {
     throw new UsageError(
@@ -100,26 +102,28 @@ async function main(args) {
       return localGithub(args.slice(1), store)
     const watch =
       service === 'sync' && args.length === 3 && target === '--watch' ? {} : null
-    do {
+    const pass = async () => {
       const session = await restore(profile)
       const account = await connect({ agent: session.agent })
       try {
-        const result = await githubSync(
-          watch ? ['sync'] : args.slice(1),
-          account,
-          session,
-          { store, watch },
+        const mind = minding(account, session, { stateDir: stateDir(profile) })
+        const given = watch ? ['sync'] : args.slice(1)
+        return await mind.run(() =>
+          githubSync(given, mind.account, session, { store, watch }),
         )
-        if (!watch) {
-          if (result.failed?.length) process.exitCode = 1
-          return result
-        }
-        console.log(JSON.stringify(result))
       } finally {
         await account.close()
       }
-      await delay(300_000)
-    } while (watch)
+    }
+    if (watch)
+      return watching(pass, {
+        wait: () => delay(300_000),
+        report: (result) => console.log(JSON.stringify(result)),
+        refuse,
+      })
+    const result = await pass()
+    if (result.failed?.length) process.exitCode = 1
+    return result
   }
   if (op === 'github' && service !== 'import') return github(args.slice(1))
   const source = Object.hasOwn(connectors, op) ? connectors[op] : undefined
@@ -143,7 +147,6 @@ async function main(args) {
   }
   const usage = groupHelp(args)
   if (usage) throw new UsageError(usage)
-  const file = profileFile(profile)
   const session = await restore(profile)
   const account = await connect({ agent: session.agent })
   try {
@@ -151,12 +154,17 @@ async function main(args) {
       input,
       lenses: reviewedLenses,
       cwd: local.cwd,
-      stateDir: join(dirname(file), profile + '-state'),
+      stateDir: stateDir(profile),
       resolve,
     })
   } finally {
     await account.close()
   }
+}
+function refuse(error) {
+  console.error(explain(error))
+  const reason = refused(error)
+  if (reason && !process.stdout.isTTY) console.log(JSON.stringify(reason))
 }
 try {
   const result = await main(process.argv.slice(2))
@@ -166,8 +174,6 @@ try {
       JSON.stringify(result, null, process.stdout.isTTY && !result.profile ? 2 : 0),
     )
 } catch (error) {
-  console.error(explain(error))
-  const reason = refused(error)
-  if (reason && !process.stdout.isTTY) console.log(JSON.stringify(reason))
+  refuse(error)
   process.exitCode = exitCode(error)
 }

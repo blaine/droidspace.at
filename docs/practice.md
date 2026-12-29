@@ -21,7 +21,8 @@ npm run practice -- /tmp/practice
 
 Alice owns the Space, Bob can write and Carol can read. The profiles `owner`,
 `writer` and `reader` are ready. So is `checker`, a read-only sign-in for Alice. Add others exactly as in [Space apps](apps.md),
-using a PDS address from `practice.json` to choose the person.
+using a PDS address from `practice.json` to choose the person. `logout` ends one and frees its name. It
+needs a `--profile`, and refuses `reader` and `checker`, because their folders can't sign in again.
 
 ```sh
 cd /tmp/practice
@@ -29,6 +30,11 @@ cd /tmp/practice
 ./droidspace --profile offers catalog publish < lens.json
 ./droidspace --profile reader evidence "winter timetable"
 ```
+
+**Bob has already agreed** that what Bob shares
+[can stay readable](interfaces.md#agree-that-it-can-stay-readable), so an app and its tests can
+share at once. A new account in a real Space hasn't. To see that too, add `--new-writer` when you
+start the Space. Bob then has to agree first, as in [Build an app](build-an-app.md#2-sign-in).
 
 Sign-in needs no browser here. Reviews and approvals work as they do for real.
 An app that takes the path of a `droidspace` command can use this one. The
@@ -51,7 +57,7 @@ not part of it.
 
 These commands start a practice Space that outlives the shell, add the story
 described below and stop it again. It stops by itself after a day, or after
-`--minutes`.
+`--minutes`. `--new-writer` works here too, but not together with the story, because Bob shares it.
 
 ```sh
 npm run practice:start -- /tmp/kept --readers /tmp/kept-readers \

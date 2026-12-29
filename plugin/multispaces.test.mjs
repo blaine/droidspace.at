@@ -5,6 +5,9 @@ import { cacheKey } from '../src/cache.mjs'
 import { identity } from '../src/model.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { AgreementNeeded, agreementText, terms } from '../src/agreement.mjs'
+import { HiddenReturns, withChange } from '../src/coming-back.mjs'
+import { afterSending, refusal } from '../src/refusal.mjs'
 import { SpaceStopped } from '../src/room.mjs'
 import { pairing } from './pair.ts'
 import { connections, contract, register } from './server.ts'
@@ -110,7 +113,10 @@ function fixture(
       }),
       kv: {
         get: async (id) => kv.get(id),
-        set: async (id, v) => kv.set(id, v),
+        set: async (id, v) => {
+          await hooks.save?.(id, v)
+          kv.set(id, v)
+        },
         delete: async (id) => kv.delete(id),
         list: async (prefix) => [...kv.keys()].filter((id) => id.startsWith(prefix)),
       },
@@ -161,20 +167,22 @@ function fixture(
           return t
         },
         events: {
-          list: async ({ types: [type] }) => [
-            {
-              type,
-              scope,
-              seq: {
-                'client/turn/requested': 1,
-                'turn/input/accepted': 2,
-                'item/completed': 3,
-                'turn/completed': 4,
-              }[type],
-              createdAt: Date.now() + 10000,
-              data: { status: 'completed', item: { type: 'agentMessage' } },
-            },
-          ],
+          // The request first, as when the turn starts. It has no other order.
+          list: async ({ types, afterSeq = 0 }) =>
+            [
+              'client/turn/requested',
+              'turn/input/accepted',
+              'item/completed',
+              'turn/completed',
+            ]
+              .map((type, i) => ({
+                type,
+                scope,
+                seq: i + 1,
+                createdAt: Date.now() + 10000,
+                data: { status: 'completed', item: { type: 'agentMessage' } },
+              }))
+              .filter(({ type, seq }) => types.includes(type) && seq > afterSeq),
         },
         message: async ({ threadId, seq }) => ({
           message: {
@@ -200,6 +208,12 @@ function fixture(
     },
   }
   const hooks = {}
+  // As every write does.
+  function comeBack(returns) {
+    const back = hooks.returning
+    if (back && (!back.id || back.id !== returns)) throw new HiddenReturns(back)
+    hooks.returning = undefined
+  }
   register(
     bb,
     async (c, options) => {
@@ -211,8 +225,10 @@ function fixture(
         options.registration.confirmed()
       }
       hooks.opened = (hooks.opened ?? 0) + 1
+      hooks.open?.()
       if (hooks.stopped === c.space) throw new SpaceStopped('did:web:owner.example', false)
-      const roster = [{ did: c.identifier, read: true, write: true }]
+      const roster = [{ did: c.identifier, read: true, write: !hooks.reader }]
+      roster.push(...(hooks.roster ?? []))
       if (hooks.extra) roster.push({ did: b.identifier, read: true, write: false })
       return {
         did: hooks.wrong === c.space ? a.identifier : c.identifier,
@@ -231,13 +247,37 @@ function fixture(
           return {
             space: c.space,
             records: hooks.records ?? [],
+            agreement: hooks.found ?? hooks.agreement ?? 'agreed',
+            ...(hooks.returning && { returning: hooks.returning }),
             ...(hooks.unavailable && { unavailable: hooks.unavailable }),
+            ...(hooks.cannotShare && { cannotShare: hooks.cannotShare }),
           }
         },
         requireRoom: (rows) => hooks.room?.(rows),
-        append: async (draft, allowed) => {
+        close: async () => hooks.close?.(),
+        mayAgree: !hooks.older,
+        ownAgreement: async () => {
+          if (hooks.silent) throw Error('Connection lost')
+          return { state: hooks.agreement ?? 'agreed' }
+        },
+        returning: async () => {
+          if (hooks.silent) throw Error('Connection lost')
+          return hooks.back === undefined ? hooks.returning : (hooks.back ?? undefined)
+        },
+        agree: async ({ returns } = {}) => {
+          hooks.tried = true
+          if (hooks.older) throw Error('Scope')
+          await hooks.agree?.()
+          comeBack(returns)
+          ;(hooks.agreed ??= []).push(c.space)
+          hooks.agreement = 'agreed'
+        },
+        append: async (draft, allowed, ...more) => {
           await hooks.dispatch?.()
+          if (!hooks.confirmed) assert.deepEqual(more, [undefined])
+          if (hooks.agreement === 'needed') throw new AgreementNeeded(c.space)
           if (!(await allowed(roster))) throw Error()
+          comeBack(more[0]?.returns)
           await hooks.write?.()
           hooks.draft = draft
           sent.push([c.space, draft.prompt])
@@ -616,7 +656,7 @@ test('switching the compiled panel leaves the thread header and sharing destinat
     /Add a Space|did:/,
   )
   await act(async () => items[1].click())
-  assert.equal(document.querySelector('[role="menu"]'), null)
+  assert(!document.querySelector('[role="menu"]'))
   assert.match(document.querySelector('h2').textContent, /^beta/)
   assert.match(document.querySelector('.ds-visibility').textContent, /Sharing · alpha/)
   await act(async () =>
@@ -1174,6 +1214,20 @@ test('what is turned on is told without asking a Space, even while one never ans
   // The reason for a pause comes with the state.
   f.hooks.extra = true
   assert.equal((await f.state()).spaces[0].groups[0].paused, 'readers')
+})
+
+test('only the person’s page learns what a thread didn’t share', async () => {
+  const f = fixture(a)
+  assert.ok(await f.enable('one', (await f.state()).account))
+  await f.turn(f.thread('normal', 'one'))
+  const ask = (caller) =>
+    f.rpc.unshared(
+      { threadId: 'normal', texts: true },
+      { ...ctx, experimental_caller: caller },
+    )
+  assert.deepEqual(await ask(ctx.experimental_caller), { automatic: false, rows: [] })
+  for (const caller of [{ kind: 'plugin', pluginId: 'other' }, { kind: 'agent' }, {}])
+    assert.equal(await ask(caller), null)
 })
 
 test('mirror turns never publish, even inside an enabled section', async () => {
@@ -2014,6 +2068,51 @@ test('member names ignore oversized identity documents', async (t) => {
   assert.equal(await name('large.droidspace.test'), '')
 })
 
+test('whoever can no longer share keeps their name, also beside many members', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (input) => {
+    const { hostname: host, pathname } = new URL(input.url ?? input)
+    if (pathname === '/.well-known/atproto-did') return new Response('did:web:' + host)
+    return Response.json({ id: 'did:web:' + host, alsoKnownAs: ['at://' + host] })
+  })
+  const f = fixture(a, undefined, true)
+  const at = (n) => `did:web:${n}.droidspace.test`
+  const gone = at('gone')
+  f.hooks.roster = Array.from({ length: 30 }, (_, i) => ({
+    ...{ did: at('r' + i), read: true, write: false },
+  }))
+  const thread = {
+    ...{ space: a.space, repo: gone, rkey: 'pears' },
+    collection: 'at.droidspace.project.thread',
+  }
+  const message = (rkey, speaker, more) => ({
+    ...{ repo: gone, rkey, collection: 'at.droidspace.project.message' },
+    value: {
+      ...{ thread, kind: 'exchange', speaker, text: 'About pears.', ...more },
+      createdAt: '2026-01-01T00:00:00.000Z',
+    },
+  })
+  f.hooks.records = [
+    { ...thread, value: { title: 'Pears' } },
+    message('ask', 'user'),
+    message('say', 'assistant', { replyTo: { ...thread, ...message('ask') } }),
+  ]
+  const named = async () => (await f.state()).handles
+  assert(!(gone in (await named())))
+  f.hooks.cannotShare = [gone]
+  const handles = await named()
+  assert.equal(handles[gone], '@gone.droidspace.test')
+  assert.equal(handles[at('r0')], '@r0.droidspace.test')
+  // And in the copy that bb keeps.
+  const binding = (await f.state()).target
+  const place = { binding, projectId: 'garden' }
+  const { id } = await f.rpc.mirror(
+    { ...place, repo: gone, rkey: 'pears', title: 'Pears', consent: true },
+    ctx,
+  )
+  assert.equal(await f.rpc.syncMirror({ ...place, id, upgrade: false }, ctx), 'ready')
+  assert.match(f.imports[0].prompt, /^@gone\.droidspace\.test · Shared prompt/)
+})
+
 test('people whose name can’t be looked up don’t stop the panel', async (t) => {
   // bb drops an answer that the contract refuses, and the panel then has nothing.
   t.mock.method(globalThis, 'fetch', async () => {
@@ -2050,4 +2149,667 @@ test('a Space that has stopped says why, and the others stay readable', async ()
   const request = { action: 'read', me: a.identifier, target }
   const answer = await f.rpc.conversation({ binding: stopped.target, request }, ctx)
   assert.deepEqual(answer, { refused: stopped.problem })
+})
+
+test('sharing is turned on only with the agreement, if the account has to agree', async () => {
+  const f = fixture([a])
+  const project = (more) => ({ projectId: 'one', consent: true, ...more })
+  f.hooks.agreement = 'needed'
+  const { account, agreement, snapshot } = await f.state()
+  assert.deepEqual(agreement, { terms, text: agreementText, here: true })
+  assert.equal(snapshot.agreement, undefined)
+  const enable = (more) => f.rpc.enable(project({ ...account, ...more }), ctx)
+  assert.equal(await enable(), false)
+  f.hooks.agree = () => {
+    throw Error('Connection lost')
+  }
+  assert.equal(await enable({ agrees: terms }), false)
+  assert.deepEqual((await f.state()).groups, [])
+  f.hooks.agree = undefined
+  assert.ok(await enable({ agrees: terms }))
+  assert.deepEqual(f.hooks.agreed, [a.space])
+  const { groups, agreement: rest } = await f.state()
+  assert.deepEqual(
+    [groups[0].enabled, groups[0].paused, rest],
+    [true, undefined, undefined],
+  )
+  // The dialog of another version shows another text.
+  const { enable: on, agree } = contract
+  assert(on.input.safeParse(project({ ...account, agrees: terms })).success)
+  assert(!on.input.safeParse(project({ ...account, agrees: terms + 1 })).success)
+  const binding = { connectionId: 'c', space: a.space, did: a.identifier }
+  assert(agree.input.safeParse({ binding, agrees: terms }).success)
+  assert(!agree.input.safeParse({ binding, agrees: terms + 1 }).success)
+  assert(!agree.input.safeParse({ binding }).success)
+})
+
+test('sharing pauses until the account agrees, and then goes on in every project of the Space', async () => {
+  const f = fixture([a, b])
+  let [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', left.account)
+  await f.enable('three', right.account)
+  const [one, two] = [f.thread('first', 'one'), f.thread('second', 'two')]
+  f.hooks.agreement = 'needed'
+  await f.turn(one)
+  assert.deepEqual(f.sent, [])
+  ;[left] = (await f.state()).spaces
+  const shown = left.groups.filter((g) => g.space === a.space)
+  assert.deepEqual(
+    shown.map((g) => [g.projectId, g.enabled, g.paused]),
+    [
+      ['one', false, 'agreement'],
+      ['two', false, 'agreement'],
+    ],
+  )
+  assert.deepEqual(shown[0].recent[0].reason, 'agreement')
+  const agree = (caller = ctx) =>
+    f.rpc.agree({ binding: left.target, agrees: terms }, caller)
+  // No program can agree for somebody.
+  const program = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
+  assert.equal(await agree(program), 'unsaved')
+  const gone = { ...ctx, experimental_signal: AbortSignal.abort() }
+  assert.equal(await agree(gone), 'unsaved')
+  f.hooks.agree = () => {
+    throw Error('Connection lost')
+  }
+  assert.equal(await agree(), 'unsaved')
+  // The account's server may have saved it, and its answer got lost.
+  f.hooks.agree = () => {
+    throw afterSending(Error('Connection lost'))
+  }
+  assert.equal(await agree(), 'unknown')
+  assert.equal(f.hooks.agreed, undefined)
+  f.hooks.agree = undefined
+  // It is there by then, so an error after that changes nothing.
+  f.hooks.close = () => {
+    throw Error('Connection lost')
+  }
+  assert.equal(await agree(), 'agreed')
+  f.hooks.close = undefined
+  assert.deepEqual(f.hooks.agreed, [a.space])
+  ;[left] = (await f.state()).spaces
+  assert.equal(left.agreement, undefined)
+  assert(left.groups.filter((g) => g.space === a.space).every((g) => g.enabled))
+  await f.turn(two)
+  assert.deepEqual(f.sent, [[a.space, 'second']])
+})
+
+test('an older sign-in can’t save the agreement, so bb names the page', async () => {
+  const page = 'https://console.example/#agreement=' + encodeURIComponent(a.space)
+  const quick = { consoleRequest() {}, pairedConsole: () => 'https://console.example' }
+  const f = fixture([a], undefined, false, undefined, quick)
+  const { account } = await f.state()
+  await f.enable('one', account)
+  Object.assign(f.hooks, { agreement: 'needed', older: true })
+  const { agreement, target, groups } = await f.state()
+  assert.deepEqual([agreement.here, agreement.page], [false, page])
+  assert.equal(groups[0].paused, 'agreement')
+  assert.equal(await f.rpc.agree({ binding: target, agrees: terms }, ctx), 'unsaved')
+  assert.equal(f.hooks.tried, undefined)
+  f.hooks.projectState = () => {
+    throw new AgreementNeeded(a.space)
+  }
+  const place = { space: a.space, repo: a.identifier, rkey: 'y' }
+  const at = { ...place, collection: 'at.droidspace.project.message' }
+  const request = { action: 'reply', me: a.identifier, target: at, text: 'Yes.' }
+  assert.deepEqual(await f.rpc.conversation({ binding: target, request }, ctx), {
+    refused:
+      'You haven’t agreed to what stays readable if you are removed or made a reader. Nothing was shared.',
+    reason: 'agreement',
+    page,
+  })
+  // Signed in without a console. The command line can do it.
+  const other = fixture([a])
+  Object.assign(other.hooks, { agreement: 'needed', older: true })
+  assert.deepEqual((await other.state()).agreement, {
+    ...{ terms, text: agreementText, here: false },
+  })
+})
+
+test('bb knows the page on which somebody takes their agreement back, also without access', async () => {
+  const quick = { consoleRequest() {}, pairedConsole: () => 'https://console.example' }
+  const with_ = (space, more) =>
+    fixture([{ ...a, space, ...more }], undefined, false, undefined, quick)
+  const page = 'https://console.example/#take-back=' + encodeURIComponent(a.space)
+  const f = with_(a.space)
+  assert.equal((await f.state()).takeBack, page)
+  // Whoever was removed needs it most.
+  f.hooks.history = () => {
+    throw Error('No access')
+  }
+  const { status, takeBack } = await f.state()
+  assert.deepEqual([status, takeBack], ['unavailable', page])
+  // Nobody asks the owner, or anybody in a Space of an early version.
+  const legacy = a.space.replace('at.droidspace.project', 'app.getbb.project')
+  for (const other of [
+    with_(a.space, { identifier: a.space.split('/')[1] }),
+    with_(legacy),
+    // Signed in without a console.
+    fixture([a]),
+  ])
+    assert.equal((await other.state()).takeBack, undefined)
+})
+
+test('if a read can’t tell, the account’s own server says whether it has to agree', async () => {
+  const f = fixture([a])
+  f.hooks.found = 'unknown'
+  assert.equal((await f.state()).agreement, undefined)
+  f.hooks.agreement = 'needed'
+  assert.equal((await f.state()).agreement.here, true)
+  // Without its answer, the history stays readable, and nothing can be turned on.
+  f.hooks.silent = true
+  const view = await f.state()
+  assert.deepEqual([view.status, view.agreement], ['connected', undefined])
+  assert.equal(await f.enable('one', view.account), false)
+  for (const state of ['before', 'not-asked']) {
+    Object.assign(f.hooks, { agreement: state, silent: false, found: undefined })
+    assert.equal((await f.state()).agreement, undefined)
+  }
+  // Readers share nothing, so nobody asks them.
+  Object.assign(f.hooks, { agreement: 'needed', reader: true })
+  assert.equal((await f.state()).agreement, undefined)
+})
+
+test('hidden records stay hidden until a person confirms, and only while the access lasts', async () => {
+  const f = fixture([a, b])
+  let [left, right] = (await f.state()).spaces
+  await f.enable('one', left.account)
+  await f.enable('two', left.account)
+  await f.enable('three', right.account)
+  const [one, two] = [f.thread('first', 'one'), f.thread('second', 'two')]
+  f.hooks.returning = { state: 'hidden', id: 'r1' }
+  await f.turn(one)
+  assert.deepEqual(f.sent, [])
+  ;[left] = (await f.state()).spaces
+  assert.deepEqual([left.returning, left.agreement], ['r1', undefined])
+  assert.equal(left.snapshot.returning, undefined)
+  const here = left.groups.filter((g) => g.space === a.space)
+  assert(here.length === 2 && here.every((g) => g.paused === 'returning' && !g.enabled))
+  assert.equal(here[0].recent[0].reason, 'returning')
+  const confirm = (returns = 'r1', caller = ctx) =>
+    f.rpc.confirm({ binding: left.target, returns }, caller)
+  // No program can confirm for somebody.
+  const program = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
+  assert.equal(await confirm('r1', program), false)
+  assert.equal(
+    await confirm('r1', { ...ctx, experimental_signal: AbortSignal.abort() }),
+    false,
+  )
+  assert.equal(await confirm('r0'), false)
+  await f.turn(two)
+  assert.deepEqual(f.sent, [])
+  f.hooks.confirmed = await confirm()
+  assert.equal(f.hooks.confirmed, true)
+  ;[left] = (await f.state()).spaces
+  assert.equal(left.returning, undefined)
+  assert(left.groups.filter((g) => g.space === a.space).every((g) => g.enabled))
+  // The owner takes the access away, and gives it back before anything was written.
+  f.hooks.reader = true
+  await f.state()
+  f.hooks.reader = false
+  ;[left] = (await f.state()).spaces
+  assert.equal(left.returning, 'r1')
+  await f.turn(two)
+  assert.deepEqual(f.sent, [])
+  assert.equal(await confirm(), true)
+  // Removed altogether, so not even the members can be read.
+  f.hooks.open = () => {
+    throw refusal(Error('Read access denied'))
+  }
+  await f.state()
+  f.hooks.open = undefined
+  ;[left] = (await f.state()).spaces
+  assert.equal(left.returning, 'r1')
+  assert.equal(await confirm(), true)
+  // Being out of reach says nothing about the access.
+  f.hooks.open = () => {
+    throw Error('Connection lost')
+  }
+  await f.state()
+  f.hooks.open = undefined
+  // What was skipped isn't sent later.
+  await f.turn(two)
+  assert.deepEqual(f.sent, [])
+  await f.turn(f.thread('third', 'two'))
+  assert.deepEqual(f.sent, [[a.space, 'third']])
+})
+
+test('with an agreement missing too, bb shows only that, with what comes back', async () => {
+  const f = fixture([a])
+  await f.enable('one', (await f.state()).account)
+  Object.assign(f.hooks, {
+    agreement: 'needed',
+    returning: { state: 'hidden', id: 'r1' },
+  })
+  const { agreement, returning, groups, target } = await f.state()
+  assert.deepEqual(agreement.comesBack, { id: 'r1', about: withChange })
+  assert.deepEqual([returning, groups[0].paused], [undefined, 'agreement'])
+  const agree = (more) => f.rpc.agree({ binding: target, agrees: terms, ...more }, ctx)
+  assert.equal(await agree(), 'unsaved')
+  assert.equal(await agree({ returns: 'r1' }), 'agreed')
+  assert.equal((await f.state()).groups[0].enabled, true)
+})
+
+test('if nobody can tell whether something comes back, bb sends nothing', async () => {
+  const f = fixture([a])
+  await f.enable('one', (await f.state()).account)
+  f.hooks.returning = { state: 'unknown' }
+  await f.turn(f.thread('first', 'one'))
+  assert.deepEqual(f.sent, [])
+  // The history couldn't tell, and the question of its own can.
+  f.hooks.back = { state: 'hidden', id: 'r1' }
+  assert.equal((await f.state()).returning, 'r1')
+})
+
+// Who can read a Space changed, and one confirmation lets sharing go on.
+const reads = (name) => ({ did: `did:web:${name}.invalid`, read: true, write: false })
+const [jo, kim, mika] = ['jo', 'kim', 'mika'].map(reads)
+const dids = (...people) => people.map(({ did }) => did)
+async function shared(spaces = [a], projects = ['garden', 'orchard'], people = [kim]) {
+  const f = fixture(spaces)
+  f.hooks.roster = people
+  const see = async (space = a.space) => {
+    const state = await f.state()
+    const all = state.spaces ?? [state]
+    const view = all.find((s) => s.target?.space === space)
+    const groups = view.groups.filter((g) => g.space === space)
+    return { view, groups, of: (id) => groups.find((g) => g.projectId === id) }
+  }
+  for (const id of projects) assert(await f.enable(id, (await see()).view.account))
+  // What the card sends: everybody that it showed, and each project that it named.
+  const card = async (...only) => {
+    const { view, groups } = await see()
+    const asking = groups.filter(
+      (g) => g.asks && (!only.length || only.includes(g.projectId)),
+    )
+    return {
+      binding: view.target,
+      readers: view.account.readers,
+      projects: asking.map(({ projectId, sectionId, asks }) => ({
+        ...{ projectId, sectionId, started: asks.started },
+      })),
+    }
+  }
+  // Its ID only tells a browser which change was its own.
+  let last
+  const confirm = async (request, caller = ctx) => {
+    const { id, ...answer } = await f.rpc.confirmReaders(request, caller)
+    last = id
+    return answer
+  }
+  const stored = () =>
+    structuredClone([...f.kv].filter(([id]) => id.startsWith('share:')).sort())
+  let turns = 0
+  const turn = async (projectId = 'garden') => {
+    const t = f.thread('turn-' + ++turns, projectId)
+    await f.turn(t)
+    return f.sent.some(([, prompt]) => prompt === t.id)
+  }
+  return { ...f, see, card, confirm, stored, turn, last: () => last }
+}
+const confirmed = (saved, more = {}) => ({
+  ...{ state: 'confirmed', saved, failed: [], next: 'nothing', ...more },
+})
+
+test('whoever joins or leaves pauses sharing, and one confirmation lets it go on', async () => {
+  for (const [people, added, gone] of [
+    [[kim, mika], [mika], []],
+    [[], [], [kim]],
+    [[mika], [mika], [kim]],
+  ]) {
+    const f = await shared()
+    assert.equal(await f.turn(), true)
+    f.hooks.roster = people
+    assert.equal(await f.turn(), false)
+    const { groups } = await f.see()
+    for (const g of groups) {
+      assert.deepEqual([g.paused, g.enabled], ['readers', false])
+      const { started, ...asks } = g.asks
+      assert.equal(typeof started, 'number')
+      assert.deepEqual(asks, {
+        added: dids(...added),
+        gone: dids(...gone),
+        next: 'nothing',
+      })
+    }
+    const answer = await f.confirm(await f.card())
+    assert.deepEqual(answer, confirmed(['garden', 'orchard']))
+    const now = await f.see()
+    for (const [i, g] of now.groups.entries()) {
+      assert.deepEqual([g.paused, g.enabled, g.asks], [undefined, true, undefined])
+      // The section, its name and when it was turned on stay as they were.
+      for (const name of ['sectionId', 'name', 'since', 'policy', 'anyProject'])
+        assert.deepEqual(g[name], groups[i][name])
+      assert.equal(typeof g.confirmed.id, 'string')
+      assert.equal(typeof g.confirmed.at, 'number')
+    }
+    assert.equal(await f.turn('garden'), true)
+    assert.equal(await f.turn('orchard'), true)
+  }
+})
+
+test('exactly the people from before let sharing go on without a confirmation', async () => {
+  const f = await shared()
+  const before = f.stored()
+  f.hooks.roster = []
+  assert.equal(await f.turn(), false)
+  f.hooks.roster = [kim]
+  assert.equal(await f.turn(), true)
+  assert.deepEqual(f.stored(), before)
+  // Once somebody has confirmed a list without Kim, Kim's return asks again.
+  f.hooks.roster = []
+  assert.equal((await f.confirm(await f.card())).state, 'confirmed')
+  f.hooks.roster = [kim]
+  assert.equal(await f.turn(), false)
+  assert.deepEqual((await f.see()).of('garden').asks.added, dids(kim))
+})
+
+test('only the list that was on the screen is confirmed', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  const before = f.stored()
+  // Somebody else joined, or left, between the card and the button.
+  for (const people of [[kim, mika, jo], [mika], [kim, jo]]) {
+    f.hooks.roster = people
+    assert.deepEqual(await f.confirm(card), { state: 'changed' })
+  }
+  f.hooks.roster = [kim, mika]
+  // Half a list, none, or somebody twice.
+  for (const readers of [
+    card.readers.slice(1),
+    [],
+    [...card.readers, card.readers[0]],
+    [...card.readers.slice(1), jo.did],
+  ])
+    assert.deepEqual(await f.confirm({ ...card, readers }), { state: 'changed' })
+  assert.deepEqual(f.stored(), before)
+  assert.equal(await f.turn(), false)
+})
+
+test('a card from before another confirmation counts no more, also with the right list', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const old = await f.card()
+  assert.equal((await f.confirm(old)).state, 'confirmed')
+  f.hooks.roster = [kim]
+  assert.equal((await f.confirm(await f.card())).state, 'confirmed')
+  const before = f.stored()
+  f.hooks.roster = [kim, mika]
+  assert.deepEqual(await f.confirm(old), confirmed([], { failed: ['garden', 'orchard'] }))
+  assert.deepEqual(f.stored(), before)
+  assert.equal(await f.turn(), false)
+})
+
+test('if the readers can’t be read, nothing is confirmed', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  const before = f.stored()
+  f.hooks.open = () => {
+    throw Error('Connection lost')
+  }
+  assert.deepEqual(await f.confirm(card), { state: 'unsaved' })
+  f.hooks.open = undefined
+  // Whoever can't write here has nothing to confirm.
+  f.hooks.reader = true
+  assert.equal((await f.see()).of('garden').asks, undefined)
+  assert.deepEqual(await f.confirm(card), { state: 'unsaved' })
+  f.hooks.reader = false
+  assert.deepEqual(f.stored(), before)
+})
+
+test('no program confirms the readers, and nobody who has gone', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  const before = f.stored()
+  for (const caller of [
+    { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } },
+    { ...ctx, experimental_signal: AbortSignal.abort() },
+  ])
+    assert.deepEqual(await f.confirm(card, caller), { state: 'unsaved' })
+  assert.deepEqual(f.stored(), before)
+  // Agents have no tool for it, and no command.
+  assert.doesNotMatch(Object.keys(f.tools).join(' '), /confirm/i)
+})
+
+test('what the agent got before the confirmation is never shared after it', async () => {
+  const f = await shared()
+  // One from before the pause, and one from the pause itself.
+  const [before, during] = [f.thread('before', 'garden'), f.thread('during', 'garden')]
+  f.start(before)
+  await idle()
+  f.hooks.roster = [kim, mika]
+  f.start(during)
+  await idle()
+  assert.equal((await f.confirm(await f.card())).state, 'confirmed')
+  await f.idle(before)
+  await f.idle(during)
+  assert.deepEqual(f.sent, [])
+  assert.equal(await f.turn(), true)
+})
+
+test('nor is it if everybody from then can read again, after two confirmations', async () => {
+  const f = await shared()
+  const working = f.thread('working', 'garden')
+  f.start(working)
+  await idle()
+  for (const people of [[kim, mika], [kim]]) {
+    f.hooks.roster = people
+    assert.deepEqual(await f.confirm(await f.card()), confirmed(['garden', 'orchard']))
+  }
+  // The readers are the same as when the agent got it, but Mika could read in between.
+  await f.idle(working)
+  assert.deepEqual(f.sent, [])
+  assert.equal(await f.turn(), true)
+})
+
+test('a message reaches nobody who came while the agent was working on it', async () => {
+  const f = await shared()
+  const [away, joined] = [f.thread('away', 'garden'), f.thread('joined', 'garden')]
+  // Kim is away when the agent gets it, and back before the answer is complete.
+  f.hooks.roster = []
+  f.start(away)
+  await idle()
+  f.hooks.roster = [kim]
+  await f.idle(away)
+  f.start(joined)
+  await idle()
+  f.hooks.roster = [kim, mika]
+  await f.idle(joined)
+  assert.deepEqual(f.sent, [])
+})
+
+test('sharing that was stopped stays off, however late a confirmation arrives', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  const stop = () => f.rpc.stop({ projectId: 'garden' }, ctx)
+  assert.equal(await stop(), true)
+  assert.deepEqual(await f.confirm(card), confirmed(['orchard']))
+  assert.equal(f.kv.has('share:garden'), false)
+  // Turned on again meanwhile, that is another section.
+  assert(await f.enable('garden', (await f.see()).view.account))
+  const again = f.kv.get('share:garden')
+  assert.deepEqual(await f.confirm(card), confirmed(['orchard']))
+  assert.deepEqual(f.kv.get('share:garden'), again)
+  // Stopped while the confirmation is being saved.
+  f.hooks.roster = [kim]
+  const next = await f.card()
+  let stopping
+  f.hooks.save = (id) => {
+    if (id === 'share:garden') stopping ??= stop()
+  }
+  assert.deepEqual(await f.confirm(next), confirmed(['orchard']))
+  assert.equal(await stopping, true)
+  f.hooks.save = undefined
+  assert.equal(f.kv.has('share:garden'), false)
+  assert.deepEqual(
+    (await f.see()).groups.map((g) => g.projectId),
+    ['orchard'],
+  )
+})
+
+test('a project that can’t be saved is named, and the others go on', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  f.hooks.save = (id) => {
+    if (id === 'share:orchard') throw Error('Disk full')
+  }
+  const card = await f.card()
+  const answer = await f.confirm(card)
+  assert.deepEqual(answer, confirmed(['garden'], { failed: ['orchard'] }))
+  const { of } = await f.see()
+  assert.deepEqual([of('garden').enabled, of('orchard').paused], [true, 'readers'])
+  f.hooks.save = undefined
+  // The card has only this one now, and the other can still be pressed in an old one.
+  assert.deepEqual(
+    (await f.card()).projects.map((p) => p.projectId),
+    ['orchard'],
+  )
+  assert.deepEqual(await f.confirm(card), confirmed(['garden', 'orchard']))
+})
+
+test('only the projects on the card go on, and none that waits for something else', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  assert.deepEqual(await f.confirm(await f.card('garden')), confirmed(['garden']))
+  assert.equal((await f.see()).of('orchard').paused, 'readers')
+  // Its section was renamed since the card was shown.
+  const card = await f.card()
+  const binding = f.kv.get('share:orchard')
+  f.kv.set('share:orchard', { ...binding, name: 'Another name' })
+  assert.equal((await f.see()).of('orchard').asks, undefined)
+  assert.deepEqual(await f.confirm(card), confirmed([], { failed: ['orchard'] }))
+  assert.deepEqual(f.kv.get('share:orchard').readers, binding.readers)
+  // Also with the right list, it doesn't go on.
+  f.hooks.roster = [kim]
+  const { readers } = f.kv.get('share:orchard')
+  assert.deepEqual(
+    await f.confirm({ ...card, readers }),
+    confirmed([], { failed: ['orchard'] }),
+  )
+})
+
+test('a confirmation counts for one account in one Space', async () => {
+  const f = await shared([a, b], ['garden'])
+  assert(await f.enable('field', (await f.see(b.space)).view.account))
+  f.hooks.roster = [kim, mika]
+  const field = f.kv.get('share:field')
+  const card = await f.card()
+  const other = (await f.see(b.space)).of('field')
+  const { projectId, sectionId, asks } = other
+  const projects = [...card.projects, { projectId, sectionId, started: asks.started }]
+  assert.deepEqual(await f.confirm({ ...card, projects }), confirmed(['garden']))
+  assert.deepEqual(f.kv.get('share:field'), field)
+  assert.equal((await f.see(b.space)).of('field').paused, 'readers')
+})
+
+test('a second press changes nothing, and a message in progress still goes out', async () => {
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  assert.equal((await f.confirm(card)).state, 'confirmed')
+  const after = f.stored()
+  const working = f.thread('working', 'garden')
+  f.start(working)
+  await idle()
+  assert.deepEqual(await f.confirm(card), confirmed(['garden', 'orchard']))
+  assert.deepEqual(f.stored(), after)
+  await f.idle(working)
+  assert.deepEqual(f.sent, [[a.space, 'working']])
+})
+
+test('what else waits is said before the confirmation, and after it as it is then', async () => {
+  const waits = {
+    something: [{ agreement: 'needed' }, { returning: { state: 'hidden', id: 'r1' } }],
+    unknown: [{ found: 'unknown', silent: true }, { returning: { state: 'unknown' } }],
+  }
+  for (const [next, all] of Object.entries(waits))
+    for (const hooks of all) {
+      const f = await shared()
+      Object.assign(f.hooks, { roster: [kim, mika], ...hooks })
+      const { of } = await f.see()
+      assert.deepEqual([of('garden').paused, of('garden').asks.next], ['readers', next])
+      const card = await f.card()
+      assert.deepEqual(await f.confirm(card), confirmed(['garden', 'orchard'], { next }))
+      assert.equal(await f.turn(), false)
+    }
+  // The answer comes from the read that confirmed, not from the card.
+  const f = await shared()
+  f.hooks.roster = [kim, mika]
+  const card = await f.card()
+  f.hooks.agreement = 'needed'
+  assert.equal((await f.confirm(card)).next, 'something')
+  // The history couldn't tell, and the account's own server says that nothing waits.
+  const h = await shared()
+  Object.assign(h.hooks, { roster: [kim, mika], found: 'unknown', back: null })
+  h.hooks.returning = { state: 'unknown' }
+  assert.equal((await h.see()).of('garden').asks.next, 'nothing')
+  // What a person confirmed before doesn't wait any more.
+  const g = await shared()
+  g.hooks.returning = { state: 'hidden', id: 'r1' }
+  assert.equal(await g.rpc.confirm({ binding: card.binding, returns: 'r1' }, ctx), true)
+  g.hooks.roster = [kim, mika]
+  assert.equal((await g.see()).of('garden').asks.next, 'nothing')
+  assert.equal((await g.confirm(await g.card())).next, 'nothing')
+})
+
+test('who was let in stays known, by one ID for all projects, until they are gone', async () => {
+  const f = await shared()
+  // The projects are saved one after the other, and it is still one moment.
+  f.hooks.save = () => new Promise((resolve) => setTimeout(resolve, 3))
+  const letIn = async (...people) => {
+    f.hooks.roster = people
+    assert.deepEqual(await f.confirm(await f.card()), confirmed(['garden', 'orchard']))
+    const { groups } = await f.see()
+    assert.deepEqual(groups[0].joined, groups[1].joined)
+    assert.equal(groups[0].confirmed.id, f.last())
+    return groups[0].joined?.map(({ readers }) => readers)
+  }
+  assert.deepEqual(await letIn(kim, mika), [dids(mika)])
+  const [first] = (await f.see()).groups[0].joined
+  assert.equal(first.id, f.last())
+  assert.equal(typeof first.at, 'number')
+  // Whoever hasn't seen the first one still has to hear of it after the second.
+  assert.deepEqual(await letIn(kim, mika, jo), [dids(mika), dids(jo)])
+  assert.deepEqual((await f.see()).groups[0].joined[0], first)
+  assert.deepEqual(await letIn(mika, jo), [dids(mika), dids(jo)])
+  assert.deepEqual(await letIn(jo), [dids(jo)])
+  assert.deepEqual(await letIn(), undefined)
+  // A second press changed nothing, so there is nothing new to know.
+  const card = await f.card()
+  f.hooks.roster = []
+  const projects = (await f.see()).groups.map(({ projectId, sectionId }) => ({
+    ...{ projectId, sectionId, started: 1 },
+  }))
+  const { readers } = (await f.see()).view.account
+  await f.confirm({ ...card, readers, projects })
+  assert.equal(f.last(), undefined)
+})
+
+test('a message from the pause says that nobody had confirmed the readers', async () => {
+  const f = await shared()
+  const recent = async () => (await f.see()).of('garden').recent[0]
+  const words =
+    /^Exchange skipped: the people who can read this Space had changed, and you hadn’t confirmed them yet\. Do that in Settings → Project sharing\. It isn’t sent later\.$/
+  f.hooks.roster = [kim, mika]
+  assert.equal(await f.turn(), false)
+  assert.equal((await recent()).reason, 'readers')
+  assert.match((await f.see()).of('garden').note, words)
+  // Mika came while the agent was working.
+  f.hooks.roster = [kim]
+  const working = f.thread('working', 'garden')
+  f.start(working)
+  await idle()
+  f.hooks.roster = [kim, mika]
+  await f.idle(working)
+  assert.equal((await recent()).reason, 'readers')
+  // Whoever can't write has nothing to confirm.
+  f.hooks.reader = true
+  await f.turn()
+  f.hooks.reader = false
+  assert.equal((await recent()).reason, 'access')
 })

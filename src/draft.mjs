@@ -5,6 +5,7 @@
 import { cutCitations, noted, onlyEnd } from './recall.mjs'
 import { adviceFor, likelySecrets } from './secrets.mjs'
 import { open } from './signpost.mjs'
+import { noteIfTooLong } from './text-size.mjs'
 
 const about =
   "This compares words only. It doesn't judge whether a passage supports a claim, or who said it. It also looks for likely secrets, but it misses some. Nothing was shared."
@@ -252,7 +253,13 @@ function labelsOf(text, tokens, blocks) {
  * @param {Map<string, { citation?: string, problem?: string, record?: { id: string } }>} [stands]
  *   What stands in the text for a whole citation, such as one that is cut short.
  */
-export function checkDraft(text, passages, omitted = 0, stands = new Map()) {
+export function checkDraft(
+  text,
+  passages,
+  omitted = 0,
+  stands = new Map(),
+  lacking = !!omitted,
+) {
   const lines = [0]
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines.push(i + 1)
   function lineAt(at) {
@@ -323,7 +330,7 @@ export function checkDraft(text, passages, omitted = 0, stands = new Map()) {
         : !passage
           ? [
               'unavailable-citation',
-              omitted
+              lacking
                 ? "This doesn't open. Part of the Space is left out of this read, so try again later."
                 : "This doesn't open. If your text says that it can't be read, that's fine. Otherwise search again and cite the result.",
             ]
@@ -767,6 +774,8 @@ export function checkDraft(text, passages, omitted = 0, stands = new Map()) {
   }
   const unfollowed = unchecked.filter((u) => u.unfollowed).length
   const length = lineAt(text.trimEnd().length)
+  // Nobody here knows what the text is for, so this is no problem of its own.
+  const tooLong = noteIfTooLong(text)
   return {
     outcome: problems.length
       ? 'problems'
@@ -775,6 +784,7 @@ export function checkDraft(text, passages, omitted = 0, stands = new Map()) {
         : full.length || compared
           ? 'no-problems'
           : 'nothing-to-check',
+    ...(tooLong && { tooLong }),
     // A report is often checked first and sent with a list that nobody checked.
     covers:
       `Only the text given here, ${length === 1 ? '1 line' : length + ' lines'}. ` +

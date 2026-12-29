@@ -1,7 +1,7 @@
 // All records of one kind, for somebody who asks for every issue or every decision. A search
 // ranks passages, so it shows some of them and says nothing of their state.
 import { isOld, opening } from './recall.mjs'
-import { outOfReach } from './left-out.mjs'
+import { outOfReach, sharedOnlyBy } from './left-out.mjs'
 import { UnknownKind } from './refusal.mjs'
 import { inKind } from './signpost.mjs'
 
@@ -114,20 +114,26 @@ function stateless(kind, rows, mappings) {
 /** `rows` are all records in the order of the pages. `appOf` gives the app behind one. */
 export function listKind(view, mappings, name, options) {
   const { rows, all, after, atOnce, appOf, titleOf } = options
-  const { untrusted, automaticSharing, space, omitted, incomplete, formerWriters } = view
+  const { untrusted, automaticSharing, space } = view
+  const { omitted, incomplete, formerWriters, keptWriters } = view
   const flags = { untrusted, automaticSharing, space }
   const lacks = {
     ...(omitted && { omitted }),
     ...(incomplete && { incomplete }),
     ...(formerWriters && { formerWriters }),
   }
-  const now = incomplete
-    ? ' Some can be missing, and incomplete says why.'
+  const why = [incomplete && 'incomplete', keptWriters?.unread && 'keptWriters']
+  const telling = why.filter(Boolean)
+  const now = telling.length
+    ? ` Some can be missing, and ${telling.join(' and ')} ${telling.length > 1 ? 'say' : 'says'} why.`
     : omitted
       ? ` This read leaves out ${omitted === 1 ? '1 record' : omitted + ' records'}, which can be of this kind.`
       : ''
   const missing =
-    now + (formerWriters ? ' Some can be hidden for good, and formerWriters says why.' : '')
+    now +
+    (formerWriters
+      ? " Some can be hidden because an account lost write access, and formerWriters says more. Repeating this won't bring those back."
+      : '')
   const counts = counted(view, mappings)
   const kinds = kindsToList(name, [...counts.keys()])
   if (!kinds.length) {
@@ -138,7 +144,7 @@ export function listKind(view, mappings, name, options) {
     // Of what this read lacks, outOfReach says the rest.
     throw outOfReach(
       new UnknownKind(
-        `Nothing was listed, because there is no kind called ${JSON.stringify(name)} here. ${instead}${incomplete ? '' : now}`,
+        `Nothing was listed, because there is no kind called ${JSON.stringify(name)} here. ${instead}${telling.length ? '' : now}`,
       ),
       view,
     )
@@ -226,7 +232,7 @@ export function listKind(view, mappings, name, options) {
           'Older copies, each replaced by a newer one. To list them too, repeat with all.',
       },
     }),
-    items,
+    items: accounts.size === 1 ? sharedOnlyBy(items, [...accounts][0]) : items,
     ...([...apps.values()].some(Boolean) && { apps: [...apps.values()].filter(Boolean) }),
     ...flags,
   }

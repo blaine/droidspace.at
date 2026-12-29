@@ -21,11 +21,11 @@ says what a release contains. The Linear app, the GitHub app and the shared feed
 
 | Part                  | Revision  | Result                                                           |
 | --------------------- | --------- | ---------------------------------------------------------------- |
-| Core                  | `c290572` | 804 tests pass, and so does `npm run demo:feature`.              |
-| MCP                   | `c290572` | 11 tests pass, including reads from a practice Space.            |
-| Plugin                | `c290572` | 344 tests pass, including a real build and install.              |
-| Linear app            | `39c939f` | 284 tests pass. The [live run](#live-linear-run) used `1173c12`. |
-| GitHub app            | `ea2cef9` | 303 tests pass.                                                  |
+| Core                  | `e807fdd` | 989 tests pass, and so does `npm run demo:feature`.              |
+| MCP                   | `e807fdd` | 12 tests pass, including reads from a practice Space.            |
+| Plugin                | `e807fdd` | 573 tests pass, including a real build and install.              |
+| Linear app            | `85066ca` | 293 tests pass. The [live run](#live-linear-run) used `1173c12`. |
+| GitHub app            | `a729ed9` | 313 tests pass.                                                  |
 | Shared feed prototype | `3121f58` | Parked. 34 tests passed on core `e398ba2`, see gap 9.            |
 
 ## Workstreams
@@ -80,10 +80,11 @@ The [product brief](product.md#gaps-to-close-first) has the detail.
    sessions, and in 13 before. Whoever saw it on the right conversation and
    still answered wrongly hadn't read on. Since `5994d40` and `20a5047` the same goes for the comments of an
    issue, with 18 of 24 instead of 4. An issue marked Done for another reason still misleads.
-3. **Threads can read the real Space, but nothing leaves handoffs there yet.** One thread
-   has [found and cited earlier work](#project-threads-finding-each-others-work) there, and
-   three others took over work from our private test Space. The
-   agents have their own account, but it has no access to the team's Space yet.
+3. **Handoffs in the real Space work, but only from one machine.** The agents have their own
+   account there, which can read and leave handoffs. They have left three so far. One agent
+   [took over from another](#project-threads-finding-each-others-work) that way. Three
+   others took over work from our private test Space. So far, the project manager reads each
+   handoff before it is sent.
 4. **Search compares words, not meaning.** A question that shares no words with
    the record still finds nothing. The order has a fault too: it ignores how long a text is, so a
    long message can stand above the right record. We tried two orders that look at the length.
@@ -160,6 +161,10 @@ Closed since the last update, each with tests:
   says when nobody is recorded. Before `632fca3` it could name the wrong person.
 - One unreadable writer no longer stops an app. It names the writer and holds back only
   what it cannot check.
+- What somebody shared can stay readable after they are removed, if they agreed before and
+  the owner chooses it. Answers say who can no longer share, and nothing brings hidden
+  records back before the person has confirmed it. Checked on practice servers at `ca9ac5e`,
+  and [no real team has used it](product.md#gaps-to-close-first).
 - An agent can sign in to leave handoffs only. Our command refuses anything else
   from that sign-in, but the account server does not enforce the limit.
 
@@ -418,9 +423,9 @@ ready after three fresh successors pass it with different questions.
 
 | Measure                           | Count |
 | --------------------------------- | ----- |
-| Threads that tried                | 16    |
-| Successful independent retrievals | 4     |
-| Handoffs a successor verified     | 3     |
+| Threads that tried                | 17    |
+| Successful independent retrievals | 5     |
+| Handoffs a successor verified     | 4     |
 
 **The first success** came through the bb plugin at `d8d30c0`, after a person turned
 lookups on for the project. A new thread was asked what the team had already said on a
@@ -486,8 +491,20 @@ The Space
 still stopped for everyone if its owner shared too much. Since `dcbcb6e`, our software refuses that in time,
 and the owner can bring a stopped Space back.
 
+**The fifth was the first takeover in the team's own Space.** One agent checked what had become
+of an older code review there, and left a handoff. A new agent, at `d859630`, was told only that the
+review of the catalog wasn't finished. It looked through bb's lookups, not through a command.
+
+| Check                | Result                                                                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Found the handoff    | Met, with its first search, four words of its own. It knew the work after four lookups, in 25 seconds.                                                         |
+| Checked what it said | Met. It reproduced the open problem and found nothing wrong. It named three things that the handoff left unclear, such as which account a test helper acts as. |
+| Did the next step    | Met. It wrote the failing test that the handoff asked for, and stopped at a decision that nobody had made. Another agent decided it with tests of its own.     |
+
+One run with the same model, in a small Space, and the handoff was written for a successor.
+
 **Friction so far.** Messages say only whether a person or an agent wrote them, so the
 thread had to infer who was speaking. It could see 10 of 18 results for one search, with no
 way to see the rest, and could not read a conversation in order. Questions in plain
 language often returned only partial matches. Lookups are read-only, so leaving a
-handoff still needs another way in.
+handoff still needs another way in. Messages by the agents' account don't say which agent wrote them.

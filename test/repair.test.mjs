@@ -45,6 +45,7 @@ test('one OAuth notification restores discovery without another record write', a
     if (update.repo === b.did) throw Error('offline')
     return original.call(this, ref, update)
   })
+  await b.open(space).agree()
   await writer.append(
     { threadKey: 'test', turnKey: 'first', title: 'Test', prompt: 'q', reply: 'a' },
     () => true,

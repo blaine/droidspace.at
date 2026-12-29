@@ -274,7 +274,7 @@ test(
         writeFileSync(file, JSON.stringify({ ...saved, space: saved.space + '-other' }))
         await assert.rejects(restore(config.profile, opts), /does not match OAuth target/)
         writeFileSync(file, JSON.stringify({ ...saved, role: 'writer' }))
-        await assert.rejects(restore(config.profile, opts), /Missing OAuth permission/)
+        await assert.rejects(restore(config.profile, opts), /doesn't know the permission/)
         // What a revoked or expired login meets when it next needs a token.
         const past = new Date(0).toISOString()
         const tokenSet = { ...saved.session.tokenSet, expires_at: past }

@@ -293,6 +293,10 @@ unless it is a terminal:
 - Without `refused`, say only that the request was refused. Some refusals have no reason to
   show, such as a command that is called wrongly and prints its manual. An older Droidspace
   never has one.
+- With `"needs": "agreement"` beside it, the account has to
+  [agree](#agree-that-it-can-stay-readable) before it can share anything here. Everything else that
+  the app shares would be refused too. Show the reason to the operator, end the run, and don't count
+  it as a problem of the item. Treat any other `needs` the same. Reports still work.
 - Expect this only with code 2. `check-draft` also ends with 2 if it finds a problem, and its
   answer then has no `refused`.
 
@@ -428,9 +432,10 @@ whose source record is malformed. Those are not in the list.
 
 ### If a writer loses write access
 
-Nothing that an account shared is shown to anyone after the owner removes it or makes it a
-reader. A record that it had corrected then looks undisputed. So every answer about what was
-shared says it in `formerWriters`, and so do the history in the console and in bb:
+When the owner removes an account or makes it a reader, what it shared [stays readable or is
+hidden](#what-the-owner-decides). If it is hidden, nobody sees any of it. A record that the account had
+corrected then looks undisputed. So every answer about what was shared counts these accounts in
+`formerWriters`, and so do the history in the console and in bb:
 
 ```json
 {
@@ -447,19 +452,82 @@ shared says it in `formerWriters`, and so do the history in the console and in b
   the owner has to install the app again, from an offer by somebody who can write. With a new
   mapping alone, or with a local one, the records are listed, but their words stay held back.
   `about` and `unmapped` name the kind until the app is installed again.
-- An account that lost write access itself and still reads is told that it is one of them.
+- An account that lost write access itself and still reads is told that it is one of them. It can
+  still [take back what it shared](#if-you-no-longer-have-access), and so can a removed one.
 - Only the owner's answers have `accounts`, with up to five IDs. The Space's server tells every
   reader which accounts these are, so this is no secret. Droidspace just doesn't show it to them.
 - An account that only read, or was invited and never shared, isn't counted. One that took back
   everything before it lost access is, because the server's list doesn't say what is left.
-- If the owner gives an account write access again, it stays counted until it shares something
-  new. That brings back everything it shared before.
+- If the owner gives an account write access again, it stays counted until it shares or changes
+  something here. That brings back [everything it shared before and hasn't taken
+  back](#if-somebody-gets-write-access-back).
 - The account server keeps this list. If the owner's account moves to another server, it can be lost.
 - An error for something that isn't found has the same words. Previews before a write, and lists
   of apps, leave them out.
 
-**The owner sees it before.** If `remove` or `grant DID reader` takes write access away, the
-preview has `hides`, and the console shows the same in its review:
+#### What the owner decides
+
+This holds for `droidspace remove`, `droidspace grant DID reader` and the review in the console. In a
+Space of the earlier type `app.getbb.project`, everything is always hidden.
+
+**Everything stays readable** if all of this is true:
+
+- The account agreed to it, and the agreement is there now.
+- Its own server answers, so that the owner's version can see what there is to keep.
+- The owner's sign-in can store it. One from an older version can't.
+- There is room for the list. The owner's account stores a short entry for each record that stays, in the
+  part of the Space that only the owner uses. Of what readers can load from one account, an eighth always
+  stays free, so that members and apps still fit.
+
+Otherwise nothing new is kept, and the preview says why. Everything is hidden then, unless an earlier list
+counts again. Without a list there is no way to keep it later. None of these reasons stops a removal.
+
+**An earlier list can count again.** This happens if you kept what an account shared, it got write access
+back, and it is then removed by an older version of Droidspace or with a sign-in from before this version.
+Neither can change the list. So what is on it is readable, unless the account has taken back its agreement
+since, and only what came later is hidden. With such a sign-in, the preview says so. An older version says
+that everything disappears, which isn't true then. After a removal like that, look at `former` in
+`droidspace members` with this version. If the account is `readable` there and shouldn't be, use
+`droidspace hide DID` with a new sign-in.
+
+| In the preview   | What it says                                                                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `change.records` | `keep` or `hide`. Missing if there is nothing to decide, for example because the account never shared                                                    |
+| `stays`          | Only with `keep`: the `total`, what it means for everybody, and in `instead` how to hide everything                                                      |
+| `rule`           | Only with `keep`: that an agent has to show the owner both choices and wait for the answer                                                               |
+| `hides`          | Always without `keep`: what disappears, as below, or that nothing does. With `hide`, `why` has the reason, and `final` says that the owner can't undo it |
+
+- **The approval covers the outcome,** not the number of records. What the account shares before the
+  removal is on the list too. If something can't be kept any more by then, nothing is changed. An approval
+  for keeping never turns into hiding.
+- `--hide-all` hides everything although it could stay. It doesn't ask the account's server. If an earlier
+  list counts, it needs a new sign-in too.
+- **After that the account can't add or correct anything here,** but it can still take back single records,
+  or its agreement. Then readers don't see them any more.
+- **Hiding later** is `droidspace hide DID`, or a button in the console. It hides everything by the account
+  and not single records. An owner can't undo it. But if the account [gets write access
+  back](#if-somebody-gets-write-access-back), its next change here makes everything readable again.
+- **People with an older version see nothing that was kept.** Preview.18 and earlier hide everything
+  that a former writer shared. An older version also keeps nothing new when it removes somebody.
+- `members` has `former` for the owner: each account that shared here and can't any more, with
+  `records: "readable"` or `"hidden"`. "Readable" is what the owner chose. The account may have taken
+  its records back since. `formerIncomplete` says that accounts may be missing.
+
+**If something fails,** the message says how far it came. The list is stored first and has no effect while
+the account can still share, so a repeat is safe:
+
+| What happened                                         | Exit code | What to do                                          |
+| ----------------------------------------------------- | --------- | --------------------------------------------------- |
+| The list couldn't be stored                           | 1         | Repeat it. Nothing was changed                      |
+| The account can still share                           | 1         | Repeat it                                           |
+| It can't, but an older list still counts              | 1         | `droidspace hide DID`                               |
+| Nobody knows whether the access is gone               | 1         | Look at `droidspace members` first                  |
+| It can't be kept any more                             | 2         | Preview again, and read the reason                  |
+| It can't be kept now, because a server doesn't answer | 1         | Repeat it later, or preview again with `--hide-all` |
+
+#### What disappears
+
+If everything is hidden, the preview has `hides`, and the console shows the same in its review:
 
 | Field           | What it says                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -470,6 +538,10 @@ preview has `hides`, and the console shows the same in its review:
 | `unfollowed`    | Only if messages of this account cite too many others to tell whether they belong there                                                       |
 | `decisions`     | The decisions of this account                                                                                                                 |
 | `conversations` | How many conversations that this account started have messages of others. Those messages stay, but the conversation can't be opened or listed |
+| `why`           | Why nothing can stay. Missing if the owner chose to hide everything                                                                           |
+| `ask`           | Only without an agreement: how the other person agrees                                                                                        |
+| `signIn`        | Only if the owner's sign-in is too old: the command for a new one                                                                             |
+| `final`         | That the owner can't undo it                                                                                                                  |
 | `again`         | What giving write access again does                                                                                                           |
 | `incomplete`    | Only if some accounts couldn't be read, so that more can disappear                                                                            |
 
@@ -497,7 +569,161 @@ preview has `hides`, and the console shows the same in its review:
   access offers the app, and the owner installs it again from that offer, before the removal. The
   records of the removed account disappear all the same.
 - `hides` isn't part of the approval, and a Space that can't be read doesn't stop the owner. The
-  approval reads nothing more, so what was shared after the preview disappears too.
+  approval to hide reads nothing more, so what was shared after the preview disappears too.
+
+### If somebody gets write access back
+
+Write access alone shows nothing of what was hidden. But the account's next write puts it on the
+server's list again, whatever it writes: a share, a deletion, an agreement, or taking one back. From
+then on, everything it shared here before and hasn't taken back is readable for everyone who can read
+the Space. Droidspace can't show only a part of it. So it asks before:
+
+- **The owner reads it before giving write access.** The preview of `grant DID writer` has `comesBack`,
+  with the text in `about`, and the console shows the same. It also says if the server doesn't tell now
+  whether anything is hidden. `approval` doesn't cover this, and nothing stops the owner. If everything
+  stayed readable, or if the account never shared here, there is no `comesBack`. The same goes once the
+  person has taken back everything they shared here. Their own server has to say that. If it doesn't
+  answer within three seconds, `comesBack` is there.
+- **The person reads it before every change that would do it.** The preview of `share`, `decision`,
+  `withdraw`, `agree` and the others has `comesBack` with `about`, and `rule` tells an agent to ask the
+  person first. The `approval` then has a second part after a hyphen. Without it, nothing is written. If
+  the account was removed and came back once more since the preview, or if others can read the Space now,
+  the person reads it again.
+- **Programs stop.** `github sync` and every app are refused with exit code 2 and `"needs":"returning"`,
+  already at their first request. So nothing goes out by itself, also not after a restart. This holds
+  for older versions of the apps too. `github sync --watch` doesn't end then. It says why once, tries
+  again every five minutes, and goes on after the confirmation.
+- **bb pauses automatic sharing,** and [one button in its settings](../plugin/README.md#if-hidden-records-would-become-readable-again)
+  lets it go on, for all projects of the account in that Space. The previews in bb and its invitation
+  say it too.
+- **`show-again` lets a program go on.** Run it with the same `--profile`. The preview says what becomes
+  readable, and `readers` lists who can read it. `--approve HASH` notes the answer on this computer, for
+  this sign-in only. It changes nothing in the Space. What was hidden becomes readable with the next change
+  that this sign-in makes. If others can read the Space by then, or after another removal, it asks again.
+
+  ```sh
+  droidspace --profile issues show-again
+  droidspace --profile issues show-again --approve REPLACE_WITH_REVIEWED_DIGEST
+  ```
+
+- **To keep it hidden,** change nothing here, and ask the owner for read access only. After that, the
+  person can take back single items or the agreement, and nothing becomes readable by that. This also
+  works after a removal, without any access.
+- **If everything stayed readable, nothing of this applies.** But until the account's next change here, its
+  own `doctor` says that everything by it is missing, because the server doesn't list it yet. Others
+  still read what was kept.
+- If the server can't say now whether anything is hidden, nothing is written, and another try can help.
+- If the owner's account moved to another server, that server may not know who was removed. Then
+  Droidspace asks whoever has records here and isn't on the server's list, except in the first ten
+  minutes after a write by that account, because the list can be a little late.
+
+### If what a former writer shared stays readable
+
+An account that can no longer share can't correct its records any more. Others can, for
+example with a decision that cites the older one. So an answer that shows something by such an
+account says it in `keptWriters`:
+
+```json
+{
+  "total": 1,
+  "about": "1 account whose records are shown here can no longer share. It can't correct them any more, but others can.",
+  "unread": 0,
+  "accounts": ["did:web:bob.example"]
+}
+```
+
+- **This doesn't make a record outdated.** A decision by such an account still holds until somebody
+  decides otherwise.
+- `total` counts the accounts whose records are in this answer, and `accounts` has up to five of
+  them. Every reader gets both. If an answer shows nothing by such an account and nothing is
+  missing, `keptWriters` isn't there.
+- `unread` counts the accounts whose records stayed readable, but can't be read now. A later
+  correction may be missing then, so every answer about what was shared says it. Another try later
+  can help. No answer says which accounts these are.
+- They aren't in `incomplete` or in `omitted`, because their servers may never come back, and they
+  stop nobody from sharing. Everything else treats the read as incomplete: an error for something
+  that isn't found has exit code 1, and `droidspace check-draft` calls a citation that doesn't open
+  one to try again.
+- If such an account published the mapping that an app's records are read with, nobody can read
+  records of that kind while `unread` counts it. `about` then says so, and `unmapped` lists the kinds.
+- An account with write access again isn't in `total`, also before it shares or changes something here. If it
+  can't be read, it is in `incomplete` like every other writer. So is your own account.
+- Previews before a write only say what can't be read. Lists of apps, of mappings and of
+  what you can take back leave it out.
+- An app that reads these answers doesn't have to know `keptWriters`.
+
+The console shows "Can no longer share here" beside the name of such an account, and
+a line in each opened record. If something can't be read, that stands above the list.
+
+### Agree that it can stay readable
+
+What somebody shared can only stay readable after a removal if they agreed to that before. So
+nobody new shares anything until they have. This holds for the account in one Space, whatever
+sign-in or app it uses, and not for the owner or in Spaces of the earlier type `app.getbb.project`.
+The account's own records say where it stands, and `droidspace doctor` shows it under `agreement`:
+
+| `state`     | When                                                              | Sharing             |
+| ----------- | ----------------------------------------------------------------- | ------------------- |
+| `agreed`    | The agreement is there                                            | as always           |
+| `needed`    | The account shared nothing here yet, or took its agreement back   | only once it agrees |
+| `before`    | It shared here before anybody was asked. It can agree at any time | as always           |
+| `not-asked` | It owns the Space, or the Space has the earlier type              | as always           |
+
+After a complete removal, `doctor` can only say "Space unavailable. Check the URI and membership."
+`droidspace withdraw list` still works then. It has `agreement` as long as the agreement is there.
+
+- **With a writer's sign-in**, the preview of the first share has `agreement` with the `text`, and
+  `approval` covers that text too. `--approve` writes the agreement and the share together, or
+  neither. `rule` tells an agent to ask the person first. Droidspace can't enforce that: whoever
+  approves, agrees.
+- **Any other sign-in is refused** with exit code 2, already at the preview, and so is a sign-in as a
+  writer that an older version made. The reason names the two commands that help:
+
+  ```sh
+  droidspace --profile agree login HTTPS_PDS SPACE agreement
+  droidspace --profile agree agree
+  ```
+
+  Then repeat the last one with `--approve HASH`, and end this sign-in with
+  `droidspace --profile agree logout`. The agreement counts for all sign-ins of the account.
+  The role `agreement` can do nothing else, and no role that a program uses includes it, so that no
+  program can agree for somebody.
+
+- **Without the command line,** anybody can agree and take it back on
+  [a page of the web console](browser.md#agree-that-it-can-stay-readable-or-take-that-back). Each of
+  the two asks for a sign-in with exactly the role `agreement` or `withdraw:agreement`, which ends
+  right afterwards. An invitation tells writers before they accept that they will be asked.
+- **In bb,** the preview of a message and the dialog for automatic sharing show the text. An automatic
+  share never agrees for anybody. It is skipped, and sharing
+  [pauses until the person agrees](../plugin/README.md#agree-to-what-stays-readable).
+- The preview of `agree` says in `items` how many of the account's items are here already, because an
+  agreement covers those too. If they shared here before anybody was asked, or took their agreement
+  back, `about` says what holds until they agree. Only somebody who can write now can agree.
+- **Repeat a command if you don't know whether it arrived.** If its preview had an `agreement`, the same
+  `--approve` value still counts. `agree` says if the agreement is there.
+- **One record is never refused:** an app's report. Readers never see one by somebody who can't write,
+  and an app has to be able to say that it stopped.
+- This holds for people who use this version or a later one. An older version still shares without
+  asking. Then nothing stays readable after a removal.
+
+**Taking it back.** `droidspace withdraw agreement` shows a preview, and `--approve HASH` deletes the
+agreement and nothing else. It needs the role `withdraw:agreement`, which can do only that. It works
+without access too, and no other member's server can hold it up. If the Space's own server doesn't
+answer, try again later. `rule` tells an agent to ask the person first here too.
+
+- **Somebody who can still share:** nothing disappears now. They can't share anything new until they
+  agree again. A new agreement covers everything, also what they shared before.
+- **Somebody who can no longer share:** everything they shared is hidden from others at their next
+  read. They can't undo that themselves. But if the owner lets them share here again, all of it is
+  readable again as soon as they share or change something here. It can also be after the owner's server or theirs
+  was [restored from an older backup](recovery.md#after-a-server-is-restored-from-a-backup). Nothing is
+  deleted.
+- If the account published a mapping that the owner chose, records of that kind by others can't be
+  read then either. `mappings` names the kinds, and `notice` says it. Without access, nobody can see
+  what the owner chose, so it says "if".
+- A small record, `asked`, stays. It says only that the account has agreed here once, and when.
+  Without it, taking the agreement back would look like having shared before anybody was asked.
+- `droidspace withdraw list` shows the agreement under `agreement` and doesn't count it as shared.
 
 ## 10. A choice limits what anyone is shown
 
@@ -634,8 +860,8 @@ for all other parts, sorted by name, with every object inside written the same w
 `droidspace withdraw RESOURCE_ID` deletes a record of the writer's own, with every
 version of that item. It shows a preview, and `--approve HASH` deletes. The sign-in
 `withdraw:COLLECTION` may read, and delete in that one collection. It can't create or
-update. Only one other sign-in can delete, and only [old reports](#old-reports-of-an-app). No app
-asks for either. While one is signed in, any program under the same home folder can use it, so log
+update. Only two other sign-ins can delete: one [old reports](#old-reports-of-an-app), and one
+[your agreement](#agree-that-it-can-stay-readable). No app asks for any of them. While one is signed in, any program under the same home folder can use it, so log
 out when you are done. The result gives the command.
 
 - **The preview says what goes and what stays.** `versions` is how many go. `goes` lists up to 20
@@ -665,6 +891,11 @@ out when you are done. The result gives the command.
   the built-in connectors share. Old reports go [all together](#old-reports-of-an-app).
 - The writer's own repository is read directly and completely, and the publisher of each
   of those mappings must be readable. Otherwise the command fails with exit code 1.
+- **Nobody has to wait for a former writer's server.** Readers can show what a former writer shared
+  [if the owner kept it](sync.md#limits-and-failure-handling). If it can't be read now, you can
+  still take back yours, and the preview says what it can't see: whether that person wrote in your
+  conversation, or, if they published the mapping, which records are versions of one item. If this
+  changes after the preview, review again.
 - If a view leaves the writer out as `too-large`, their records come page by page from their
   own server instead. Each record is checked against its CID, but not whether all are there, as
   an archive's commit shows. `linked` then counts only other people's records.
@@ -681,7 +912,8 @@ none of its words. Only the preview shows those.
 Readers get nothing of the item at their next read. A citation of it has the same
 answer as one that never existed, and a link to it is `unavailable-or-changed`. If you share it
 again under the same key, what cited it before [stays without that link](memory.md#if-a-source-changed).
-No marker stays in the Space. Copies and quotations elsewhere stay.
+No marker stays in the Space. Copies and quotations elsewhere stay. If your server is [restored from
+an older backup](recovery.md#after-a-server-is-restored-from-a-backup), the item is there again.
 
 ### Take back only words that were edited out
 
@@ -706,7 +938,7 @@ A search [leaves it out](memory.md#search-every-application), but a citation or 
   the item changes in between, review again.
 - **If the order of any version is unknown, the command refuses.** Two can have the same time, or one a
   time that isn't in UTC, also if it is one old version among many good ones. That one can be the
-  current version, and a deletion can't be undone. Only `droidspace withdraw ID` goes on then, and it
+  current version, and you can't undo a deletion. Only `droidspace withdraw ID` goes on then, and it
   takes all versions. The list names such items under `unordered`, with one of the IDs.
 - `nothing-left` means that no older version has such words. `not-compared` means that none of those
   that could be compared has them, and what is left open:
@@ -722,6 +954,36 @@ A search [leaves it out](memory.md#search-every-application), but a citation or 
 
 A citation of a version that went no longer resolves, also where the cited words still stand in the
 current version. The preview counts such records under `linked`.
+
+### If you no longer have access
+
+What you shared is on your own server, and that server lets you delete it whoever may read the
+Space. So the same commands work after the owner removed you, or made you a reader, with the same
+sign-ins, previews and approvals. Your own server doesn't need the Space's server for that.
+
+- **Droidspace asks the Space's server first.** Only a clear refusal of your account leads here,
+  and it asks twice: the server's address can have changed. If the server doesn't answer, or
+  answers anything else, the command fails and changes nothing. It asks once more just before it
+  deletes.
+- `access` is in every answer then. `"none"` means that you have no access. A server gives the same
+  answer if there is no such Space, so an account that never was a member learns nothing. `"read"`
+  means that you can only read.
+- **With `"none"`, the preview has only your own records.** `linked` and `audience` are `"unknown"`,
+  and `notice` says it: who can read the Space can't be seen, nor whether records by others point to
+  yours or repeat its words. With `"read"`, the preview has all of that, as always.
+- **Which versions belong together** comes from the mapping that you published yourself, because
+  the owner's choice can't be read. An app shares with the account that published its mapping, so
+  this works for what an app shared. If somebody else published the mapping, the record goes
+  alone. Then there is `otherVersions: "unknown"`, `unidentified` names your other records in that
+  collection, and `--edited` is refused with exit code 2.
+- **A conversation's title** can go once your own messages in it are gone. With `"none"`, nobody can
+  tell you whether others wrote in it. The preview says so. With `"read"`, it can't go while
+  others have messages in it.
+- `list` has neither `tooMuch` nor `reports`, because readers get nothing by you anyway. Old
+  reports can't be taken back without write access.
+- If your access changes after the preview, review again. An account that may write again can take
+  back at once, without sharing anything first. But that makes [everything else that was
+  hidden](#if-somebody-gets-write-access-back) readable again, and the preview says so.
 
 ### If your records are too large
 

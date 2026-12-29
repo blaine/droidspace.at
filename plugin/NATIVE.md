@@ -8,7 +8,9 @@ account. This preview supports trusted, single-user bb servers.
 
 The line at the top of a thread says whether your next message is shared, and
 with whom. If sharing is paused or bb can't tell, it gives the reason. Open the
-line for the readers and more. **Published** means that an earlier copy exists.
+line for the readers and more. **Published** means that an earlier copy exists, not that
+every message is in it. If bb knows that a recent message of yours wasn't shared, the
+line says so. Open it for the reason.
 
 Open **Droidspace → What I’m sharing** to search outgoing sidebar threads across
 all connected Spaces by title, project, Space or reader. Select a thread to open

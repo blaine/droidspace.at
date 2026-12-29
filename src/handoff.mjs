@@ -1,7 +1,8 @@
 // A handoff is an ordinary observation whose text carries passage citations.
 // Publishing and checking both resolve every citation against the Space.
+import { mayAgree } from './profile.mjs'
 import { requirePublisher, UsageError } from './commands.mjs'
-import { outOfReach } from './left-out.mjs'
+import { outOfReach, withKept } from './left-out.mjs'
 import { runAction } from './collaboration.mjs'
 import { bindProject } from './client.mjs'
 import { quotes } from './evidence.mjs'
@@ -10,6 +11,7 @@ import { namedIn, offered } from './named.mjs'
 import { refuseSecrets } from './secrets.mjs'
 import { cutCitations, unnamed } from './recall.mjs'
 import { isId, open as openRecord } from './signpost.mjs'
+import { refuseTooLong } from './text-size.mjs'
 
 export const handoffHelp = `Handoffs
   handoff THREAD [MESSAGE...]        Preview a handoff from stdin. Cite evidence as dsc1_...
@@ -98,9 +100,14 @@ export async function handoff(args, account, session, options) {
   const memory = account.open(space)
   if (args[0] === 'check') {
     if (args.length !== 2) throw new UsageError(handoffHelp)
-    const { item, formerWriters } = await runAction(['read', args[1]], project, {
-      stateDir,
-    })
+    let last
+    const state = async () => (last = await project.state())
+    const read = ['read', args[1]]
+    const { item, formerWriters } = await runAction(
+      read,
+      { ...project, state },
+      { stateDir },
+    )
     if (item.kind === 'thread' || item.kind === 'gitLink')
       throw new UsageError('Choose a message.')
     // The text can rest on it without citing it, so the check would miss it.
@@ -113,7 +120,7 @@ export async function handoff(args, account, session, options) {
     const some = citations.slice(0, limit)
     const reading = some.length && (await quotes(memory, space, await lenses()))
     const { incomplete } = reading ? reading.seen.view : {}
-    return {
+    const answer = {
       untrusted: true,
       ...(incomplete && { incomplete }),
       ...(formerWriters && { formerWriters }),
@@ -126,6 +133,7 @@ export async function handoff(args, account, session, options) {
       evidence: await resolve(some, async () => reading, true),
       omitted: Math.max(0, citations.length - limit),
     }
+    return withKept(answer, last)
   }
   if (!args.length) throw new UsageError(handoffHelp)
   if (role !== 'handoff' || args[0] === '--new') requirePublisher(role)
@@ -165,6 +173,7 @@ async function publish(kind, args, account, session, { input, lenses, stateDir }
   const text = await input()
   // Before any advice about citations, which would come first otherwise.
   refuseSecrets({ ...(opening && { 'the title': opening }), 'the text': text })
+  refuseTooLong({ 'the text': text })
   // A message that is named by its ID is a source as well, but not for a handoff.
   const sourced = kind !== 'observation' && rest.length > 0
   const cite =
@@ -228,6 +237,7 @@ async function publish(kind, args, account, session, { input, lenses, stateDir }
   const result = await runAction([kind, ...thread, ...messages, ...approval], project, {
     opening,
     uncited: true,
+    mayAgree: mayAgree(session),
     input: async () => text,
     stateDir,
   })

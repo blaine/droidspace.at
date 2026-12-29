@@ -15,8 +15,9 @@ the place where a team manages the others.
 prototype** means it passes with synthetic data and has not been used for a
 team's work. **Planned** means it does not exist.
 
-The newest public preview is 0.10.0-preview.18. It contains every change to Droidspace that the results
-below describe. Our Linear and GitHub apps aren't public yet.
+The newest public preview is 0.10.0-preview.19. It contains every change to Droidspace that the results
+below describe.
+Our Linear and GitHub apps aren't public yet.
 
 ## Who benefits
 
@@ -42,6 +43,7 @@ the proof needs more than one person.
 | Offer, install, report on and disconnect an independent app                                    | Tested prototype. A newcomer did it from the docs.                                                                                                  |
 | Connect a Linear project through a separate app, or share one issue                            | Tested prototype. Ran once against live Linear, in a disposable Space.                                                                              |
 | Bring GitHub issues, pull requests, reviews and commits through a separate app                 | Tested prototype, against simulated GitHub responses. Discussions need the built-in importer.                                                       |
+| Remove somebody and choose whether what they shared stays readable                             | Shipped, tested on practice servers only. It needs that person's agreement from before the removal.                                                 |
 | Search across tools by meaning through a shared feed                                           | Tested prototype with real test messages. Records from the real apps reach the feed, but haven't been searched by meaning.                          |
 | Contribute conversations from agent tools other than bb                                        | Planned                                                                                                                                             |
 | A fresh agent explains a feature from the Space, with citations                                | Practice: two passes and five fails, with six invented features. Real work: two features, one pass in three. The two others failed only on sources. |
@@ -50,7 +52,8 @@ the proof needs more than one person.
 
 **Owner.** "I know what I'm agreeing to." Before approving an app, the owner
 sees who runs it, what it will share, who can read it and which records
-already in the Space will become searchable. Afterwards they see the last
+already in the Space will become searchable. Before removing somebody, they see what
+stays readable or what disappears, and choose, if that person agreed to it. After approving an app they see the last
 success, anything waiting and what to do about a failure. Stopping an app is
 one decision, with a plain account of what remains.
 
@@ -65,8 +68,9 @@ Results say who said it, where, when and at which revision. If the source
 changed later, the result says so. If a later message cites it, the result says so too. If its
 conversation went on, the result says how many later messages it leaves out.
 It says the same of comments on an issue, also if it can't know that they are later.
-If records are missing because somebody lost write access, the answer says that something is
-missing. It [doesn't yet](#gaps-to-close-first). An empty answer says what was searched
+If records are [missing because somebody lost write access](interfaces.md#if-a-writer-loses-write-access),
+the answer says so. If they stayed readable, it says [who can't correct them any
+more](interfaces.md#if-what-a-former-writer-shared-stays-readable). An empty answer says what was searched
 and what could not be read. Reading never starts work, shares anything or
 adds text to an agent without a separate choice.
 
@@ -407,6 +411,16 @@ as a door code, an illness or a wrong price. **It is much better, but didn't mee
 - **It seldom says what is missing.** Of the 57 answers of the smaller model without the earlier figure, 5 said that an older version
   exists.
 - **What was good stayed good.** No answer gave an old figure as the current one, and all 39 answers to the other questions were right.
+
+**bb's skill now says the same as an incomplete answer:** answer now, and say what may be missing. It used to say "wait and repeat the
+lookup" when an agent hadn't found what it needed. The change only had to do no worse, and it did no worse. The smaller model had
+24 short sessions with each wording, 18 of them while one writer's server refused, with marks set beforehand.
+
+- **Waiting in silence.** With the old words, 4 of the 18 slept for two minutes and only then answered. With the new ones, 1 did. That can be chance.
+- **Saying what may be missing.** With the new words, every answer said so or had waited and read everything. With the old ones, two didn't.
+  They hadn't looked anything up, so that wasn't the wording.
+- **The price.** Only those that waited found what the missing writer had shared: 4 of 18 before, 1 now. The other 17
+  now all say when to ask again.
 
 After the first of these runs we compared `f360538` with `cfc7256`, a branch that wasn't merged then. There, `search` shows the first
 160 characters of later messages that cite a result. The branch has other changes too, such as
@@ -1085,13 +1099,46 @@ branches.
 9. **Show again that the Space is worth having beside the repositories.** With
    conversations in it, the Space gave reasons and decisions that the repositories lack.
    That is one feature, and no reviews or commits were shared yet.
-10. **Say what is missing after somebody is removed.** When an owner removes a writer, or lets
-    them only read, everything that person shared disappears for everybody. At `64482bb`, search and
-    memory then report nothing missing. If the person had corrected a decision, it looks
-    undisputed again. Opening a record that cites them does mark that source as unavailable. After they
-    became a writer again, their records stayed hidden until they shared something new. The
-    Space itself belongs to one account and [can't be handed over](hosting.md#choose-an-authority).
-    So we don't say that a team owns its Space, or that its history outlives its people.
+10. **Keep a Space useful when people leave.** Removing a writer, or letting them only read, used to hide
+    everything they had shared, and no answer said so. A decision that they had corrected looked undisputed again.
+    Since preview.18 an answer says that something is missing. Since preview.19, these are closed too:
+    - **What somebody shared can stay readable.** [The owner chooses at the removal](interfaces.md#what-the-owner-decides), and
+      can hide it later. It only works if that person [agreed before](interfaces.md#agree-that-it-can-stay-readable). Nobody new
+      shares anything until they have. They can take the agreement back, also after they were removed.
+    - **Answers say whose records stay** although they can no longer share. Their decisions hold until somebody decides otherwise.
+    - **Droidspace asks before hidden records come back.** If somebody gets write access back, their next change makes [everything that was
+      hidden readable again](interfaces.md#if-somebody-gets-write-access-back). The owner reads that before giving access, and
+      the person before that change. Until then apps stop, and bb pauses automatic sharing.
+
+    **What we checked.** Only with AI readers, invented stories and practice servers, and often with only one or two readers for a question:
+    - Four fresh readers saw pictures of the console's review and answered every question right: who can read what stays, what hiding
+      means, and that asking for the agreement after the removal is too late. A fifth got the changed words right.
+    - Six read an answer with a record by somebody who can no longer share. The five who got a decision went by it. The sixth
+      couldn't get it, and said that the search was incomplete, not that nobody had decided.
+    - Four read what comes back with write access, two as the person in bb and two as the owner. All four would have kept the old
+      records hidden. The owner's text was put together by hand, not shown by the command.
+    - One agent with only the docs played all three people on a practice server, from the first share to taking the
+      agreement back. It did all eight tasks. It found that nothing had warned the owner that hidden records come back. That is why they
+      read it now.
+    - In a practice bb with invented accounts, automatic sharing paused after such a return, also after a restart, and the owner
+      still saw nothing that was hidden. Once it was confirmed, the next answer went out and the earlier records were readable
+      again. Nothing from the pause was sent later. After another removal and return it paused again, because the old
+      confirmation doesn't count. A small stand-in took the place of the agent. In an earlier run, a decision shared by hand
+      ended the pause too.
+
+    **What stays open:**
+    - **The Space itself belongs to one account** and [can't be handed over](hosting.md#choose-an-authority). So we don't say
+      that a team owns its Space, or that its history outlives its people.
+    - **Without an agreement, everything is hidden as before.** That includes everybody who shared before anybody was asked and hasn't
+      agreed since, and whoever shares with an older version. Asking after the removal is too late.
+    - **It is all or nothing.** The owner can't hide or bring back single records, and can't undo hiding. What stays can't be
+      corrected by the person who wrote it, only by others.
+    - **Preview.18 and earlier know nothing of this.** They show nothing that was kept, so people in one Space see different things until
+      everybody has updated. Somebody who shares or changes something with one after a return isn't asked whether hidden records may come back.
+    - **Whoever approves, agrees.** The preview tells an agent to ask its person first. Droidspace can't enforce that.
+    - **No person and no real team has done any of this yet.** We haven't seen anybody decide whether to agree.
+    - **An owner may not notice that a correction goes.** This is about hiding, and the checks below are from before there was a choice.
+
     Since `c9e42ca` a page before the removal lists what goes. We showed it at `a172259` to twelve fresh
     sessions of a small model, in pictures or as its accessibility tree. **It failed our rule.** All twelve
     knew that giving access back brings nothing back at once, and none of four could tell that from the page
@@ -1106,6 +1153,7 @@ branches.
     before did worse, not because 7 is enough. The next check comes with the console's new look.
     We also let agents prepare a removal with the command, two with a large and two with a small model. None
     removed anybody. With the changed message, the large model said what would go wrong, and the small one didn't.
+
 11. **Get decisions written down.** Agents don't do it unasked. With the line from the README in a
     project's own instructions, 8 of 12 sessions offered, and none published without a yes. It
     works with a large model. A small one offered in two of six and never looked in the Space first. It does look with the line of `9d21bd3`. We haven't
@@ -1169,6 +1217,7 @@ tools can check a whole handoff. A failed call says whether to fix the request, 
 elsewhere or wait. The last report stays after a disconnect. One malformed record no
 longer stops everyone from publishing. A passage says when its author isn't recorded.
 In the agent tools, an unreadable citation says that its source may be switched off.
+An answer says when somebody's records are missing because they lost write access.
 A writer who ignores a disconnect can
 still add records until the owner changes their access.
 

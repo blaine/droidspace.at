@@ -7,6 +7,7 @@ import { createConsole } from '../web/server.mjs'
 import { directory } from '../web/directory.mjs'
 import { checkEndpoints, publicOrigin, identityService } from '../web/oauth.mjs'
 import { createPairing } from '../web/pair.mjs'
+import { nobodyShared } from './web-browser.mjs'
 
 const origin = 'https://console.example.org'
 const service = 'https://pds.example.org'
@@ -89,7 +90,7 @@ async function fixture(t, options = {}) {
   const open = async () => ({
     did,
     close: async () => {},
-    open: () => ({ members: async () => [{ did, read: true, write: true }] }),
+    open: () => nobodyShared({ members: async () => [{ did, read: true, write: true }] }),
   })
   const app = createConsole({ origin, recent, oauth, open, federated: true, ...options })
   t.after(async () => {

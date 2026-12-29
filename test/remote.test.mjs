@@ -10,7 +10,7 @@ import { PasswordSession } from '@atproto/lex-password-session'
 import { SpaceClient } from '@atproto/lex-space'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { fromAgent } from '../src/transport.mjs'
-import { profileFile, restore, logout } from '../src/profile.mjs'
+import { loginTarget, logout, profileFile, restore } from '../src/profile.mjs'
 import { beginRemote } from '../src/remote.mjs'
 import { createPairing } from '../web/pair.mjs'
 import { consent } from './consent.mjs'
@@ -120,7 +120,10 @@ test(
         reconstructed.searchParams.set('request_uri', pushed)
         assert.equal(reconstructed.href, login.href)
       } else assert.equal(pushed, undefined)
-      const next = await consent(login, user, password, metadata.scope)
+      // The metadata lists more for a writer: the scope of an older bb too.
+      const asked = { ...config, ...extra }
+      const { scope } = loginTarget(asked.space, asked.role)
+      const next = await consent(login, user, password, scope)
       assert.equal(next.searchParams.get('redirect_uri'), origin + '/pair/callback')
       const params = new URLSearchParams()
       for (const key of ['code', 'iss', 'state'])

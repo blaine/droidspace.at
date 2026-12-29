@@ -7,6 +7,7 @@ import React, { act } from 'react'
 import ts from 'typescript'
 import { runAction, recordId } from '../src/collaboration.mjs'
 import { identity } from '../src/model.mjs'
+import { AgreementNeeded, agreementText, leads } from '../src/agreement.mjs'
 
 const code = ts.transpileModule(
   readFileSync(new URL('./conversation.tsx', import.meta.url), 'utf8'),
@@ -73,17 +74,21 @@ async function mount(t, options = {}) {
     members: async () => [me, repo].map((did) => ({ did, read: true, write: true })),
     state: async () => ({
       snapshot: { space, records },
+      agreement: options.needed ? 'needed' : 'agreed',
       revisions: new Map([thread, target].map((r) => [identity(r), 'revision1'])),
     }),
     requireRoom() {},
-    publish: async (rows) => published.push(...rows),
+    publish: async (rows, allowed, { agrees }) => {
+      if (options.needed && !agrees) throw new AgreementNeeded(space)
+      published.push(...rows)
+    },
   }
   async function run(r) {
     calls.push(r)
     const id = recordId(r.target)
     const args = r.action === 'ask' ? ['ask', recordId(thread), r.to, id] : [r.action, id]
     if (r.approval) args.push('--approve', r.approval)
-    return runAction(args, project, { input: async () => r.text })
+    return runAction(args, project, { input: async () => r.text, mayAgree: true })
   }
   const render = async (changes) =>
     act(async () =>
@@ -117,7 +122,7 @@ test('ask cites the selection, edits invalidate review, only approval writes', a
   assert.ok(button('Approve'), document.body.textContent)
   assert.equal(published.length, 0)
   await edit('textarea', ' why now? ')
-  assert.equal(button('Approve'), undefined)
+  assert(!button('Approve'))
   await click('Preview')
   await click('Approve')
   assert.match(calls[2].approval, /^[a-f0-9]{64}$/)
@@ -125,6 +130,57 @@ test('ask cites the selection, edits invalidate review, only approval writes', a
   assert.equal(published[0].value.text, ' why now? ')
   assert.deepEqual(published[0].value.citations, [{ ...target, cid: 'revision1' }])
   assert.match(document.body.textContent, /Published/)
+})
+test('the first question takes the agreement along, and says so above its button', async (t) => {
+  const { published, render } = await mount(t, { needed: true })
+  await edit('textarea', 'why?')
+  await click('Preview')
+  const wanted = leads.share + agreementText.replaceAll('\n\n', '')
+  const all = document.body.textContent
+  assert(all.includes(wanted + 'Agree and publish to SpaceCancel preview'), all)
+  assert(!button('Approve'))
+  await click('Agree and publish')
+  assert.equal(published.length, 1)
+  assert.match(document.body.textContent, /Published to the Space\./)
+  // With an older sign-in, the page on which anybody can agree.
+  const page = 'https://console.example/#agreement=demo'
+  await render({
+    run: async () => {
+      throw new compiled.Refused('Not yet.', 'agreement', page)
+    },
+  })
+  await edit('textarea', 'why now?')
+  await click('Preview')
+  assert.match(
+    document.body.textContent,
+    /Not yet\. Your sign-in in this bb can’t store your agreement\..* Once you have agreed, preview it again\. Your text stays here\./,
+  )
+  assert.equal(query('[role=status] a').href, page)
+})
+test('a question that brings hidden records back says so above its button', async (t) => {
+  const about = 'All of it becomes readable again.'
+  const { published, run, render } = await mount(t)
+  // As the server of bb does: its approval covers what comes back too.
+  const approvals = new Map()
+  await render({
+    run: async (r) => {
+      const { approval } = r
+      const result = await run({
+        ...r,
+        ...(approval && { approval: approvals.get(approval) }),
+      })
+      if (!result.preview) return result
+      approvals.set('f'.repeat(64), result.approval)
+      return { ...result, approval: 'f'.repeat(64), comesBack: { about } }
+    },
+  })
+  await edit('textarea', 'why?')
+  await click('Preview')
+  const all = document.body.textContent
+  assert(all.includes(about + 'Approve and publish to Space'), all)
+  await click('Approve')
+  assert.equal(published.length, 1)
+  assert.match(document.body.textContent, /Published to the Space\./)
 })
 test('a reader without a name can be chosen by the whole account ID', async (t) => {
   await mount(t, { handles: { [repo]: '', [me]: '' } })
@@ -141,7 +197,7 @@ test('reply binds the question and suppresses mismatched previews', async (t) =>
   await edit('textarea', 'My answer')
   await render({ run: async (r) => ({ ...(await run(r)), writer: repo }) })
   await click('Preview')
-  assert.equal(button('Approve'), undefined)
+  assert(!button('Approve'))
   await render()
   await click('Preview')
   assert.ok(button('Approve'), document.body.textContent)
@@ -151,7 +207,7 @@ test('reply binds the question and suppresses mismatched previews', async (t) =>
 })
 test('reader handoff quotes only the reviewed record and clears across scopes', async (t) => {
   const { calls, render, run } = await mount(t, { writer: false })
-  assert.equal(button('Preview'), undefined)
+  assert(!button('Preview'))
   await click('Review local')
   assert.ok(query('textarea'), document.body.textContent)
   const data = JSON.parse(query('textarea').value)
@@ -159,17 +215,17 @@ test('reader handoff quotes only the reviewed record and clears across scopes', 
   assert.deepEqual(data.source.ref, target)
   assert.equal(data.source.revision, 'revision1')
   assert.equal(data.automaticSharing, false)
-  assert.equal(query('img'), null)
+  assert(!query('img'))
   assert.equal(button('Select').disabled, true)
   await act(async () => query('input').click())
   await click('Select')
   assert.equal(query('textarea').selectionEnd, query('textarea').value.length)
   assert.deepEqual(calls, [{ action: 'read', me, target }])
   await render({ me: repo })
-  assert.equal(query('textarea'), null)
+  assert(!query('textarea'))
   await render({ target: { ...target, space: space + '2' }, run: () => run(calls[0]) })
   await click('Review local')
-  assert.equal(query('textarea'), null)
+  assert(!query('textarea'))
 })
 test('late preview cannot restore an old selection or draft', async (t) => {
   const pending = Promise.withResolvers()
@@ -184,7 +240,7 @@ test('late preview cannot restore an old selection or draft', async (t) => {
     ),
   )
   assert.equal(query('textarea').value, '')
-  assert.equal(button('Approve'), undefined)
+  assert(!button('Approve'))
 })
 test('an uncertain publication consumes the preview and hides raw errors', async (t) => {
   const { run, render } = await mount(t)
@@ -202,9 +258,12 @@ test('an uncertain publication consumes the preview and hides raw errors', async
   await click('Preview')
   await click('Approve')
   assert.equal(attempts, 1)
-  assert.equal(button('Approve'), undefined)
+  assert(!button('Approve'))
   assert.doesNotMatch(document.body.textContent, /sensitive details/)
-  assert.match(document.body.textContent, /unconfirmed/)
+  assert.match(
+    document.body.textContent,
+    /We can’t tell whether your question was shared\. Look in the conversation first\./,
+  )
 })
 test('a refusal by the owner’s limit gives its reason instead', async (t) => {
   const { render } = await mount(t)

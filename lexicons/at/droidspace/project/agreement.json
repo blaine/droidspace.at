@@ -1,0 +1,31 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.project.agreement",
+  "description": "What somebody who shares here agreed to. Under the key after-removal, what they shared may stay readable after they lose write access, as far as the owner's list has it. A reader refuses unknown fields.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "createdAt"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "terms": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The version of the terms. The record under after-removal needs it, and counts for nothing without it."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Exactly as toISOString() gives it."
+          }
+        }
+      }
+    }
+  }
+}

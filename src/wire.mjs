@@ -5,7 +5,8 @@ import {
   collectionsFor,
 } from './namespace.mjs'
 import { l } from '@atproto/lex-schema'
-import { cut, edges, identity, isCut, reconstruct } from './model.mjs'
+import { due, turn } from './turns.mjs'
+import { cut, edges, identity, isCut, reconstruct, reconstructInTurns } from './model.mjs'
 
 const string = l.string()
 const reference = {
@@ -69,10 +70,11 @@ export function pin(value, revisions) {
 // Find the records that cannot be shown beside the rest. A record is judged by
 // its own content, or by a claim it makes about another record. It can never
 // cause an unrelated record, or the target of its claim, to be left out.
-function unusable(space, records) {
+async function unusable(space, records) {
   const bad = new Map()
   const index = new Map()
   for (const row of records) {
+    if (due()) await turn()
     const id = identity({ space, ...row })
     try {
       reconstruct({ space, records: [row] })
@@ -118,6 +120,7 @@ export async function readProject(client, { signal } = {}) {
     else omitted.set(id, 'invalid')
   }
   for (const row of records) {
+    if (due()) await turn()
     for (const { target } of edges(row.value)) {
       const actual = revisions.get(identity(target))
       // Only this reader cuts, never whoever wrote the record.
@@ -135,12 +138,12 @@ export async function readProject(client, { signal } = {}) {
   signal?.throwIfAborted()
   let projected
   try {
-    projected = reconstruct({ space, records })
+    projected = await reconstructInTurns({ space, records })
   } catch {
-    for (const [id, reason] of unusable(space, records)) omitted.set(id, reason)
     signal?.throwIfAborted()
+    for (const [id, reason] of await unusable(space, records)) omitted.set(id, reason)
     drop()
-    projected = reconstruct({ space, records })
+    projected = await reconstructInTurns({ space, records })
   }
   const { records: sorted, gaps } = projected
   const result = { snapshot: { space, records: sorted }, revisions, gaps }

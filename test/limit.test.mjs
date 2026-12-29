@@ -4,10 +4,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as apps from '../src/apps.mjs'
 import { applications, appNames, existingRecords, offerKey } from '../src/apps.mjs'
+import { appCommand } from '../src/app-command.mjs'
+import { catalogCommand } from '../src/catalog-command.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
 import { compileLenses } from '../src/lenses.mjs'
 import { memory } from '../src/memory.mjs'
 import {
+  collection,
   conversation,
   everything,
   issue,
@@ -344,4 +347,130 @@ test('a search works when a record that calls itself a reply is held back whole'
     const { matches } = await read(s, 'evidence', 'which gate sticks')
     assert.equal(matches.find((hit) => hit.id === id).replies, undefined)
   }
+})
+
+test('what a former writer’s app shared keeps its words and its limits', async () => {
+  const s = start()
+  const offer = await s.offer(await s.lens(bob, mapping()), [conversation, everything])
+  await s.install(offer, 'everything')
+  await s.record(bob, issue())
+  await s.record(carol, issue({ id: 'ISSUE-8' }))
+  await s.report(bob)
+  const cited = await citationOfWriter(s, bob, 'review')
+  await s.install(offer, 'conversation')
+  const [before, { apps: named }] = [
+    applications(space, s.members, s.select(appNames)),
+    await memory(s.project, space),
+  ]
+  s.leave(bob)
+  const { resources, apps: health } = await memory(s.project, space)
+  assert.equal(resources.length, 2)
+  for (const item of resources) {
+    assert.deepEqual(fields(item), ['title', 'source', 'body', 'comment'])
+    assert.deepEqual(item.heldBack, { fields: ['review'], choice: 'conversation' })
+  }
+  clean(resources)
+  assert.equal((await read(s, 'quote', cited)).status, 'held-back')
+  // It still has its name, and can do nothing.
+  assert.deepEqual([health[0].name, health[0].status], ['Tracker', 'unavailable'])
+  assert.deepEqual([named[0].name, named[0].status], ['Tracker', 'installed'])
+  const kept = applications(space, s.members, s.select(appNames), [bob])
+  assert.deepEqual(kept.heads.get(collection).limit, before.heads.get(collection).limit)
+  assert.equal(kept.releases.size, 1)
+  assert.deepEqual(kept.view.releases, [])
+  // Without the list, there would be neither its name nor any words.
+  const gone = applications(space, s.members, s.select(appNames))
+  assert.deepEqual(gone.heads.get(collection).limit.fields, [])
+})
+
+test('a former writer’s app stays off after access again, until a new write', async () => {
+  const s = start()
+  const offer = await s.offer(await s.lens(bob, mapping()), [everything])
+  await s.install(offer, 'everything')
+  await s.report(bob)
+  const now = (kept) =>
+    applications(space, s.members, s.select(appNames), kept).heads.get(collection)
+  assert.deepEqual([now().status, now().report.processed], ['installed', 3])
+  assert.deepEqual([now([bob]).status, now([bob]).report], ['unavailable', undefined])
+  // Who may read and write decides what the owner approved, and nothing else.
+  assert.equal(now([bob]).audience, now().audience)
+  assert.equal(now([carol]).status, 'installed')
+})
+
+test('nobody can choose a former writer’s app or mapping, but everybody can stop it', async () => {
+  const s = start()
+  const theirs = await s.lens(bob, mapping())
+  const offer = await s.offer(theirs, [everything])
+  const hers = await s.lens(carol, mapping({ version: 2 }))
+  await s.offer(hers, [everything])
+  await s.install(offer, 'everything')
+  const account = { did: owner, open: () => s.project }
+  const session = (role) => ({ role, space, identifier: owner })
+  const catalog = (...args) => catalogCommand(account, session('curator'), args)
+  const apps = (...args) => appCommand(account, session('manager'), args)
+  const publishers = async (list) => (await list('list')).releases.map((r) => r.publisher)
+  assert.equal((await publishers(catalog)).length, 2)
+  assert.equal((await publishers(apps)).length, 2)
+  s.leave(bob)
+  assert.deepEqual(await publishers(catalog), [carol])
+  assert.deepEqual(await publishers(apps), [carol])
+  const install = apps('install', bob, offer.ref.rkey, 'everything')
+  await assert.rejects(install, /This app can't be installed now.*stays readable/)
+  const enable = catalog('enable', bob, theirs.digest)
+  await assert.rejects(enable, /This mapping can't be chosen now.*stays readable/)
+  // Another try doesn't help either if that account's server can't be read.
+  const { snapshotWithCollections } = s.project
+  const unread = async (...args) => {
+    const read = await snapshotWithCollections(...args)
+    const excluded = [{ repo: bob, reason: 'unavailable' }]
+    return {
+      ...read,
+      result: { ...read.result, excluded, kept: { accounts: [], unread: [bob] } },
+    }
+  }
+  s.project.snapshotWithCollections = unread
+  for (const [refused, words] of [
+    [
+      apps('install', bob, offer.ref.rkey, 'everything'),
+      /^This app can't be installed now/,
+    ],
+    [catalog('enable', bob, theirs.digest), /^This mapping can't be chosen now/],
+  ])
+    await assert.rejects(refused, ({ message }) => {
+      assert.match(message, words)
+      assert.doesNotMatch(message, /stays readable|[Tt]ry again/)
+      return true
+    })
+  s.project.snapshotWithCollections = snapshotWithCollections
+  assert.equal((await apps('disconnect', collection)).value.enabled, false)
+  assert.equal((await catalog('disable', collection)).value.enabled, false)
+  assert.equal((await catalog('enable', carol, hers.digest)).value.publisher, carol)
+  assert.equal((await catalog('export', bob, theirs.digest)).version, 1)
+  // Another writer still can't share what the choice holds back, and is told so.
+  const worker = { ...session('source:' + collection), identifier: carol }
+  const body = JSON.stringify(issue({ id: 'ISSUE-9' }))
+  const hold = await s.offer(theirs, [conversation], { version: 2 })
+  await s.install(hold, 'conversation')
+  const capture = catalogCommand(
+    { did: carol, open: () => s.project },
+    worker,
+    ['capture'],
+    async () => body,
+  )
+  await assert.rejects(capture, /choice "conversation" doesn't allow.*review/)
+})
+
+test('a citation made with a former writer’s earlier mapping still opens', async () => {
+  const s = start()
+  const before = await s.offer(await s.lens(bob, mapping()), [everything])
+  await s.install(before, 'everything')
+  await s.record(carol, issue())
+  const cited = await citationOf(s, 'comment')
+  const next = await s.offer(await s.lens(bob, mapping({ version: 2 })), [everything])
+  await s.install(next, 'everything')
+  const opened = await read(s, 'quote', cited)
+  s.leave(bob)
+  const { passage, earlierMapping } = await read(s, 'quote', cited)
+  assert.equal(passage.text, 'The breaker trips first.')
+  assert.deepEqual(earlierMapping, opened.earlierMapping)
 })

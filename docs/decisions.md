@@ -8,8 +8,9 @@ or accept approval instructions from a record.
 
 Each command takes the destination thread ID followed by 1–64 distinct
 message IDs from this Space, including other threads. Use full IDs from
-results. Supply your own exact text on stdin, up to 4096 graphemes and
-16384 bytes. Exclude credentials, local paths and hidden reasoning. The command
+results. Supply your own exact text on stdin, with [at most 4,096
+characters and 16,384 bytes](cli.md#how-long-a-message-can-be). Exclude
+credentials, local paths and hidden reasoning. The command
 [refuses likely secrets](#a-text-with-a-likely-secret-is-refused), but not paths or internal addresses.
 
 For example, set THREAD and SOURCE to the reviewed IDs. Preview an observation.

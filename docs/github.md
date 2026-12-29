@@ -146,7 +146,11 @@ It runs immediately and waits five minutes between passes. Each pass
 prints one JSON report. Stop the foreground process with Ctrl+C. No
 daemon, webhook or scheduler is installed. Treat reports as private.
 A connection, access or publication error can stop the process. Inspect
-the error and run a dry run before restarting. If a write succeeded just
+the error and run a dry run before restarting. If only the person whose
+account this is can go on, because they have to agree first or to
+[confirm what becomes readable again](interfaces.md#if-somebody-gets-write-access-back),
+the process stays. It says why once, shares nothing, and tries again
+every five minutes, so it goes on by itself after that. If a write succeeded just
 before interruption, the next pass reuses its deterministic record key.
 
 ### Progress and recovery

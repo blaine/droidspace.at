@@ -160,6 +160,7 @@ function fixture(initial = [a, b]) {
             did: me,
             open: () => ({
               members,
+              ownAgreement: async () => ({ state: 'agreed' }),
               snapshot: read('snapshot'),
               snapshotWithCollections: async (schemas, discover) => {
                 const additional = serveRows(hooks.app ?? [], schemas, discover)
@@ -394,6 +395,35 @@ test('bb says that somebody who shared here lost write access, to agents and to 
   f.hooks.result = { former: { total: 1, accounts: [guest] } }
   const owned = contract.state.output.parse(await f.rpc.state(null, ctx)).spaces[0]
   assert.deepEqual(owned.snapshot.formerWriters.accounts, [guest])
+})
+
+test('bb says whose records stay readable, and if they can’t be read now', async () => {
+  const f = fixture()
+  await f.ready()
+  await f.turnOn()
+  const shown = async (kept) => {
+    f.hooks.result = kept && { kept }
+    const { spaces } = contract.state.output.parse(await f.rpc.state(null, ctx))
+    return spaces[0].snapshot
+  }
+  const usual = await shown()
+  assert.deepEqual(Object.keys(usual).sort(), ['records', 'space'])
+  const stays = await shown({ accounts: [guest], unread: [] })
+  assert.deepEqual(stays, { ...usual, cannotShare: [guest] })
+  // Nothing by this account is there, so there is nothing to say about it.
+  const other = 'did:web:other.example.org'
+  assert.deepEqual(await shown({ accounts: [other], unread: [] }), usual)
+  // With write access again, it can share.
+  assert.deepEqual(await shown({ accounts: [guest], unread: [], writing: [guest] }), usual)
+  // Only their number, because nobody can tell what they shared.
+  const { keptWriters, ...rest } = await shown({ accounts: [], unread: [other] })
+  assert.deepEqual(rest, usual)
+  assert.deepEqual(keptWriters, {
+    total: 0,
+    about:
+      "1 account that shared here no longer can, and what it shared can't be read now. So a later correction may be missing. Another try later can help.",
+    unread: 1,
+  })
 })
 
 test('a review comment names the reviewer, not who opened the pull request', async () => {

@@ -1,0 +1,27 @@
+{
+  "lexicon": 1,
+  "id": "at.droidspace.project.formerList",
+  "description": "One part of the owner's list of the records that stay readable after somebody lost write access. The key is the SHA-256 of the text in hashes, in hex. A reader refuses unknown fields.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["space", "hashes"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "space-ref"
+          },
+          "hashes": {
+            "type": "string",
+            "minLength": 22,
+            "maxLength": 640000,
+            "description": "1 to 30,000 hashes of 16 bytes each, joined, as base64url without padding."
+          }
+        }
+      }
+    }
+  }
+}

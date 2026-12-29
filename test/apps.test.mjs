@@ -5,6 +5,8 @@ import { appCommand, appState, reportRun } from '../src/app-command.mjs'
 import { applications, appNames, existingRecords } from '../src/apps.mjs'
 import { profileTarget } from '../src/profile.mjs'
 import { appRelease, appInstallation, appReport } from '../src/namespace.mjs'
+import { words } from '../src/before-removal.mjs'
+import { command } from '../src/commands.mjs'
 import { catalogCommand } from '../src/catalog-command.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
 import { memory, queryMemory, resolveCitation } from '../src/memory.mjs'
@@ -351,7 +353,14 @@ test(
         (row) => row.ref.collection !== appInstallation || !row.ref.rkey.endsWith('-3'),
       )
       assert.equal(applications(space, members, truncated).heads.size, 0)
+      const owner = await lab.signIn(lab.people.alice, 'owner')
+      const asOwner = { space, role: 'owner', profile: 'owner' }
+      const before = async (who) =>
+        (await command(['remove', who], owner, asOwner, {})).apps?.about
+      assert.equal(await before(lab.carol), undefined)
       const reconnected = await manager.write(install)
+      assert.equal(await before(lab.carol), words.apps.again(1))
+      assert.equal(await before(bob), words.apps.gone(1))
       await lab.admin.remove(lab.carol)
       await settle()
       assert.equal((await list()).status, 'audience changed')

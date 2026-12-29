@@ -514,7 +514,7 @@ test('limiting needs the Space, so without it the notice stops sharing', async (
       /Who can read what is there can’t be checked right now/,
     ],
     [
-      { ...connected, groups: [opened({ ...off, paused: 'readers' })] },
+      { ...connected, groups: [opened({ ...off, paused: 'writer' })] },
       /You and @leo\.example\.org can read what is there now/,
     ],
     [
@@ -769,7 +769,7 @@ test('Settings saves what somebody chose, also if it looks unchanged', async (t)
   assert.ok(!button('Save filter').disabled)
   await click(button('Save filter'))
   assert.deepEqual(writes().at(-1).input.policy, { 'local-path': 'skip' })
-  assert.equal(document.querySelector('dialog[open]'), null)
+  assert(!document.querySelector('dialog[open]'))
 })
 
 test('a harmless change brings nothing', async (t) => {
@@ -802,7 +802,7 @@ test('one’s own scope and filter bring no notice, not even while they run', as
       assert.equal(page.badge(), null)
       await act(async () => reply.resolve(id))
       assert.equal(notice()?.textContent, undefined)
-      assert.equal(document.querySelector('dialog[open]'), null)
+      assert(!document.querySelector('dialog[open]'))
     }
   }
   const scope = await own('opened-1', opened({ policy: loose }))
@@ -1018,7 +1018,7 @@ test('a long list of readers in Settings doesn’t hide who has no name', async 
 })
 
 test('while sharing is paused, the notice says that first and promises nothing', async (t) => {
-  const off = { enabled: false, paused: 'readers' }
+  const off = { enabled: false, paused: 'writer' }
   const pause = 'Sharing is paused until access is verified, and can go on by itself. '
   const go = 'go to the Space lab. You and @leo.example.org can read what is there now. '
   const later = 'Everybody who is added later can too. '
@@ -1075,4 +1075,28 @@ test('the notice about lookups says too that there is no record of who did it', 
   await click(button('Turn off lookups'))
   assert.doesNotMatch(notice().textContent, /no record of who/)
   await click(button('Close'))
+})
+
+test('a pause until somebody confirms what comes back says that', async (t) => {
+  const page = await open(t, {
+    ...connected,
+    groups: [sharing({ enabled: false, paused: 'returning' })],
+  })
+  assert.match(
+    paragraphs()[1],
+    /^Sharing is paused until you confirm that what you shared before becomes readable again\. When you do, new messages in the section /,
+  )
+  page.close()
+})
+
+test('a pause until somebody agrees says that, and not that access is checked', async (t) => {
+  const page = await open(t, {
+    ...connected,
+    groups: [sharing({ enabled: false, paused: 'agreement' })],
+  })
+  assert.match(
+    paragraphs()[1],
+    /^Sharing is paused, and goes on by itself once you agree to what stays readable if you are removed or made a reader\. When it does, new messages in the section /,
+  )
+  page.close()
 })

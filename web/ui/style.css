@@ -433,6 +433,14 @@ code {
 .person:last-child {
   padding-bottom: 0;
 }
+/* Another list, not a part of the last member above it. */
+.former {
+  display: grid;
+  gap: 18px;
+  margin-top: 2px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border);
+}
 .tools {
   gap: 7px;
 }
@@ -492,6 +500,18 @@ dialog {
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
+/* A long name takes two lines, so both buttons stay where they are and leave more room. */
+@media (min-width: 480px) {
+  .review-actions {
+    flex-wrap: nowrap;
+  }
+  .review-actions > button:first-of-type {
+    flex: none;
+  }
+  .review-actions > .primary {
+    text-wrap: balance;
+  }
+}
 /* With little height, they would leave no room to read. */
 @media (max-height: 400px) {
   dialog {
@@ -508,7 +528,50 @@ dialog {
     display: none;
   }
 }
+.choices {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.choices legend {
+  padding: 0 0 10px;
+  font-weight: 600;
+}
+.choice {
+  display: flex;
+  font-size: 16px;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.choice input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.choice-instead {
+  margin-top: -10px;
+  padding-left: 30px;
+}
+.choice-instead:empty {
+  display: none;
+}
+.choice-means {
+  display: grid;
+  gap: 18px;
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
 .hides-count,
+.hides-mapping,
 .hides-compare {
   color: inherit;
 }
@@ -1266,4 +1329,45 @@ button.plain:hover {
   .closing .primary {
     padding-inline: 10px;
   }
+}
+
+.agreement-link {
+  color: var(--accent);
+  font-weight: 600;
+  justify-self: start;
+}
+.invited-to-share {
+  margin-top: 8px;
+}
+/* The page of the agreement. The text to agree to stands apart from what the page says. */
+.agreement .card {
+  max-width: 640px;
+  margin-inline: auto;
+}
+.agreement .card > button:first-child {
+  justify-self: start;
+}
+.agreement h1 {
+  font-size: clamp(30px, 4vw, 40px);
+  line-height: 1.1;
+}
+.agreement-space {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 14px;
+}
+.agreement .agreement-lead,
+dialog .agreement-lead,
+.agreement .agreement-text p {
+  color: var(--ink);
+}
+.agreement-lead {
+  font-weight: 600;
+}
+.agreement-text {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 2px 0 2px 16px;
+  border-left: 3px solid var(--accent);
 }

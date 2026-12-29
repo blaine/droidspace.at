@@ -107,7 +107,7 @@ const tools = [
   ),
   tool(
     'brief',
-    'Get an overview when you have no question yet. For a topic, use search. To list every issue or other record of one kind, use memory with kind. Summarize recent project history and unanswered questions. handoffQuestions quotes the open question in each handoff. Nothing records that one was answered, so read the messages in its citedBy. leftOut lists up to 20 records or writers that this Space leaves out, with a reason. omitted counts them all. incomplete, in any answer, says that everything by some writers is missing, why, and when to repeat the call. formerWriters, in any answer, counts accounts whose records are hidden for good, because they lost write access.',
+    "Get an overview when you have no question yet. For a topic, use search. To list every issue or other record of one kind, use memory with kind. Summarize recent project history and unanswered questions. handoffQuestions quotes the open question in each handoff. Nothing records that one was answered, so read the messages in its citedBy. leftOut lists up to 20 records or writers that this Space leaves out, with a reason. omitted counts them all. incomplete, in any answer, says that everything by some writers is missing, why, and when to repeat the call. formerWriters, in any answer, counts accounts whose records are hidden because they lost write access. Repeating the call won't bring those back.",
   ),
   tool(
     'catchup',

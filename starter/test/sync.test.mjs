@@ -108,6 +108,27 @@ test('a refused record is dropped, does not block others and is tried afresh', a
   assert.equal(f.reports.at(-1).failed, 0)
 })
 
+test('a run stops with the reason if the account has to do something first', async (t) => {
+  const f = await connected(t)
+  await f.run('sync')
+  const { length } = f.reports
+  f.world.quietEdit()
+  f.fail = ({ op }) => (op === 'capture' ? 'needs' : undefined)
+  const tried = () => f.calls.filter(([, op]) => op === 'capture').length
+  const before = tried()
+  await assert.rejects(f.run('sync', '--full'), /Agree first/)
+  assert.equal(tried(), before + 1, 'no other item is tried')
+  const status = await f.run('status')
+  assert.equal(status.stopped.reason, 'Agree first.')
+  // It is not the problem of one item, and readers get no report that says so.
+  assert.deepEqual([status.failed, status.unconfirmed], [[], []])
+  assert.equal(f.reports.length, length)
+  f.fail = () => {}
+  const { receipts, failed } = await f.run('sync')
+  assert.deepEqual([receipts.length, failed], [1, []])
+  assert.equal((await f.run('status')).stopped, undefined)
+})
+
 test('a refusal after a lost answer looks up what arrived', async (t) => {
   const f = await connected(t)
   await f.run('sync')

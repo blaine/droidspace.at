@@ -1,9 +1,10 @@
 # How it works for the person using it
 
-This is the shape of Droidspace for people: what they see, in which order, in which words, and
-what each step costs them. What Droidspace should do and how we accept it is in the [product
-brief](product.md). What works today is in the [status](status.md). Here, "today" means checked
-at `f0e8b72`. "Proposed" means that nobody has built it.
+This is the shape of Droidspace for people: what they see, in which order, in which words, and what
+each step costs them. What Droidspace should do and how we accept it is in the [product
+brief](product.md). What works today is in the [status](status.md). Here, "today" means checked at
+`f0e8b72`. "Proposed" means that nobody has built it. The part about [somebody who can no longer
+share](#when-somebody-can-no-longer-share) is newer, and is there from preview.19 on.
 
 ## What we walked
 
@@ -52,6 +53,7 @@ and the page works in forced colours.
    removed the writer who had shared most. The next reader saw 5 records instead of 20, and the
    answer didn't say that it lacked anything. The owner's old watering rule was still there. The
    later message that corrects it was gone with its writer, so the rule looked undisputed.
+   This has changed since: [what happens now](#when-somebody-can-no-longer-share).
 
 ## Proposed shape
 
@@ -151,25 +153,27 @@ The page asks for nothing that the link already says.
 
 Each state needs words and a shape, so that it works without colour.
 
-| State                         | What the page says                                                                                                                                        | What we never say                                   |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Nothing later cites it        | Nothing                                                                                                                                                   | "Current", "up to date"                             |
-| A later message cites it      | "1 later message mentions this"                                                                                                                           | "Replaced", "outdated"                              |
-| Its source changed            | "Changed since it was cited"                                                                                                                              | "Wrong"                                             |
-| The owner's limit hides words | "The owner's limit hides this text"                                                                                                                       | "Not found"                                         |
-| Nothing matches a question    | "Nothing here matches your question. That doesn't mean that nobody decided it." Records that only share some of its words stand apart, and none is opened | "Nobody decided this", or such a record as a result |
-| Somebody couldn't be read     | Whose records are missing if we can tell, why, and when to try again                                                                                      | "No results" alone                                  |
-| Its writer was removed        | Proposed: "1 account that shared here lost write access. Nothing it shared is shown, so a later correction may be missing."                               | "Try again", because this lasts                     |
-| It isn't here                 | "This isn't here now. We can't tell whether it was taken back or never existed."                                                                          | "Deleted", unless this person just did it           |
+| State                                           | What the page says                                                                                                                                        | What we never say                                   |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Nothing later cites it                          | Nothing                                                                                                                                                   | "Current", "up to date"                             |
+| A later message cites it                        | "1 later message mentions this"                                                                                                                           | "Replaced", "outdated"                              |
+| Its source changed                              | "Changed since it was cited"                                                                                                                              | "Wrong"                                             |
+| The owner's limit hides words                   | "The owner's limit hides this text"                                                                                                                       | "Not found"                                         |
+| Nothing matches a question                      | "Nothing here matches your question. That doesn't mean that nobody decided it." Records that only share some of its words stand apart, and none is opened | "Nobody decided this", or such a record as a result |
+| Somebody couldn't be read                       | Whose records are missing if we can tell, why, and when to try again                                                                                      | "No results" alone                                  |
+| Its writer can no longer share, and it's hidden | "1 account that shared here lost write access. Nothing it shared is shown, so a later correction may be missing."                                         | "Try again", because this lasts                     |
+| Its writer can no longer share, and it stayed   | "Can no longer share here" beside the name. In the opened record: "It can't correct this any more, but others can."                                       | "Outdated", or that the person left                 |
+| It stayed, but can't be read now                | "1 account that shared here no longer can, and what it shared can't be read now. So a later correction may be missing. Another try later can help."       | "Nothing it shared is shown", because this can pass |
+| It isn't here                                   | "This isn't here now. We can't tell whether it was taken back or never existed."                                                                          | "Deleted", unless this person just did it           |
 
-The notice about a removed writer has a second sentence, only if the rules for reading an app's
-records came from that account: it published the mapping, or it provided the app. Then nobody can
-read what other people shared through the app either. Such a record can be missing, or be listed
-without its words, and one sentence is true for both: "No issues from Linear
-can be read here either, whoever shared them, because the rules for reading them came from that
-account." It names a kind as people say it, or by its full name if we have no word for it. It
-doesn't say that such records exist, because the read can't tell. If the person who reads has
-lost write access themselves, the notice adds: "It is the account you're reading with."
+The notice about a writer whose records are hidden has a second sentence, only if the rules for
+reading an app's records came from that account: it published the mapping, or it provided the app.
+Then nobody can read what other people shared through the app either. Such a record can be missing,
+or be listed without its words, and one sentence is true for both: "No issues from Linear can be
+read here either, whoever shared them, because the rules for reading them came from that account."
+It names a kind as people say it, or by its full name if we have no word for it. It doesn't say that
+such records exist, because the read can't tell. If the person who reads has lost write access
+themselves, the notice adds: "It is the account you're reading with."
 
 ### Between a person and an agent
 
@@ -215,14 +219,15 @@ Calm, exact, plain. Every sentence says only what the software really does.
    "encrypted" or "secure", and no padlock.
 3. **Say what is missing before saying that nothing was found.** "No passage shares these words"
    and not "nobody discussed this". If an account couldn't be read, say so beside the result.
-4. **Say what can't be undone on the page where it happens, before the button.** Stopping,
-   removing and taking back are three things. Stopping ends new sharing. Removing somebody ends
-   their new reading. Taking back deletes records in Droidspace. None of them recalls a copy.
-   Stopping an app leaves the account that ran it with its access, so it can still share in
-   other ways. Removing somebody also hides what they shared from everybody.
-5. **Say what the owner decides, and where that ends.** The owner decides who has access and
-   what readers see from an app. The limit doesn't restrict what the app stores. The owner can't
-   take back what others shared.
+4. **Say what can't be undone on the page where it happens, before the button.** Stopping, removing
+   and taking back are three things. Stopping ends new sharing. Removing somebody ends their new
+   reading. Taking back deletes records in Droidspace. None of them recalls a copy. Stopping an app
+   leaves the account that ran it with its access, so it can still share in other ways. Removing
+   somebody also hides what they shared, unless they agreed that it can stay and the owner keeps it.
+5. **Say what the owner decides, and where that ends.** The owner decides who has access and what
+   readers see from an app. The limit doesn't restrict what the app stores. The owner can't take
+   back what others shared. Once somebody can no longer share, the owner can hide everything by
+   them, but not single records.
 6. **Whoever shared it need not have written it.** Say "Shared from Bob's account", and "Writer
    not recorded" beside it if so. Readers took "Shared by Bob" for "Bob wrote this", and "Bob's
    message" says it outright. If the record names a writer, that is a claim. The same holds for
@@ -237,19 +242,21 @@ Calm, exact, plain. Every sentence says only what the software really does.
 11. **One word for one thing.** Use the words below. Keep the terms of the protocol for the
     technical details and the docs.
 
-| On screen           | Not on the first level                |
-| ------------------- | ------------------------------------- |
-| conversation        | thread, exchange, project history     |
-| message, reply      | exchange, observation                 |
-| Search              | project memory, evidence              |
-| source              | record, projection, provenance        |
-| app                 | source app, provider, installation    |
-| limit               | choice, preset, lens                  |
-| can read, can share | reader, writer, writer registration   |
-| Space name          | project key, Space URI                |
-| account, sign in    | DID, PDS, OAuth profile               |
-| take back           | withdraw (the command keeps its name) |
-| pull request, issue | `githubConversation`, `linearIssue`   |
+| On screen             | Not on the first level                |
+| --------------------- | ------------------------------------- |
+| conversation          | thread, exchange, project history     |
+| message, reply        | exchange, observation                 |
+| Search                | project memory, evidence              |
+| source                | record, projection, provenance        |
+| app                   | source app, provider, installation    |
+| limit                 | choice, preset, lens                  |
+| can read, can share   | reader, writer, writer registration   |
+| Space name            | project key, Space URI                |
+| account, sign in      | DID, PDS, OAuth profile               |
+| can no longer share   | former writer, removed writer         |
+| agree, your agreement | consent, terms                        |
+| take back             | withdraw (the command keeps its name) |
+| pull request, issue   | `githubConversation`, `linearIssue`   |
 
 "Thread" stays in bb, where it is bb's own word for something that people see.
 
@@ -259,21 +266,21 @@ The line at the top of a thread in bb answers this. bb checks when the agent get
 again when the reply is finished. It shares only if both checks pass, and it never sends a skipped exchange
 later. So the words can promise this much, and no more:
 
-| What bb knows                                                                                                  | What the line says                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| It shares                                                                                                      | "Your next message and the answer go to Leo and Jo." Then: "Unless a check or your filter stops it."                                                             |
-| Paused, and bb itself knows why: the section was renamed or deleted                                            | "Sharing is paused: your next message stays here." Then the reason, and what starts sharing again.                                                               |
-| Paused, and only the Space knows why: other people can read it, the account can't write, or nobody can read it | "Sharing was paused when we last checked. Your next message stays here unless that has changed." Then the reason, what starts sharing again, and how to be sure. |
-| It is still reading, for a moment                                                                              | "Checking who can read this." Then: "Until that's done, your next message may be shared."                                                                        |
-| It can't tell                                                                                                  | "We can't tell right now. Your next message may be shared." Then the reason, and: "To be sure that it isn't, move this thread to a section that doesn't share."  |
-| Sharing is off, or the section only shares another project                                                     | "Your next message stays here."                                                                                                                                  |
+| What bb knows                                                                                                                                                                             | What the line says                                                                                                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It shares                                                                                                                                                                                 | "Your next message and the answer go to Leo and Jo." Then: "Unless a check or your filter stops it."                                                             |
+| Paused, and bb itself knows why: the section was renamed or deleted                                                                                                                       | "Sharing is paused: your next message stays here." Then the reason, and what starts sharing again.                                                               |
+| Paused, and only the Space knows why: its readers changed, the account can't write, nobody can read it, you haven't agreed to what stays readable, or your hidden records would come back | "Sharing was paused when we last checked. Your next message stays here unless that has changed." Then the reason, what starts sharing again, and how to be sure. |
+| It is still reading, for a moment                                                                                                                                                         | "Checking who can read this." Then: "Until that's done, your next message may be shared."                                                                        |
+| It can't tell                                                                                                                                                                             | "We can't tell right now. Your next message may be shared." Then the reason, and: "To be sure that it isn't, move this thread to a section that doesn't share."  |
+| Sharing is off, or the section only shares another project                                                                                                                                | "Your next message stays here."                                                                                                                                  |
 
 - **"Stays here" is a promise.** It stands without a condition only where bb hears of every change
   at once. Nobody tells bb when a pause ends in the Space, so the line can be minutes late there.
 - **A pause doesn't collect messages, but bb's queue does.** A message that the agent gets during a
   pause is never shared later. One that still waits in the queue is checked only when the agent gets
-  it, so it can be shared if the pause is over by then. That is too much for the line, so the
-  plugin's README says it.
+  it, so it can be shared if the pause is over by then, also because you have just agreed or
+  confirmed. That is too much for the line, so the plugin's README says it.
 - **If we can't be sure, the line says what to do to be sure.** The person shouldn't have to know
   how sharing works.
 - **The label above the message box is a word or two,** such as "Sharing" or "Sharing paused". The
@@ -284,6 +291,46 @@ later. So the words can promise this much, and no more:
   counted: "and 2 others". The same holds in the notices and in Settings.
 - **A message that was skipped gets a note with the reason,** also if the section was renamed or
   deleted. After a deletion, only a thread that shared something before gets it.
+
+### Were my last messages shared?
+
+The same line answers this with a tag: "2 recent messages weren't shared". It stands beside
+"Published", which only means that an earlier copy exists. Open the line, and each row gives a
+reason, with the time and the first words of the message. Several messages in a row with the same
+reason share one row, with the time and the words of the last one. The sentence about the next message
+stays as it is.
+
+- **It counts what a person would miss,** whatever the reason: a pause, the filter, an attachment or a
+  mention. For the team it's the same, because they don't have the message.
+- **It doesn't count what other agents, automations or bb itself send.** That is never shared
+  automatically, so in many threads the tag would always be there, and people would learn to ignore
+  it. The open line says the rule once instead, and that these messages aren't in the count. It also
+  names the one exception: the first message of a thread that an agent started is shared, because bb
+  reports it as written by a person.
+- **It doesn't count a message whose writer replaced it by editing.** The new text has an entry of
+  its own.
+- **If bb isn't sure, it counts.** Too much is better than a lost message that nobody sees.
+- **It goes by itself.** The tag looks at the last ten entries that bb kept for the thread, without the
+  ones that don't count. Nobody has to close anything.
+- **No tag is no promise.** bb keeps a limited number of entries, and has none for what it never saw. So
+  no text may say that everything arrived. A message that may have arrived doesn't count either. It
+  is "unconfirmed" in Settings.
+- **A skipped message is never sent later.** The line says to write it again if others need it, and
+  to change the message first if the reason is in the message.
+- **The first words come from the thread when somebody opens the line.** They are never stored with
+  the reason, because they can be exactly what the filter kept here.
+
+We tried the words on AI models in fresh sessions that knew nothing about the project, not on people.
+Three saw pictures of the first version. All three knew that a teammate doesn't have a skipped message,
+what to do about one that is too long, and that no tag is no promise. But they could only infer that
+messages from agents aren't counted, and none could tell which message "the first attempt failed" meant.
+So we changed the words. Two others read the new ones as plain text. Both found what isn't counted, and
+knew what to do for each reason. Both stumbled over the sentence about the first message of an agent's
+thread. We changed it again, and also the sentence that messages can be missing from the thread's copy.
+Nobody has tried those two yet.
+
+What we don't know: whether people open the line at all, and whether they take the tag for a fault when
+they already knew of a pause.
 
 ### Something was turned on, or shares more than before
 
@@ -298,6 +345,7 @@ agent. The same is true of what makes running sharing wider. The panel says it o
 | Lookups were turned on                                    | Turn off lookups            |
 | A section was opened to threads of other projects         | Limit it to its own project |
 | A filter lets more through                                | Change it back              |
+| New readers of the Space were confirmed                   | Stop sharing                |
 | Sharing was on and is off again, and something was shared | See what was shared         |
 
 - **It reports and doesn't warn.** Neutral colour, no pop-up. A dot on Droidspace in bb's sidebar
@@ -327,12 +375,58 @@ today at 14:32", until the notice is closed in this browser.
 
 **Less sharing brings no notice.** That is true of a stricter filter, a section limited to one
 project, and sharing that is turned off. It's also true when an owner adds or removes a reader:
-sharing pauses, and the line of each thread says so and why. A notice for these would teach people
-to ignore the others.
+sharing pauses, and the line of each thread says so and why. If somebody then confirms and nobody is
+new, that brings no notice either. A notice for these would teach people to ignore the others.
 
 It prevents nothing: a message can be shared before anybody looks. Nobody is told if a section was
 opened and limited again before anybody looked, or if lookups were on and off again.
 [All limits](../plugin/README.md#if-something-was-turned-on).
+
+### When somebody joins or leaves
+
+Automatic sharing pauses whenever the readers of a Space change. One confirmation in Settings lets
+it go on, in the same sections, for all projects that wait for it. [How it
+works](../plugin/README.md#when-somebody-joins-or-leaves). This is for whoever changes the card
+next.
+
+**The rule: sharing goes only to a list that the person has confirmed, exactly.** It also starts
+again by itself when exactly the confirmed people can read again. The owner decides who reads the
+Space, and each person decides what leaves their own bb. So nobody confirms for a teammate.
+
+**The card says, in this order:** who is new and who can no longer read, what the new ones can read
+already, everybody who can read now, what the button does and for which projects, and what happens
+to messages from the pause.
+
+**What must stay:**
+
+- **Waiting protects nothing that was shared before.** Whoever is new can read it at once, so the
+  card says that this doesn't depend on the button.
+- **Everybody new is named, with the whole ID.** Never "and 2 others". People choose their names
+  themselves, so the card also says how to check whose account it is.
+- **The people above a button that can be pressed never change by themselves.** If the list changes,
+  the button goes, and another one shows the new list.
+- **The card says "sharing starts again" only if bb knows that nothing else waits.** Otherwise it
+  says that there is, or may be, one more thing to decide. The sentence after the button comes from
+  the read that confirmed.
+- **What the agent got during the pause, or is still answering when the person confirms, is never
+  shared later.** A message that still waits in the queue is shared once the agent gets it, and a
+  later answer can repeat something from the pause. The card says all three. It leaves out the queue
+  while something else has to be decided first.
+- **An agent sends the person to Settings and never confirms.** That is [a rule, not a
+  lock](#between-a-person-and-an-agent). So other browsers show a notice if somebody new was
+  confirmed.
+
+**What we know.** All of it is from fresh sessions of a model with invented names, not from people.
+Three read pictures of the first card. All found who is new, what they can read already and what the
+button does. None could tell who confirms for a teammate, and all read the sentences about the pause
+twice. Two others read the new text and answered every question correctly. Some of the readers had
+seen notes about the project, and a few words were changed afterwards and not tried again.
+
+**What we don't know:**
+
+- Whether people read who is new, or only press the button.
+- Whether they accept a question when somebody only left. The readers saw no reason for it. It stays
+  for now, because the rule is simpler to keep and to promise.
 
 ### Somebody writes down a decision
 
@@ -378,6 +472,90 @@ with either form.
 - How to make somebody notice a sentence that they misread. In an earlier round, one writer had
   the right message beside the text and still wrote something that it didn't mean.
 - What happens if one message already says it all. That case never ran.
+
+### When somebody can no longer share
+
+An owner can remove somebody or make them a reader. Up to preview.18, everything that person had
+shared then disappeared for everybody. Now it can stay, if two people want that: the person agreed
+to it before, and the owner keeps it. Each of them can end it later, alone.
+
+| Who                                          | What they decide                                                         | When                                     |
+| -------------------------------------------- | ------------------------------------------------------------------------ | ---------------------------------------- |
+| Whoever shares                               | Whether it can stay readable. Without a yes, they can't start to share   | Before their first share                 |
+| The owner                                    | **Keep it readable** or **Hide everything**                              | In the review of the removal             |
+| The owner                                    | **Hide everything…**                                                     | At any time after that                   |
+| Whoever shared                               | To take back single items, or the agreement, which then hides everything | At any time, also after a removal        |
+| The owner, if hidden records could come back | Whether to give write access again, or read access only                  | Before giving it                         |
+| Whoever shared, if hidden records come back  | Whether to make them readable again                                      | Before their next change, whatever it is |
+
+The rules and every field are in the interface decisions: [the owner's
+choice](interfaces.md#what-the-owner-decides), [the
+agreement](interfaces.md#agree-that-it-can-stay-readable), [what readers are
+told](interfaces.md#if-what-a-former-writer-shared-stays-readable) and [write access
+again](interfaces.md#if-somebody-gets-write-access-back).
+
+**The agreement comes before the first share, not at the removal.** By then it's too late to ask,
+because only somebody who can share can agree. The whole text stands above the button that agrees.
+An invitation tells writers beforehand that they will be asked. Whoever shared before this existed
+goes on as before, and nothing by them stays until they agree. The owner of a Space isn't asked.
+
+**The owner sees both choices together.** Keeping is chosen at first, because it takes nothing from the
+other readers and hiding can still follow. The page says who will go on reading, that the person can't
+correct anything after that, and that people with an older version see nothing of it. Below the choice
+to hide stands [what disappears](#3-the-owner-sees-what-a-removal-hides). If nothing can stay, there is
+no choice, and the page says why. If only the agreement is missing, it has a link for the person.
+
+**A record that stayed still holds.** Its writer can't correct it any more, but others can. So readers
+learn that about the account, and nothing about the record. Nobody is told why somebody can no longer
+share, or who decided what stays.
+
+**Hidden records come back all at once, or not at all.** If somebody whose records are hidden gets
+write access again, that alone shows nothing. But their next change does, even one that takes
+something back. Droidspace can't bring back only a part. So:
+
+- **The owner reads it before giving write access,** and that they can't prevent it afterwards. Once
+  the person has taken back everything, the text is gone.
+- **The person reads it before the change,** in its preview.
+- **Nothing goes out by itself until the person has confirmed.** Apps and `github sync` stop and say why.
+  bb pauses sharing in all projects of that Space, with one button to go on.
+- **The same text says how to keep it hidden:** change nothing here, and ask for read access only.
+  After that, taking something back makes nothing readable.
+- **If we can't tell whether something would come back, nothing is written.** Only the owner can go on,
+  because giving access alone shows nothing.
+
+**What must stay:**
+
+- **Say who can undo it, not that nobody can.** Hiding says "You can't undo this yourself", because
+  write access and a change by the person bring it back.
+- **Hiding deletes nothing, and copies stay.** Only taking back an item deletes it.
+- **Never write that history stays when people leave.** It stays if they agreed, the owner keeps it and
+  their server still answers.
+- **An agent shows the text and waits for the person's answer.** That is [a rule, not a
+  lock](#between-a-person-and-an-agent), here too.
+- **"Items" for the person, "records" for the owner.** People think of what they said. The owner reads
+  how many entries of all kinds disappear.
+
+**What we know.** All of it is from fresh sessions of small and middle-sized models with invented
+stories, not from people, and from very few of them.
+
+- **The owner's choice:** both readers knew who can read on, and that somebody else has to correct a
+  mistake. Before hiding, both pointed at the correction that would disappear.
+- **Without an agreement:** both readers knew that they have to ask before the removal, but not
+  where the person agrees. So the page now has the link, and one more reader would send it.
+- **A decision whose writer can no longer share:** all five readers went by it. Four would still ask
+  a member first.
+- **Hidden records that come back:** one reader who worked through a whole story brought them back.
+  The previews for giving access and for sharing hadn't said so, and now they do. Two then read the
+  card in bb and two the text for the owner. All four chose a way that keeps them hidden.
+
+Some words that they stumbled over were changed afterwards and not tried again.
+
+**What we don't know:**
+
+- Whether people read the agreement, or only press the button.
+- Whether owners look at the other choice when keeping is chosen at first.
+- Whether an owner understands what the page can't show. The text goes only once nothing at all is
+  left. If the person took back only what nobody should read, it stays, so the owner has to ask them.
 
 ## Accessible at every step
 
@@ -446,9 +624,11 @@ before and after, measured in the same way.
 
 ### 3. The owner sees what a removal hides
 
-Before the owner removes a writer, or lets them only read, the page says how many records
-disappear for everybody, and that they aren't deleted. What hits other people comes first: kinds
-of records that nobody will be able to read any more, if the rules for reading them come from this writer or from an app that the writer provided.
+Before the owner removes a writer, or lets them only read, the page says how many records disappear
+for everybody, and that they aren't deleted. If the writer agreed that they can stay, this stands
+below the choice [to hide everything](#when-somebody-can-no-longer-share). What hits other people
+comes first: kinds of records that nobody will be able to read any more, if the rules for reading
+them come from this writer or from an app that the writer provided.
 
 Then come the decisions of other people that stay, but lose messages about them. Each stands with
 its text, and right below it the text of the message that disappears, in the same size. One line
@@ -466,9 +646,9 @@ Together they help, but not enough. With the built page, 7 of 10 fresh readers n
 we had asked for 8. With the page before it, none of 4 did on the same story. So the page stays, and
 nobody should rely on it to catch every correction. The new look has to do better.
 
-It also says that giving write access again is not an instant undo: by the code, the earlier
-records come back only after the account shares something new. If some accounts can't be read,
-the count says "at least". The owner can always go on.
+It also says that giving write access again is not an instant undo: the earlier records come back
+only after the account shares or changes something here. If some accounts can't be read, the count
+says "at least". The owner can always go on.
 
 **It worked if** an owner who is about to remove the writer of the correction in the practice
 story says beforehand that the old rule will look undisputed, in three of three fresh tries.
@@ -485,12 +665,9 @@ asking about a field. Three of three for each.
 
 ### After that
 
-1. Say in every read that a former writer's records are missing. The Space's server still lists
-   the writer, marked as removed, and today we ignore that mark. It tells that somebody is gone,
-   not how many records or what they said. Readers see the number of accounts, and the owner
-   also sees which. It belongs with the third change, because the warning helps only the owner.
-   This is from reading the code and nobody has tried it. Even then, never write that history
-   stays when people leave.
+1. Done: every answer counts the accounts that can no longer share and whose records are hidden, and
+   the owner also sees which. It can't say how many records are missing, or what they said. If the
+   person agreed, [their records can stay](#when-somebody-can-no-longer-share).
 2. After a change of access, the page offers the paused apps for review.
 3. Take back a question with its reply and title in one preview. First step: the preview on the
    command line names what stays. In the console it needs a new kind of sign-in that can delete,

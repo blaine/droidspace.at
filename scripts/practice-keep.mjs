@@ -14,7 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 
 const usage = `Use npm run practice:start -- NEW_DIRECTORY [--readers NEW_DIRECTORY]
-      [--minutes N] [--linear APP_CHECKOUT --github APP_CHECKOUT [--crowd]]
+      [--minutes N] [--new-writer | --linear APP_CHECKOUT --github APP_CHECKOUT [--crowd]]
 or  npm run practice:stop -- DIRECTORY`
 function fail(message) {
   console.error(message)
@@ -23,10 +23,11 @@ function fail(message) {
 const { values, positionals } = (() => {
   try {
     const text = { type: 'string' }
+    const flag = { type: 'boolean' }
     const options = { readers: text, minutes: text, linear: text, github: text }
     return parseArgs({
       allowPositionals: true,
-      options: { ...options, crowd: { type: 'boolean' } },
+      options: { ...options, crowd: flag, 'new-writer': flag },
     })
   } catch {
     fail(usage)
@@ -34,8 +35,11 @@ const { values, positionals } = (() => {
 })()
 const [op, folder] = positionals
 const { readers, minutes = '1440', linear, github, crowd } = values
+const newWriter = values['new-writer']
 if (!folder || positionals.length !== 2 || !['start', 'stop'].includes(op)) fail(usage)
 if (!linear !== !github || (crowd && !linear)) fail(usage)
+// Bob shares the story, so Bob can't be new.
+if (newWriter && linear) fail(usage)
 const dir = resolve(folder)
 const up = () => existsSync(join(dir, 'ready'))
 
@@ -58,6 +62,7 @@ if (op === 'stop') {
   mkdirSync(dirname(log), { recursive: true })
   const file = openSync(log, 'w', 0o600)
   const args = [script('practice.mjs'), dir, minutes, resolve(readers ?? dir)]
+  if (newWriter) args.push('--new-writer')
   const child = spawn(process.execPath, args, {
     detached: true,
     stdio: ['ignore', file, file],

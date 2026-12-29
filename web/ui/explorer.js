@@ -357,6 +357,9 @@ export function renderExplorer({
   omitted = 0,
   incomplete,
   formerWriters,
+  keptWriters,
+  // Accounts without write access whose records are here.
+  cannotShare = [],
   catalog,
   apps,
   cited = [],
@@ -417,6 +420,12 @@ export function renderExplorer({
     return name === 'Handle unavailable' ? '' : name
   }
   const who = ({ ref }) => nameOf(ref.repo) || ref.repo
+  const left = new Set(cannotShare)
+  // Beside the name of an account, wherever a record says who shared it.
+  const tagOf = ({ ref }) =>
+    left.has(ref.repo) ? node('span', 'gone', 'Can no longer share here') : null
+  // Whether anybody's records are missing that a later read can have.
+  const lacking = incomplete || keptWriters?.unread
   const named = (did) => [nameOf(did), did].filter(Boolean).join(' · ')
   // Whoever has the account need not have written the message. Name the account, not a
   // person, because readers take "Bob's message" for one that Bob wrote. The time is what
@@ -453,7 +462,7 @@ export function renderExplorer({
   // later message that was itself answered brings along the last word on it. This only
   // knows who cites whom, so it never says whether anything still holds.
   function mentions(item, goTo) {
-    const gap = incomplete
+    const gap = lacking
       ? node(
           'small',
           'note',
@@ -521,6 +530,7 @@ export function renderExplorer({
           '',
           shared(m) + (home ? `, in “${home.title}”` : '') + '. Writer not recorded.',
         ),
+        tagOf(m),
         node('div', 'links', open),
       )
       entry.setAttribute('aria-label', shared(m))
@@ -609,6 +619,7 @@ export function renderExplorer({
             '.' +
             (target.speaker ? ' Writer not recorded.' : ''),
         ),
+        tagOf(target),
         since
           ? node(
               'small',
@@ -718,6 +729,7 @@ export function renderExplorer({
       accounts && total > accounts.length ? [`and ${total - accounts.length} more`] : []
     notes.push([about, ...(accounts ?? []).map(named), ...more].join(' · '))
   }
+  if (keptWriters?.unread) notes.push(keptWriters.about)
   const withoutApps = node(
     'small',
     'note',
@@ -740,6 +752,7 @@ export function renderExplorer({
     kindName,
     later: (id) => laterLine(byId.get(id)),
     dated: (id) => dated(byId.get(id)),
+    tagOf,
     time: (at) => (isTime(at) ? minuteOf(at) : at),
     choose(value) {
       offerKinds([value])
@@ -962,7 +975,10 @@ export function renderExplorer({
     if (item.heldBack) add('Partly held back')
     if (p) add(preview(p.text, terms))
     if (title) add('Only the title matches')
-    if (sharer) add('Shared from ' + who(item) + '’s account')
+    if (sharer) {
+      add('Shared from ' + who(item) + '’s account')
+      row.append(...[tagOf(item)].filter(Boolean))
+    }
     const question = lead?.row.question?.passages[0].text
     const { replies } = lead?.row ?? {}
     const others = replies > 1 ? `One of ${replies} replies to: ` : 'Replies to: '
@@ -1032,8 +1048,13 @@ export function renderExplorer({
   }
 
   // It may be by a writer that this read or the last one lacks.
-  const unavailable = (reason = incomplete) =>
-    [notHere, reason?.about, formerWriters?.about].filter(Boolean).join(' ')
+  const unavailable = (found) => {
+    const { about } = found?.incomplete ?? incomplete ?? {}
+    const silent = found?.keptWriters ?? keptWriters
+    return [notHere, about, formerWriters?.about, silent?.unread && silent.about]
+      .filter(Boolean)
+      .join(' ')
+  }
   // The snapshot has no trace of a passage that the owner's choice holds back.
   // Ask about the one citation that the reader already has.
   async function explain(token, from, place) {
@@ -1048,7 +1069,7 @@ export function renderExplorer({
     }
     if (!same()) return
     if (!found?.id) {
-      place.textContent = unavailable(found?.incomplete)
+      place.textContent = unavailable(found)
       return
     }
     const target = byId.get(found.id)
@@ -1176,14 +1197,27 @@ export function renderExplorer({
         `This record only shares ${sharedWords(result)} with your question. If it doesn’t answer it, treat the question as not answered here.`,
       )
     detail.replaceChildren(...[actions, notice, only, heading].filter(Boolean))
+    // Right below the name of the account.
+    const leaving =
+      left.has(item.ref.repo) &&
+      node(
+        'small',
+        '',
+        'This account can no longer share here. It can’t correct this any more, but others can.',
+      )
     if (message) {
       addPassage(message)
       detail.append(
         node('small', '', shared(item) + '. The record doesn’t say who wrote it.'),
       )
+      if (leaving) detail.append(leaving)
       if (later) detail.append(later)
     } else if (item.source === 'droidspace') {
       detail.append(node('small', '', shared(item) + '.'))
+      if (leaving) detail.append(leaving)
+    } else if (leaving) {
+      // The page of an app's record names the account only here.
+      detail.append(node('small', '', `Shared from ${who(item)}’s account.`), leaving)
     }
     const conversation = home && item.kind === 'thread' && item.source === 'droidspace'
     // Kept, so that "Back" finds the same page of it.
@@ -1213,7 +1247,7 @@ export function renderExplorer({
       const said = node('small', '', dated(target))
       said.id = 'mx-said-' + ++labels
       action.setAttribute('aria-describedby', said.id)
-      return node('div', 'link', action, said)
+      return node('div', 'link', action, said, tagOf(target))
     }
     const app = appOf(item)
     if (app)

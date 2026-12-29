@@ -1,4 +1,5 @@
 import { dispatch } from '../src/dispatch.mjs'
+import { profileTarget } from '../src/profile.mjs'
 import { collection, everything, issue, mapping, reference } from './limited.mjs'
 import { withProject } from './trail-network.mjs'
 
@@ -8,7 +9,8 @@ export const withApp = (run, document = mapping()) =>
     const { space, people, settle } = lab
     const as = async (person, role, wrap = undefined, fetches = undefined) => {
       const account = await lab.signIn(person, role, wrap, fetches)
-      const session = { role, space, identifier: account.did, profile: 'test' }
+      const { scope } = { ...profileTarget(space, role), ...fetches }
+      const session = { role, scope, space, identifier: account.did, profile: 'test' }
       const run = (args, input, by = account) =>
         dispatch(args, by, session, {
           input: async () => (typeof input === 'string' ? input : JSON.stringify(input)),

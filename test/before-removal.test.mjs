@@ -21,6 +21,7 @@ async function lab() {
   const project = {
     ...world.project,
     members: async () => world.members,
+    membersAnd: async () => ({ members: world.members }),
     snapshot: async () => (await project.snapshotWithCollections([], () => [])).result,
     grant: async (...args) => calls.push(['grant', ...args.slice(0, 2)]),
     remove: async (...args) => calls.push(['remove', ...args]),
@@ -73,7 +74,7 @@ test('the owner sees how many records disappear, the decisions and the correctio
     ['remove', bob],
     ['grant', bob, 'reader'],
   ]) {
-    const { hides, notice, preview } = await s.run(...args)
+    const { hides, notice, apps, preview } = await s.run(...args)
     assert.equal(preview, true)
     // A conversation, a decision and two notes.
     assert.equal(hides.total, 4)
@@ -112,7 +113,10 @@ test('the owner sees how many records disappear, the decisions and the correctio
         },
       ],
     })
-    assert.match(hides.again, /write access again .*only after it shares something new/)
+    assert.match(
+      hides.again,
+      /write access again .*only after it shares or changes something here/,
+    )
     assert.deepEqual(
       Object.keys(hides),
       'total about stay pairs decisions again'.split(' '),
@@ -126,7 +130,9 @@ test('the owner sees how many records disappear, the decisions and the correctio
         ? /^This account can still read everything else here\./
         : /^Copies that people made remain\. For a short time/,
     )
-    assert.match(notice, /no app can share anything new/)
+    // Nobody has installed an app here.
+    assert.equal(apps, undefined)
+    assert.doesNotMatch(notice, /\bapps?\b/)
   }
 })
 
@@ -164,7 +170,10 @@ test('the line below a pair counts only what stays, however it is reached', asyn
   await s.say(dan, 'thanks', plan, 5, 'observation', 'Good to know.', fix)
   // A question isn't shown as a later message either.
   await s.say(dan, 'asks', plan, 5, 'question', 'Since when?', rule)
-  assert.equal(await after(), 'After that, no later message is shown with this decision.')
+  assert.equal(
+    await after(),
+    "Once this account's records are hidden, no later message is shown with this decision.",
+  )
   // Dan's is older than the five latest, which are all Bob's.
   const old = await s.say(dan, 'old', plan, 5, 'observation', 'Read it.', rule)
   for (let n = 6; n < 12; n++)
@@ -265,7 +274,7 @@ test('it says so if a decision with nothing left to say about it is not listed',
   await fix(10)
   assert.equal(
     await more(),
-    'and 2 more messages about decisions that stay. With at least one of these decisions, no later message is shown after that.',
+    "and 2 more messages about decisions that stay. With at least one of these decisions, no later message is shown once this account's records are hidden.",
   )
   s.project.snapshotWithCollections = without(s, dan)
   assert.equal(
@@ -517,7 +526,7 @@ test('rules that nobody used yet are gone too', async () => {
   // There is nothing by others to keep, and Bob's own can't be kept.
   assert.doesNotMatch(hides.mapping.about, /includes|keep/)
   assert.match(hides.mapping.about, /For new ones, install the app from an offer by/)
-  assert.match(hides.again, /shares something new/)
+  assert.match(hides.again, /shares or changes something here/)
 })
 
 test('records of others that go with the rules are never called none', async () => {
@@ -602,6 +611,13 @@ test('nothing that cannot be read stops the owner', async () => {
   assert.match(some.incomplete, /More can disappear/)
   assert.match(some.about, /^At least 4 records disappear/)
   assert.equal(Object.keys(some)[0], 'incomplete')
+  // So is a former writer, of whom only keptWriters speaks elsewhere.
+  s.project.snapshotWithCollections = async (...args) => {
+    const found = await missing(dan)(...args)
+    Object.assign(found.result, { kept: { accounts: [], unread: [dan] } })
+    return found
+  }
+  assert.deepEqual((await s.run('remove', bob)).hides, some)
   // That says nothing about an account that shared nothing and published no rules.
   const quiet = await lab()
   await quiet.say(dan, 'talk', null, 1)
@@ -615,7 +631,15 @@ test('nothing that cannot be read stops the owner', async () => {
   const { hides, approval } = await s.run('remove', bob)
   assert.equal(hides.total, undefined)
   assert.match(hides.about, /can't tell now what would disappear/i)
-  assert.match(hides.again, /shares something new/)
+  assert.match(hides.again, /shares or changes something here/)
+  // The same if it could no longer share before.
+  s.project.snapshotWithCollections = async (...args) => {
+    const found = await missing(bob)(...args)
+    Object.assign(found.result, { kept: { accounts: [], unread: [bob] } })
+    return found
+  }
+  assert.deepEqual((await s.run('remove', bob)).hides, hides)
+  s.project.snapshotWithCollections = missing(bob)
   await s.run('remove', bob, '--approve', approval)
   // Nothing can be read at all.
   s.project.snapshotWithCollections = async () => {

@@ -23,6 +23,7 @@ import {
   statusOf,
 } from '../src/dispatch.mjs'
 import { loadLenses } from '../src/lenses.mjs'
+import { profileTarget, targetSpace } from '../src/profile.mjs'
 import { withProject } from '../test/trail-network.mjs'
 
 // The caller's half has no imports from this checkout, so it can be handed over.
@@ -119,15 +120,23 @@ export function returned(value) {
 /**
  * Serves until stopped or until dir/stop exists. dir/droidspace has every role.
  * The reader and checker folders each hold one read-only profile, for two
- * different people. They can go elsewhere, away from the rest.
+ * different people. They can go elsewhere, away from the rest. Bob has agreed that what Bob
+ * shares can stay readable, so that apps and their tests can share at once. With `newWriter`,
+ * Bob hasn't, like everybody whose account is new in a Space.
  */
-export async function practice(dir, stopped, ready = () => {}, readers = dir) {
+export async function practice(
+  dir,
+  stopped,
+  ready = () => {},
+  readers = dir,
+  { newWriter = false } = {},
+) {
   dir = resolve(dir)
   readers = resolve(readers)
   for (const path of new Set([dir, readers]))
     if (existsSync(path) && readdirSync(path).length)
       throw new UsageError('Choose an empty or new directory.')
-  await withProject(async ({ space, people, signIn, settle }) => {
+  async function serve({ space, people, signIn, settle }) {
     const owned = desk(dir)
     const desks = [[owned, null]]
     for (const only of ['reader', 'checker']) desks.push([desk(join(readers, only)), only])
@@ -137,8 +146,12 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
       if (!person || target !== space)
         throw new UsageError('Use a PDS and the Space from practice.json.')
       if (profiles.has(profile)) throw new UsageError('This profile already exists.')
+      // Refuses a role that only the owner of the Space can have, as the real sign-in does.
+      targetSpace({ target, role }, person.did)
       const account = await signIn(person, role)
-      const session = { profile, role, space, identifier: person.did }
+      // Some commands depend on what the sign-in was granted, as in the real CLI.
+      const { scope } = profileTarget(space, role)
+      const session = { profile, role, scope, space, identifier: person.did }
       profiles.set(profile, { account, session })
       return { identifier: person.did, space }
     }
@@ -163,6 +176,15 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
       }
       const signedIn = profiles.get(profile)
       if (!signedIn) throw new UsageError('Unknown profile. Use login first.')
+      if (op === 'logout' && !rest.length) {
+        // Also what a command without a profile means here.
+        if (desks.some(([, own]) => own === profile))
+          throw new UsageError(
+            'The reader and checker folders need this sign-in, so it stays. Name another --profile.',
+          )
+        profiles.delete(profile)
+        return { signedOut: profile }
+      }
       const { account, session } = signedIn
       const result = await dispatch(args, account, session, {
         input: async () => {
@@ -231,14 +253,18 @@ export async function practice(dir, stopped, ready = () => {}, readers = dir) {
     } finally {
       for (const [each] of desks) each.close()
     }
-  }, 'practice')
+  }
+  await withProject(serve, 'practice', { agrees: !newWriter })
 }
 
 if (import.meta.main) {
-  const [dir, minutes = '120', readers = dir] = process.argv.slice(2)
+  const flag = '--new-writer'
+  const newWriter = process.argv.includes(flag)
+  const args = process.argv.slice(2).filter((arg) => arg !== flag)
+  const [dir, minutes = '120', readers = dir] = args
   if (!dir || !/^[1-9]\d{0,3}$/.test(minutes)) {
     console.error(
-      'Use node scripts/practice.mjs NEW_DIRECTORY [MINUTES] [NEW_DIRECTORY_FOR_READERS]',
+      'Use node scripts/practice.mjs NEW_DIRECTORY [MINUTES] [NEW_DIRECTORY_FOR_READERS] [--new-writer]',
     )
     process.exit(1)
   }
@@ -252,10 +278,11 @@ if (import.meta.main) {
     'Checker     ' + join(resolve(readers), 'checker', 'droidspace'),
     'Addresses   ' + join(resolve(dir), 'practice.json'),
   ]
-  await practice(dir, stop.signal, () => console.log(lines.join('\n')), readers).catch(
-    (error) => {
-      console.error(explain(error))
-      process.exitCode = 1
-    },
-  )
+  if (newWriter)
+    lines.push('New writer  Bob has to agree before sharing. See docs/build-an-app.md')
+  const tell = () => console.log(lines.join('\n'))
+  await practice(dir, stop.signal, tell, readers, { newWriter }).catch((error) => {
+    console.error(explain(error))
+    process.exitCode = 1
+  })
 }

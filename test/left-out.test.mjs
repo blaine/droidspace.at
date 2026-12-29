@@ -46,6 +46,8 @@ test('bad records and silent writers stop nobody else', { timeout: 240000 }, asy
   const owner = as(alice, 'owner'),
     writer = as(bob, 'writer')
   for (const { did } of [bob, carol]) await write(owner, ['grant', did, 'writer'])
+  for (const account of [bob, carol]) await account.open(space).agree()
+  await processAll()
   const said = (prompt) => ({ title: 'Watering', prompt, reply: 'Evidence.' })
   const { threadId } = await write(writer, ['share', 'plan', 'one'], said('When?'))
   const [good] = (await writer(['related', threadId])).items

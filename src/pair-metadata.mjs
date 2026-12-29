@@ -14,7 +14,11 @@ export function pairMetadata(origin, space, role) {
     (role === 'owner' && SpaceRef.parse(space).spaceType !== namespace)
   )
     throw Error('Invalid pairing configuration')
-  const { scope } = loginTarget(space, role)
+  // A server compares each scope that bb asks for with these, letter by letter. An older bb
+  // asks for the earlier one, and its sign-ins go on with that.
+  const scopes = [{ before: true }, {}].flatMap((version) =>
+    loginTarget(space, role, version).scope.split(' '),
+  )
   const id = Buffer.from(JSON.stringify([space, role])).toString('base64url')
   return {
     client_id: origin + '/pair/client/' + id + '.json',
@@ -26,6 +30,6 @@ export function pairMetadata(origin, space, role) {
     response_types: ['code'],
     token_endpoint_auth_method: 'none',
     dpop_bound_access_tokens: true,
-    scope,
+    scope: [...new Set(scopes)].join(' '),
   }
 }

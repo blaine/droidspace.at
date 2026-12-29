@@ -88,6 +88,7 @@ fi
   assert.deepEqual(readdirSync(target).sort(), [
     '.droidspace-install',
     'app.tsx',
+    'appeared.ts',
     'bb-menu.tsx',
     'conversation.tsx',
     'decision.tsx',
@@ -99,17 +100,21 @@ fi
     'landscape.mjs',
     'mark.svg',
     'mirror.tsx',
+    'more-below.tsx',
     'node_modules',
     'notice.tsx',
     'onboarding.tsx',
     'package.json',
     'reader.ts',
+    'readers.tsx',
     'recall.mjs',
     'says.ts',
+    'sent.ts',
     'server.js',
     'settings.tsx',
     'skills',
     'skip-reason.ts',
+    'unshared.tsx',
   ])
   assert.deepEqual(readdirSync(join(target, 'node_modules')), ['zod'])
   assert.deepEqual(

@@ -243,7 +243,10 @@ test('the list says that records of a removed writer are not in it', async () =>
   const answer = await list(removed({ total: 1 }, one))
   const { formerWriters, ...rest } = answer
   assert.match(formerWriters.about, /^1 account that shared here lost write access/)
-  assert.match(answer.showing, /Some can be hidden for good, and formerWriters says why\./)
+  assert.match(
+    answer.showing,
+    /Some can be hidden because an account lost write access, and formerWriters says more\. Repeating this won't bring those back\./,
+  )
   // A long list can't push it out of sight.
   const keys = Object.keys(answer)
   assert(keys.indexOf('formerWriters') < keys.indexOf('items'))
@@ -253,7 +256,10 @@ test('the list says that records of a removed writer are not in it', async () =>
   // It stands beside what another try can bring back.
   const lost = [{ repo: 'did:web:silent.example.org', reason: 'unavailable' }]
   const both = await list(removed({ total: 1 }, one, lost))
-  assert.match(both.showing, /incomplete says why\. .*formerWriters says why\./)
+  assert.match(
+    both.showing,
+    /incomplete says why\. .*formerWriters says more\. Repeating this won't bring those back\./,
+  )
   assert(both.incomplete && both.formerWriters)
   // Without the mapping there is no such kind, and only this says why.
   const unmapped = ['at.droidspace.linear.issue']

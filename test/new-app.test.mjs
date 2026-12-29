@@ -124,6 +124,8 @@ test('a silent writer holds back only the item that links to them', async (t) =>
 
   for (const { did } of [bob, carol])
     await approved(direct(as(alice, 'owner')), ['grant', did, 'writer'])
+  for (const account of [bob, carol]) await account.open(space).agree()
+  await processAll()
   const said = { title: 'A talk', prompt: 'Is it?', reply: 'It is.' }
   const talk = direct(as(carol, 'writer'), said)
   const { answerId } = await approved(talk, ['share', 'talk', 'one'])

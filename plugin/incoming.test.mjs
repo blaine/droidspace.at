@@ -139,7 +139,7 @@ test('Incoming follows collaborators across thread ownership and jumps to their 
     },
   ])
   assert.equal(visits.pop(), 'watched')
-  assert.equal(document.querySelector('dialog'), null)
+  assert(!document.querySelector('dialog'))
   await click(button('History'))
   assert.match(rows()[0].textContent, /My latest reply/)
   await search('orchard layout')

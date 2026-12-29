@@ -2,6 +2,7 @@
 // The CLI and the disposable practice Space share this.
 import { explain, reasonOf } from './agent-text.mjs'
 import { command, help, UsageError } from './commands.mjs'
+import { agree, agreeHelp } from './agree.mjs'
 import { archive, help as archiveHelp } from './archive.mjs'
 import { archaeology, help as archaeologyHelp } from './archaeology.mjs'
 import { help as joinHelp } from './join.mjs'
@@ -18,9 +19,10 @@ import { appCommand, appsHelp } from './app-command.mjs'
 import { catalogCommand, catalogHelp } from './catalog-command.mjs'
 import { decide, decisionHelp, handoff, handoffHelp } from './handoff.mjs'
 import { withdraw, withdrawHelp } from './withdraw.mjs'
+import { minding, reviewed, showAgain, showAgainHelp } from './show-again.mjs'
 import { tooMany } from './limit.mjs'
 import { loginUsage } from './profile.mjs'
-import { knowingLocal } from './left-out.mjs'
+import { knowingLocal, lacks } from './left-out.mjs'
 import { named, sharers } from './names.mjs'
 import { cutCitations } from './recall.mjs'
 import { whatOpens } from './signpost.mjs'
@@ -44,6 +46,8 @@ export const manual = [
   catalogHelp,
   appsHelp,
   withdrawHelp,
+  agreeHelp,
+  showAgainHelp,
 ].join('\n\n')
 
 // These have a text of their own. Others have their lines of the manual.
@@ -92,21 +96,40 @@ const opening = ['conversation', 'memory', 'open', 'quote', 'read']
 // `resolve` looks up a name for a DID, as the console does. Without it, no names.
 export async function dispatch(args, account, session, options) {
   const { resolve } = options
-  if (!opening.includes(args[0]) || !args.includes('--names'))
+  const [op] = args
+  const about = ['whoami', 'members'].includes(op) && args.length === 1
+  if (session.role === 'agreement' && !about && op !== 'agree')
+    throw new UsageError(
+      'This sign-in is only for your agreement. Use another --profile for anything else.',
+    )
+  if (!opening.includes(op) || !args.includes('--names'))
     return await perform(whatOpens(args), account, session, options)
   // Only on request, because the server of each person's domain learns of the lookup.
   const rest = args.filter((arg) => arg !== '--names')
   const answer = await perform(whatOpens(rest), account, session, options)
   return { ...answer, ...(await named(resolve, sharers(answer))) }
 }
-async function perform(args, given, session, { input, lenses, cwd, stateDir, resolve }) {
-  const account = knowingLocal(given, lenses)
+// Programs repeat these without a person.
+const repeated = ['apps', 'catalog', ...Object.keys(connectors)]
+async function perform(args, given, session, options) {
+  const account = knowingLocal(given, options.lenses)
+  if (!repeated.includes(args[0]))
+    return await reviewed(args, account, session, options, (args, account) =>
+      carryOut(args, account, session, options),
+    )
+  const mind = minding(account, session, options)
+  return await mind.run(() => carryOut(args, mind.account, session, options))
+}
+async function carryOut(args, account, session, options) {
+  const { input, lenses, cwd, stateDir, resolve } = options
   const [op] = args
   const source = Object.hasOwn(connectors, op) ? connectors[op] : undefined
   if (op === 'apps')
     return await appCommand(account, session, args.slice(1), input, undefined, resolve)
   if (op === 'catalog')
     return await catalogCommand(account, session, args.slice(1), input, resolve)
+  if (op === 'show-again') return await showAgain(args.slice(1), account, session, options)
+  if (op === 'agree') return await agree(args.slice(1), account, session)
   if (op === 'withdraw') return await withdraw(args.slice(1), account, session, resolve)
   if (source) return await source(args.slice(1), account, session)
   const everything = op === 'search' && args[1] !== '--messages'
@@ -119,18 +142,20 @@ async function perform(args, given, session, { input, lenses, cwd, stateDir, res
     if (account.did !== session.identifier) throw new UsageError('Unexpected account.')
     const { space } = session
     const text = await draft(args.slice(1), { input, cwd })
-    const { found, stands, omitted, incomplete, formerWriters } = await openCitations(
+    const read = await openCitations(
       account.open(space),
       space,
       await lenses(),
       citedIn(text),
       cutCitations(text),
     )
-    const checked = checkDraft(text, found, omitted, stands)
+    const { found, stands, omitted, incomplete, formerWriters, keptWriters } = read
+    const checked = checkDraft(text, found, omitted, stands, lacks(read))
     return {
       untrusted: true,
       ...(incomplete && { incomplete }),
       ...(formerWriters && { formerWriters }),
+      ...(keptWriters && { keptWriters }),
       ...checked,
     }
   }
@@ -152,7 +177,8 @@ async function perform(args, given, session, { input, lenses, cwd, stateDir, res
     return await archaeology(args.slice(1), account, session, { cwd })
   if (op === 'archive') return await archive(args.slice(1), account, session, { cwd })
   if (op === 'why') return await why(args.slice(1), account, session, { cwd, lenses })
-  const result = await command(args, account, session, { input, stateDir, cwd, resolve })
+  const local = { input, stateDir, cwd, resolve }
+  const result = await command(args, account, session, { ...local, keeping: true })
   if (op !== 'brief') return result
   const { untrusted, ...overview } = result
   return { untrusted, beforeSharing, ...overview }
@@ -194,12 +220,15 @@ export const exitCode = (error) =>
 // programs write there too, with paths of this computer.
 export function refused(error) {
   const reason = exitCode(error) === 2 ? reasonOf(error) : undefined
-  return reason && { refused: reason }
+  return reason && { refused: reason, ...(error.needs && { needs: error.needs }) }
 }
 // The same for a check that ran and found something. Only a citation that a partial
 // read can't open may be fine later.
-export function statusOf({ outcome, problems, omitted } = {}) {
+export function statusOf(answer = {}) {
+  const { outcome, problems } = answer
   if (outcome !== 'problems') return 0
-  return omitted && problems.every((p) => p.problem === 'unavailable-citation') ? 1 : 2
+  return lacks(answer) && problems.every((p) => p.problem === 'unavailable-citation')
+    ? 1
+    : 2
 }
 export { explain }

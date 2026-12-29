@@ -21,7 +21,13 @@ export const labels: Record<Mode, readonly [string, string]> = {
 
 // Only the Space knows whether these are over, and it tells nobody. The next message
 // may then be shared before bb looks again, so the words can't promise that it stays.
-const asked = new Set<Cause | undefined>(['readers', 'writer', 'stopped'])
+const asked = new Set<Cause | undefined>([
+  'readers',
+  'writer',
+  'agreement',
+  'returning',
+  'stopped',
+])
 export const lastChecked = (cause?: Cause) => asked.has(cause)
 export const heard = (mode: Mode, cause?: Cause) =>
   labels[mode][1] + (lastChecked(cause) ? ' when last checked' : '')
@@ -59,9 +65,13 @@ export function people(
 
 const causes: Record<Exclude<Cause, 'section-renamed'>, string> = {
   readers:
-    'The people who can read this changed. Sharing starts again by itself when exactly the same people as before can read it. To share with the people who can read it now, stop sharing and create a new shared section.',
+    'The people who can read this Space changed. Open Droidspace to see how. Sharing starts again once you confirm, or once exactly the same people as before can read it.',
   writer:
-    'This account can’t write to the Space now. Sharing starts again by itself when the owner of the Space gives write access back.',
+    'This account can’t write to the Space now. Sharing starts again by itself when the owner of the Space gives write access back. If what you shared here is hidden then, you have to confirm first.',
+  agreement:
+    'You haven’t agreed to what stays readable if you are removed or made a reader. Open Droidspace to read it. Sharing starts again by itself once you agree.',
+  returning:
+    'What you shared here before is hidden now, and your next shared message would make all of it readable again. Open Droidspace to decide. Sharing starts again once you confirm.',
   'section-deleted':
     'The section that shared this thread was deleted. Sharing doesn’t start again by itself. To share again, stop sharing in Settings, create a new shared section and move this thread there.',
   stopped:

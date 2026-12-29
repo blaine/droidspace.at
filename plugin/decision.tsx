@@ -2,6 +2,11 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import { z } from 'zod'
 import { cameLater } from '../src/recall.mjs'
 import {
+  AgreeBeforeSharing,
+  Agreement,
+  agreement,
+  ComesBack,
+  comesBack,
   did,
   digest,
   envelope,
@@ -16,6 +21,9 @@ import {
   type Place,
   type Target,
 } from './conversation.tsx'
+import { useAppeared } from './appeared.ts'
+import { begun, changed, ended, reason, says, type Sent, type Step } from './sent.ts'
+import { MoreBelow, useMoreBelow } from './more-below.tsx'
 
 const mention = z.object({
   ref,
@@ -35,6 +43,8 @@ const preview = envelope.extend({
   audience: z.literal('All Space readers'),
   readers: z.array(did),
   approval: digest,
+  agreement: agreement.optional(),
+  comesBack: comesBack.optional(),
   // The conversation first, then what the decision cites.
   sources: z.tuple([item, item]).rest(item),
   draft: z.strictObject({
@@ -47,6 +57,7 @@ const preview = envelope.extend({
   }),
   later,
   formerWriters: z.object({ total: z.number(), about: z.string() }).optional(),
+  keptWriters: z.object({ about: z.string() }).optional(),
   goesOn: z.object({ total: z.number(), last: token, next: ref }).optional(),
 })
 const receipt = z.object({
@@ -83,6 +94,8 @@ type Props = {
   me: string
   target: Place
   names: Record<string, string>
+  // Whose records stay, although they can no longer share.
+  cannotShare?: readonly string[]
   draft?: string
   onDraft?: (text: string) => void
   // What it cites. The panel keeps it, because it's chosen on the messages themselves.
@@ -90,6 +103,12 @@ type Props = {
   onCite: (places: Place[]) => void
   // Whether the form only says what was shared.
   onShared: (shared: boolean) => void
+  // What became of the last share. The panel keeps it for the decision, because the form
+  // can go away before the answer comes.
+  sent?: Sent
+  onSent?: (step: Step) => void
+  // The panel says already, above the form, that a share got no answer.
+  told?: boolean
   // The message is a decision itself.
   changing?: boolean
   // The records that the panel has already.
@@ -171,24 +190,7 @@ const nameOf = (kind = 'exchange', speaker?: string) =>
 // All of a message. A long one scrolls in a box, which says that more follows.
 function Words({ text, about }: { text: string; about: string }) {
   const box = useRef<HTMLDivElement>(null)
-  const [long, setLong] = useState(false)
-  const [more, setMore] = useState(false)
-  useLayoutEffect(() => {
-    const node = box.current!
-    const check = () => {
-      const hidden = node.scrollHeight - node.clientHeight
-      setLong(hidden > 4)
-      setMore(hidden - node.scrollTop > 4)
-    }
-    check()
-    node.addEventListener('scroll', check, { passive: true })
-    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check)
-    sizes?.observe(node)
-    return () => {
-      node.removeEventListener('scroll', check)
-      sizes?.disconnect()
-    }
-  }, [text])
+  const { long, more } = useMoreBelow(box, text)
   return (
     <div>
       <div
@@ -198,11 +200,7 @@ function Words({ text, about }: { text: string; about: string }) {
       >
         {text}
       </div>
-      {long && (
-        <small className="ds-more" data-more={more} aria-hidden="true">
-          More below
-        </small>
-      )}
+      {long && <MoreBelow more={more} />}
     </div>
   )
 }
@@ -210,11 +208,15 @@ function Form({
   me,
   target,
   names,
+  cannotShare = [],
   draft = '',
   onDraft,
   cites,
   onCite,
   onShared,
+  sent: kept,
+  onSent,
+  told,
   changing,
   rows,
   canOpen,
@@ -227,16 +229,22 @@ function Form({
     onDraft?.(words)
   }
   const [review, setReview] = useState<{ value: Preview; citations: Target[] }>()
-  const [status, setStatus] = useState<{ says: string; again?: boolean; made?: Target }>()
-  const [busy, setBusy] = useState(false)
+  const [own, setOwn] = useState<Sent>()
+  const sent = onSent ? kept : own
+  const step = onSent ?? setOwn
+  const status = sent?.status
+  const [working, setBusy] = useState(false)
+  const busy = working || !!sent?.sending
   // Another choice needs another preview. What was shared stays said.
   const choice = JSON.stringify(cites.map(placeOf))
   const [chosen, setChosen] = useState(choice)
   if (choice !== chosen) {
     setChosen(choice)
     setReview(undefined)
-    setStatus((now) => (now?.made ? now : undefined))
+    // The panel does the same where it keeps the choice.
+    if (!onSent) setOwn(changed)
   }
+  useAppeared(review ?? choice)
   const wanted = useRef(choice)
   useEffect(() => {
     wanted.current = choice
@@ -260,6 +268,8 @@ function Form({
     if (!active || active.contains(current) || current?.contains(active)) target?.focus()
   })
   const made = !!status?.made
+  // An open preview says it itself, above its button.
+  const line = busy ? 'Working…' : sent && (told || review ? reason(sent) : says(sent))
   // Gone again as soon as this is, whichever way somebody goes on.
   useLayoutEffect(() => {
     if (!made) return
@@ -313,11 +323,13 @@ function Form({
   const origin = (repo: string, title?: string, all?: boolean) =>
     `${all ? 'All shared' : 'Shared'} from ${account(repo)}${title ? `, in “${title}”` : ''}. Writer not recorded.`
 
+  const tag = (repo: string) => cannotShare.includes(repo) && <Gone />
+
   async function send(approval?: string) {
-    if (lock.current) return
+    if (lock.current || sent?.sending) return
     lock.current = true
     setBusy(true)
-    setStatus(undefined)
+    step(approval ? begun : changed)
     setReview(undefined)
     // What the preview showed is shared, even if a message has disappeared here since. Then
     // the server stops it.
@@ -341,28 +353,41 @@ function Form({
       const [, message] = projectCollections(target.space)
       if (space !== target.space || repo !== me || collection !== message) throw Error()
       type('')
-      setStatus({
-        says: data.created
-          ? `Shared with ${plural(readers, 'reader')}. Nobody is notified.`
-          : 'This decision is already shared. Nothing new was written.',
-        made: data.ref,
-      })
+      step(
+        ended({
+          says: data.created
+            ? `Shared with ${plural(readers, 'reader')}. Nobody is notified.`
+            : 'This decision is already shared. Nothing new was written.',
+          made: data.ref,
+        }),
+      )
       next.current = said
       if (data.created) shared.current = data.ref
     } catch (error) {
       next.current = go
       if (error instanceof Refused) {
         const reword = !!error.reason && aboutWords.includes(error.reason)
-        setStatus({ says: error.message, again: !!error.reason && !reword })
+        step(
+          ended({
+            says: error.message,
+            again: !!error.reason && !reword,
+            ...(error.reason === 'agreement' && { elsewhere: { page: error.page } }),
+          }),
+        )
         if (reword) next.current = field
       } else if (approval)
-        setStatus({
-          says: 'We can’t tell whether it was shared. Look under Decisions first.',
-        })
+        step(
+          ended(
+            {
+              says: 'We can’t tell whether your decision was shared. Look under Decisions first.',
+            },
+            true,
+          ),
+        )
       else
-        setStatus({
-          says: 'The preview could not be made. Nothing was shared. Try again.',
-        })
+        step(
+          ended({ says: 'The preview could not be made. Nothing was shared. Try again.' }),
+        )
     } finally {
       lock.current = false
       setBusy(false)
@@ -400,6 +425,7 @@ function Form({
             </small>
             {quote(m.text)}
             <small>{origin(m.ref.repo, m.title)}</small>
+            {tag(m.ref.repo)}
             {canOpen(m.ref) && (
               <div>
                 {open(m.ref, 'Open this message')}{' '}
@@ -424,7 +450,8 @@ function Form({
   }
   const homeOf = (place: Place) => index.get(placeOf(place))?.value.thread
   function here(place: Place) {
-    const [home, own] = [homeOf(place), homeOf(target)]
+    // The message on which this was started can be gone.
+    const [home, own] = [homeOf(place), homeOf(target) ?? (there[0] && homeOf(there[0]))]
     return !!home && !!own && same(home, own)
   }
   // Without `change`, nothing can be taken out here.
@@ -438,6 +465,7 @@ function Form({
             key={placeOf(source.at)}
             source={source}
             origin={together ? undefined : origin(source.at.repo)}
+            tag={together ? undefined : tag(source.at.repo)}
             onTakeOut={
               change && list.length > 1
                 ? () => {
@@ -448,7 +476,12 @@ function Form({
             }
           />
         ))}
-        {together && <small>{origin(first.at.repo, undefined, list.length > 1)}</small>}
+        {together && (
+          <div>
+            <small>{origin(first.at.repo, undefined, list.length > 1)}</small>
+            {tag(first.at.repo)}
+          </div>
+        )}
       </>
     )
   }
@@ -511,6 +544,7 @@ function Form({
               Only write down what is settled. Others will probably rely on it without
               opening this conversation.
               {!changing &&
+                index.has(placeOf(target)) &&
                 ' If this message already says it all, you don’t need a decision.'}
             </p>
             <p>
@@ -537,12 +571,20 @@ function Form({
                   : `${gone} messages that you cited can’t be read any more, so they aren’t cited now. Take out what only they said.`)}
             </p>
             {known && skipped(known.skipped)}
-            <p>
-              Copy numbers, limits and conditions word for word from{' '}
-              {several ? 'these messages' : 'this message'}. If a sentence is unclear to
-              you, quote it and say what is unclear. Don’t guess, and share the rest all the
-              same.
-            </p>
+            {there.length ? (
+              <p>
+                Copy numbers, limits and conditions word for word from{' '}
+                {several ? 'these messages' : 'this message'}. If a sentence is unclear to
+                you, quote it and say what is unclear. Don’t guess, and share the rest all
+                the same.
+              </p>
+            ) : (
+              <p>
+                A decision cites at least one message. Choose <b>Add to the decision</b> on
+                a message of this conversation that says what you wrote down, or a part of
+                it.
+              </p>
+            )}
             <textarea
               ref={field}
               data-field="decision"
@@ -551,7 +593,7 @@ function Form({
               maxLength={16384}
               value={text}
               onChange={(e) => {
-                setStatus(undefined)
+                step(changed)
                 type(e.target.value)
               }}
             />
@@ -572,7 +614,8 @@ function Form({
       ) : (
         <fieldset disabled={busy}>
           <legend ref={first} tabIndex={-1}>
-            Nothing is shared until this preview is confirmed. Read it first.
+            Nothing {sent?.unsure && 'more '}is shared until this preview is confirmed. Read
+            it first.
           </legend>
           <div className="ds-stack" style={{ marginTop: 12 }}>
             <strong>What will be shared</strong>
@@ -599,17 +642,34 @@ function Form({
               previewed.length > 1 ? undefined : previewed[0]?.createdAt,
             )}
             {preview.formerWriters && <p>{preview.formerWriters.about}</p>}
+            {preview.keptWriters && <p>{preview.keptWriters.about}</p>}
             {onward(preview.goesOn, named(previewed.length > 1))}
             <strong>Who can read it</strong>
             <p>{audience(preview.readers, me, names)}</p>
             <p>
               The record shows whose account shared it, not who pressed the button.
               <br />
-              bb can’t take a decision back. Copies that people made remain.
+              You can take a decision back only on the command line, with{' '}
+              <code>droidspace withdraw</code>. Copies that people made remain.
             </p>
+            {preview.comesBack && <ComesBack {...preview.comesBack} />}
+            {preview.agreement && <Agreement {...preview.agreement} />}
+            {sent?.unsure && (
+              <p>
+                <strong>
+                  We can’t tell whether you have shared this decision before. If you have,
+                  this can make a second one. Look under Decisions first.
+                </strong>
+              </p>
+            )}
             <div className="ds-line">
-              <button type="button" onClick={() => send(preview.approval)}>
-                Share this decision with {plural(preview.readers.length, 'reader')}
+              <button
+                type="button"
+                className="ds-primary"
+                onClick={() => send(preview.approval)}
+              >
+                {preview.agreement ? 'Agree and share' : 'Share'} this decision with{' '}
+                {plural(preview.readers.length, 'reader')}
               </button>
               <button
                 type="button"
@@ -624,21 +684,37 @@ function Form({
           </div>
         </fieldset>
       )}
-      <p role="status" ref={said} tabIndex={-1} style={{ scrollMargin: 12 }}>
-        {busy ? 'Working…' : status?.says}{' '}
-        {!busy && status?.made && open(status.made, 'Open the decision')}
+      <p
+        role="status"
+        ref={said}
+        tabIndex={-1}
+        style={{ scrollMargin: 12, marginTop: line ? 12 : 0 }}
+      >
+        {line} {!busy && status?.made && open(status.made, 'Open the decision')}
+        {!busy && status?.elsewhere && (
+          <AgreeBeforeSharing {...status.elsewhere} space={target.space} />
+        )}
       </p>
     </section>
   )
 }
 
+// For the header of a thread too, which has none of the panel's styles.
+export const badge =
+  '.ds-badge{font-size:12px;background:var(--muted);border-radius:6px;padding:3px 7px;font-weight:550}'
+
+/** Stands beside the name of an account whose records stay. */
+export const Gone = () => <span className="ds-badge">Can no longer share here</span>
+
 function Cited({
   source,
   origin,
+  tag,
   onTakeOut,
 }: {
   source: Source
   origin?: string
+  tag?: React.ReactNode
   onTakeOut?: () => void
 }) {
   const id = useId()
@@ -656,6 +732,7 @@ function Cited({
       {origin && (
         <div>
           <small>{origin}</small>
+          {tag}
         </div>
       )}
       {onTakeOut && (

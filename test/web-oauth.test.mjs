@@ -40,7 +40,12 @@ test('hosted OAuth on a disposable PDS', { timeout: 30000 }, async (t) => {
     role: 'directory',
   })
   assert.equal(info.scope, 'atproto')
-  const directoryApproval = await consent(new URL(directory.url), handle, password, info.scope)
+  const directoryApproval = await consent(
+    new URL(directory.url),
+    handle,
+    password,
+    info.scope,
+  )
   const identity = await directory.finish(directoryApproval.searchParams)
   assert.equal(identity.identifier, data.did)
   assert.equal(identity.space, null)
@@ -51,6 +56,10 @@ test('hosted OAuth on a disposable PDS', { timeout: 30000 }, async (t) => {
     role: 'owner',
   })
   assert.equal(info.token_endpoint_auth_method, 'none')
+  // An owner asks for the new permission, at an address that no server has seen before.
+  assert.match(info.scope, / space:\S+formerList&action=create&action=update$/)
+  const [, id] = /client\/(.*)\.json$/.exec(info.client_id)
+  assert.equal(Buffer.from(id, 'base64url').toString(), '["garden","owner",2]')
   assert.equal(oauth.metadata(new URL(info.client_id + '?other')), null)
   assert.equal(oauth.metadata(new URL(info.client_id.replace('console.', 'other.'))), null)
   const next = await consent(new URL(pending.url), handle, password, info.scope)

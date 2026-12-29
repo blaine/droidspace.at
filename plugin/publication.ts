@@ -4,7 +4,7 @@ import type { BbPluginApi } from '@get-bb/plugin-sdk'
 import { createHash } from 'node:crypto'
 import { checkedText } from './excerpt.ts'
 import { filterKinds, type FilterKind } from './filter-policy.ts'
-import { isSkipReason, lasting, type SkipReason } from './skip-reason.ts'
+import { isLoss, isSkipReason, lasting, unmissed, type SkipReason } from './skip-reason.ts'
 
 // Only call after excerpt and sharing approval, with the section's filter already
 // applied. Never accept a Thread or reply.
@@ -132,8 +132,27 @@ type KV = Pick<BbPluginApi['storage']['kv'], 'get' | 'set'>
 const key = 'publication:receipts:v1'
 export const receiptLimit = 100
 const turnPattern = /^group_[a-f0-9]{32}:\d{16}$/
-const sameThread = (row: { turnKey: string }, turn: string) =>
-  row.turnKey.split(':')[0] === turn.split(':')[0]
+const threadOf = ({ turnKey }: { turnKey: string }) => turnKey.split(':')[0]
+const requestOf = ({ turnKey }: { turnKey: string }) => Number(turnKey.split(':')[1])
+const sameThread = (row: { turnKey: string }, turnKey: string) =>
+  threadOf(row) === threadOf({ turnKey })
+// A turn key ends with the number of the message in its thread, always as long.
+const newestFirst = (a: { turnKey: string }, b: { turnKey: string }) =>
+  a.turnKey < b.turnKey ? 1 : -1
+// The receipt that counts this skipped exchange too, or they would push out what was
+// published. What no person wrote has one for the whole thread. What nobody misses stands between
+// nothing.
+function countedIn(rows: Stored[], { scope, turnKey, reason }: Stored) {
+  const own = rows
+    .filter((row) => row.scope === scope && sameThread(row, turnKey))
+    .sort(newestFirst)
+  if (reason === 'automatic') return own.find((row) => row.reason === reason)
+  if (!lasting(reason)) return
+  const others = own.filter((row) => !unmissed(row.reason))
+  const before = others.find((row) => row.turnKey < turnKey)
+  const after = others.filter((row) => row.turnKey > turnKey).at(-1)
+  return [before, after].find((row) => row?.reason === reason)
+}
 function scopeKey({ did, space, projectId, sectionId }: PublicationScope) {
   const parts = [did, space, projectId, sectionId]
   if (!parts.every((s) => typeof s === 'string' && s.trim()))
@@ -261,13 +280,13 @@ export function publicationReceipts(kv: KV) {
       if (state === 'skipped' || state === 'unconfirmed') {
         if (prior && !(refused && prior === 'unconfirmed')) return false
         if (prior) rows.splice(index, 1)
-        // Count these in one receipt, or they would push out what was published.
-        const latest = rows.findIndex(
-          (row) => row.scope === scope && sameThread(row, turnKey),
-        )
-        if (state === 'skipped' && lasting(reason) && rows[latest]?.reason === reason) {
-          const [counted] = rows.splice(latest, 1)
+        const counted =
+          state === 'skipped' ? countedIn(rows, { scope, ...next }) : undefined
+        if (counted) {
+          rows.splice(rows.indexOf(counted), 1)
           next.more = (counted.more ?? 0) + 1
+          // One that was refused late can be older than the one that counts it.
+          if (counted.turnKey > turnKey) next.turnKey = counted.turnKey
         }
       } else {
         if (prior !== 'unconfirmed' && !(prior === 'published' && state === 'verified'))
@@ -280,10 +299,27 @@ export function publicationReceipts(kv: KV) {
     })
   }
   return {
+    // The latest first. In one thread that goes by the messages, because a write can end
+    // after the next message was skipped.
     list(b: PublicationScope) {
       const scope = scopeKey(b)
+      return serialize(async () => {
+        const rows = (await read()).filter((row) => row.scope === scope).map(receipt)
+        const sorted = [...rows].sort(newestFirst)
+        return rows.map((row) => {
+          const next = sorted.findIndex((other) => sameThread(other, row.turnKey))
+          return sorted.splice(next, 1)[0]
+        })
+      })
+    },
+    // What became of the messages of one thread, the newest first. It has another key for each
+    // section that it was in.
+    of(threadKeys: Set<string>) {
       return serialize(async () =>
-        (await read()).filter((row) => row.scope === scope).map(receipt),
+        (await read())
+          .filter((row) => threadKeys.has(threadOf(row)))
+          .map((row) => ({ ...receipt(row), request: requestOf(row) }))
+          .sort((a, b) => b.request - a.request),
       )
     },
     // Whether every receipt since then is still here. All sections share the limit,
@@ -298,19 +334,26 @@ export function publicationReceipts(kv: KV) {
     // The write refused it before anything was sent, although it had begun.
     refused: (b: PublicationScope, turn: string, stage: FailureStage, reason: SkipReason) =>
       change(b, turn, 'skipped', stage, reason, undefined, true),
-    // How many exchanges of the conversation were skipped for want of room, just before this.
-    lost(b: PublicationScope, turn: string) {
+    // How many messages of the conversation were skipped just before this one, and the last
+    // one that was skipped after it, while this was being written. `replaced` knows the messages
+    // that their writer edited since.
+    around(
+      b: PublicationScope,
+      turn: string,
+      replaced: (request: number) => boolean = () => false,
+    ) {
       const scope = scopeKey(b)
       return serialize(async () => {
-        const rows = (await read()).filter(
-          (row) => row.scope === scope && sameThread(row, turn) && row.turnKey < turn,
-        )
-        let count = 0
-        for (const { state, reason, more = 0 } of rows) {
-          if (state !== 'skipped' || !lasting(reason)) break
-          count += 1 + more
+        const rows = (await read())
+          .filter((row) => row.scope === scope && sameThread(row, turn))
+          .filter((row) => !unmissed(row.reason))
+          .sort(newestFirst)
+        let lost = 0
+        for (const row of rows.filter(({ turnKey }) => turnKey < turn)) {
+          if (!isLoss(row)) break
+          lost += (replaced(requestOf(row)) ? 0 : 1) + (row.more ?? 0)
         }
-        return count
+        return { lost, later: rows.find((row) => row.turnKey > turn && isLoss(row)) }
       })
     },
     failed(b: PublicationScope, turn: string, stage: FailureStage, error: unknown) {

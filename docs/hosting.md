@@ -48,7 +48,10 @@ disappear on shutdown.
 - The authority tracks writers. A writer's own PDS stores their records.
   A demotion or removal may hide the writer's entire repository from new
   snapshots, including earlier evidence. Citations can become unresolved.
-  Restoring access may allow old data to reappear. Do not rely on Space
+  It stays readable only if the writer agreed and [the owner kept
+  it](interfaces.md#what-the-owner-decides), and as long as the writer's own PDS serves it.
+  If the writer gets write access back, their next change here [makes all of it readable
+  again](interfaces.md#if-somebody-gets-write-access-back). Do not rely on Space
   membership as archival storage or guaranteed deletion.
 - On removal, check the roster and make a fresh read as the removed account
   before resuming sensitive work. Previously issued credentials may remain
@@ -57,6 +60,11 @@ disappear on shutdown.
 - For history that must endure, arrange encrypted backups of each writer's
   data and the authority's policy, PDS keys and account recovery material.
   Verify restore procedures with the PDS operators before relying on them.
+- **A restored backup undoes what changed since.** Somebody who was removed can read and
+  share again, and what people took back is readable again. Nobody is told. Follow [the
+  steps after a restore](recovery.md#after-a-server-is-restored-from-a-backup). If you own a
+  Space, ask whoever runs your server to tell you about every restore, and then check
+  the members first.
 
 ## Network and credential boundaries
 
@@ -109,6 +117,8 @@ try {
 The owner can call `await connection.create(key)` to get the URI, then
 `await project.grant(did, 'reader')`, `await project.grant(did, 'writer')`
 or `await project.remove(did)`. The authority is included in `members()`.
+These two only change access. They store nothing about what stays readable, so without an
+earlier list everything by a removed writer is hidden.
 
 `publish(rows, allowed)` takes 1–200 new records from the authenticated writer.
 Pin citations and replies to the reviewed content identifiers. After validating

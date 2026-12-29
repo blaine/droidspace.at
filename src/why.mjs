@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { recordId, roleOnly } from './collaboration.mjs'
-import { formerWriters, incomplete } from './left-out.mjs'
+import { formerWriters, incomplete, withKept } from './left-out.mjs'
 import { linkedToCommit } from './links.mjs'
 import { memoryAndState } from './memory.mjs'
 import { identity, reconstruct, ref } from './model.mjs'
@@ -9,7 +9,6 @@ import { collectionsFor } from './namespace.mjs'
 export const help = `  why HEAD|FULL_OID [--space]           Inspect a local commit
   why --line FILE LINE [--space]       Blame a committed line at HEAD
 Add --space to read linked history using git config --local droidspace.repository HTTPS_REPO.`
-
 
 const full = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
 
@@ -216,5 +215,6 @@ export async function why(args, account, config, { cwd, lenses } = {}) {
     throw Error('Project changed.')
   const found = history(state, space, repository, commit.oid)
   const linked = view && linkedToCommit(view, repository, commit.oid, cited())
-  return { ...result, history: { ...found, ...(linked && { linked }) } }
+  const answer = { ...found, ...(linked && { linked }) }
+  return { ...result, history: withKept(answer, state) }
 }

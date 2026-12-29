@@ -9,6 +9,7 @@ import { project as native } from '../src/wire.mjs'
 import { collectionsFor, appReport } from '../src/namespace.mjs'
 import { reportSchema, reportKey } from '../src/apps.mjs'
 import { exitCode, explain } from '../src/dispatch.mjs'
+import { fromAgent } from '../src/transport.mjs'
 import { network } from './network.mjs'
 
 const real = globalThis.fetch
@@ -53,7 +54,12 @@ test('one dropped connection stops no command', { timeout: 180000 }, async (t) =
     return { repo: bob.did, collection: threads, rkey: 'thread-' + count, value }
   }
   const project = () => bob.open(space)
-  await project().publish([row()])
+  // With its own directory, so that the first read below still has to look up Bob.
+  const didResolver = createDidResolver({ plcDirectoryUrl: net.plc })
+  const apart = fromAgent(bob.agent, { didResolver }).open(space)
+  await apart.agree()
+  await carol.open(space).agree()
+  await apart.publish([row()])
   await net.processAll()
   const titles = async () =>
     (await project().snapshot()).snapshot.records.map((r) => r.value.title)
@@ -104,7 +110,7 @@ test('one dropped connection stops no command', { timeout: 180000 }, async (t) =
   ]
   const raw = SpaceClient.openSpace(native, space, {
     agent: bob.agent,
-    didResolver: createDidResolver({ plcDirectoryUrl: net.plc }),
+    didResolver,
   })
   for (const [write, make, place, run] of writes) {
     // It arrived, and only the answer was lost.

@@ -2,6 +2,7 @@
 // about it. Only links and full commit IDs in the records count, never a guess
 // from similar words.
 import { runAction } from './collaboration.mjs'
+import { tellingKept } from './left-out.mjs'
 import {
   appBeside,
   aside,
@@ -252,9 +253,15 @@ export function citedBy(view, item, texts) {
   }
 }
 
-export async function followLinks(args, account, space, lenses) {
+export const followLinks = (args, account, space, lenses) =>
+  tellingKept(
+    account.open(space),
+    (project) => follow(args, account, project, space, lenses),
+    lenses,
+  )
+async function follow(args, account, project, space, lenses) {
   const [op, first, oid] = args
-  const { view, state, cited } = await memoryAndState(account.open(space), space, lenses)
+  const { view, state, cited } = await memoryAndState(project, space, lenses)
   const texts = cited()
   const act = (...action) =>
     runAction(action, { did: account.did, space, state: async () => state })

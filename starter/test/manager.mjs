@@ -98,7 +98,7 @@ export async function fixture(t) {
       return { rkey, state: 'unknown', exists, ...times }
     return { rkey, state: exists ? 'there' : 'nothing-since', ...times }
   }
-  // Return 'refused', 'limit', 'down', 'lost' or 'late' to fail one request. A lost write
+  // Return 'refused', 'needs', 'limit', 'down', 'lost' or 'late' to fail one request. A lost write
   // arrives, and a late one with f.land(). After 'crossed' it arrives too, but the item is
   // withdrawn at that moment.
   f.fail = () => {}
@@ -109,6 +109,7 @@ export async function fixture(t) {
     const [group, op, , flag, approval] = after ? args.toSpliced(at, 2) : args
     const how = f.fail({ op: op ?? group, value, write: flag === '--approve' })
     if (how === 'refused') throw new PortError('Refused by the test.', 2)
+    if (how === 'needs') throw new PortError('Agree first.', 2, 'agreement')
     if (how === 'limit') throw new PortError('Wait a few minutes.', 5)
     if (how === 'down') throw new PortError('No answer.')
     if (group === 'whoami') return { space, identifier: writer }

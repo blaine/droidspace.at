@@ -4,7 +4,7 @@ import { l } from '@atproto/lex-schema'
 import { notionCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
 import { UsageError } from './refusal.mjs'
-import { outOfReach } from './left-out.mjs'
+import { outOfReach, tellingKept } from './left-out.mjs'
 
 export const help = `Notion · experimental
   login HTTPS_PDS SPACE notion        Separate connector profile
@@ -326,7 +326,9 @@ export const notionConnector = connector({
 })
 export const listNotion = (project, space, selector) =>
   notionConnector.list(project, space, normalize(selector) ?? selector)
-export async function quoteNotion(project, space, id, anchor) {
+export const quoteNotion = (project, space, id, anchor) =>
+  tellingKept(project, (watched) => quoteFrom(watched, space, id, anchor))
+async function quoteFrom(project, space, id, anchor) {
   check(/^[a-f0-9]{64}$/.test(id) && normalize(anchor), 'Expected link ID and block UUID.')
   const found = await listNotion(project, space, id)
   const item = found.items.find((row) => row.id === id)

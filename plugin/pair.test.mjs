@@ -1,3 +1,6 @@
+import { words } from '../src/before-removal.mjs'
+import { everything, limitedSpace, mapping } from '../test/limited.mjs'
+import { ownerWords } from '../src/coming-back.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pairing } from './pair.ts'
@@ -301,6 +304,7 @@ test('an invitation binds the connection, reader list and verified handle, then 
       did: owner,
       space,
       members: async () => roster,
+      membersAnd: async () => ({ past: undefined }),
       grant: async (id, role, allowed) => {
         assert.equal(id, did)
         assert.equal(role, 'writer')
@@ -330,6 +334,58 @@ test('an invitation binds the connection, reader list and verified handle, then 
   }
 })
 
+test('before write access, the owner reads that hidden records can come back', async () => {
+  const { invitations, result } = await import('./invite.ts')
+  const { space, identifier: did } = plan
+  const owner = space.split('/')[1]
+  const roster = [{ did: owner, read: true, write: true }]
+  const asked = []
+  const says = async (past, role = 'writer') => {
+    const api = {
+      ...{ did: owner, space, members: async () => roster },
+      membersAnd: async (id) => {
+        asked.push(id)
+        if (past instanceof Error) throw past
+        return { members: roster, past }
+      },
+    }
+    const review = await invitations(async () => did)(
+      { handle: 'reader.example.org', role },
+      ...[api, roster, 'one', async () => true],
+    )
+    assert.equal(review.stage, 'review')
+    return result.parse(review).comesBack?.about
+  }
+  assert.equal(await says('hidden'), ownerWords.hidden)
+  assert.equal(await says('unknown'), ownerWords.unknown)
+  // Never a reason to refuse.
+  assert.equal(await says(Error('Connection lost')), ownerWords.unknown)
+  assert.equal(await says('kept'), undefined)
+  assert.equal(await says(undefined), undefined)
+  assert.deepEqual([...new Set(asked)], [did])
+  asked.length = 0
+  assert.equal(await says('hidden', 'reader'), undefined)
+  assert.deepEqual(asked, [])
+})
+
+test('a console that doesn’t know what bb asks for is named as the reason', async () => {
+  for (const [reason, stage] of [
+    ['console', 'console'],
+    [undefined, 'error'],
+  ]) {
+    const p = pairing(
+      async () => true,
+      async () => assert.fail(),
+      async () => {
+        throw Object.assign(Error('Could not start'), { reason })
+      },
+      async () => ({ ...plan, role: 'writer' }),
+    )
+    const { id } = await p.run({ action: 'claim', link })
+    assert.deepEqual(await p.run({ action: 'begin', id }), { stage })
+    await p.reset()
+  }
+})
 test('a guest using the existing picker keeps strict invitation checks', async () => {
   let checked
   const p = pairing(
@@ -348,4 +404,45 @@ test('a guest using the existing picker keeps strict invitation checks', async (
   assert.equal((await p.run({ action: 'begin', id })).stage, 'login')
   assert.equal(checked, true)
   await p.reset()
+})
+
+test('before an invitation, the owner reads what happens to the apps of the Space', async () => {
+  const { invitations, result } = await import('./invite.ts')
+  const { identifier: did } = plan
+  const [owner, bob] = ['did:web:project.example.org', 'did:web:bob.example.org']
+  const space = `at:space/${owner}/at.droidspace.project/lab`
+  const world = limitedSpace(space, owner, [bob])
+  const about = async (role = 'reader') => {
+    const { members } = world
+    const api = {
+      ...{ did: owner, space, members: async () => members },
+      ownerCatalog: world.project.ownerCatalog,
+      membersAnd: async () => ({ past: undefined }),
+    }
+    const review = await invitations(async () => did)(
+      { handle: 'reader.example.org', role },
+      ...[api, [...members], 'one', async () => true],
+    )
+    assert.equal(review.stage, 'review')
+    return result.parse(review).apps?.about
+  }
+  assert.equal(await about(), undefined)
+  const offered = await world.offer(await world.lens(bob, mapping()), [everything])
+  await world.install(offered, everything.id)
+  for (const role of ['reader', 'writer'])
+    assert.equal(await about(role), words.apps.again(1, false, 'bb'))
+  // The same access as when the owner approved the app stops nothing.
+  world.members.push({ did, read: true, write: false })
+  await world.install(offered, everything.id)
+  world.members.pop()
+  assert.equal(await about('reader'), undefined)
+  assert.equal(await about('writer'), words.apps.again(1, false, 'bb'))
+  // Nor does one that the owner disconnected.
+  await world.disconnect()
+  assert.equal(await about('writer'), undefined)
+  // Never a reason to refuse.
+  world.project.ownerCatalog = async () => {
+    throw Error('Connection lost')
+  }
+  assert.equal(await about(), words.apps.unknown('bb'))
 })

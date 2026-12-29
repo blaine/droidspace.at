@@ -17,11 +17,12 @@ the app.
 ```sh
 npm ci
 npm run app:new -- /tmp/orchard-notes
-npm run practice:start -- /tmp/practice
+npm run practice:start -- /tmp/practice --new-writer
 ```
 
 The last command starts a [practice Space](practice.md) with three invented people.
-Alice owns it, Bob can write and Carol can read. It stops by itself after a day.
+Alice owns it, Bob can write and Carol can read. With `--new-writer`, Bob hasn't shared
+anything there yet and starts like any new account. The Space stops by itself after a day.
 
 ```sh
 cd /tmp/orchard-notes
@@ -52,11 +53,27 @@ BOB_PDS="$(node -p 'require("/tmp/practice/practice.json").people.bob.pds')"
 "$DROIDSPACE_CLI" --profile manager login "$ALICE_PDS" "$SPACE" manager
 ```
 
+Bob's account is new here, so Bob first agrees that what the account shares can stay readable for
+others if it is removed or made a reader. An account does this once in each Space, and no app can do
+it for its operator. The first `agree` only shows the text and an `approval`. Read the text, set
+`APPROVAL` to that value, and then run the last two commands.
+
+```sh
+"$DROIDSPACE_CLI" --profile agree login "$BOB_PDS" "$SPACE" agreement
+"$DROIDSPACE_CLI" --profile agree agree
+"$DROIDSPACE_CLI" --profile agree agree --approve "$APPROVAL"
+"$DROIDSPACE_CLI" --profile agree logout
+```
+
+The last one ends that sign-in, because Bob doesn't need it any more. Bob can
+[take the agreement back](cli.md#take-back-your-agreement) at any time.
+
+What follows works the same way: a command that needs a review shows a preview first. Read it, set
+`APPROVAL` to its `approval`, then repeat the same command with `--approve`.
+
 ## 3. Offer and install it
 
-Every write shows a preview first. Read it, set `APPROVAL` to its `approval`, then
-repeat the same command with `--approve`. Bob publishes the lens, which tells
-readers how to read a record, and then the offer.
+Bob publishes the lens, which tells readers how to read a record, and then the offer.
 
 ```sh
 node bin.mjs --profile offers publish
@@ -99,11 +116,11 @@ words from your task.
 "$DROIDSPACE_CLI" --profile reader evidence "$WORDS"
 ```
 
-Look at `outcome` first. With `match`, one passage has all your words. Set `CITATION`
-to the `citation` of that match. With `partial`, no passage has them all, and a hit may
-show only a title. Set `RESOURCE` to the `id` of the best hit under `partials`, open
-the whole record and choose from its `passages`, which have a `citation` each. With
-`none`, try the words that the task itself uses.
+Look at `outcome` first. With `match`, one passage has all your words. Set `RESOURCE` to
+the `id` of that match and `CITATION` to its `citation`. With `partial`, no passage has
+them all, and a hit may show only a title. Set `RESOURCE` to the `id` of the best hit
+under `partials`, open the whole record and choose from its `passages`, which have a
+`citation` each. With `none`, try the words that the task itself uses.
 
 ```sh
 "$DROIDSPACE_CLI" --profile reader memory "$RESOURCE"

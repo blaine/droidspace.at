@@ -64,6 +64,7 @@ const response = z.object({
     'declined',
     'membership',
     'stopped',
+    'console',
     'interrupted',
     'connected',
     'manual',
@@ -399,6 +400,8 @@ export function pairing(
       )
         return { stage: reason }
       if (checking) return { stage: 'denied' }
+      // An older console can't pair a writer, and only its operator can change that.
+      if (reason === 'console') return { stage: 'console' }
       return error
     } finally {
       busy = false

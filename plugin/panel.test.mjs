@@ -10,6 +10,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   let subPath = ''
   let challenge
   const repairs = []
+  let registered
   const dom = new JSDOM('<div id="root"></div>', { url: 'https://team.getbb.app' })
   globalThis.window = dom.window
   globalThis.document = window.document
@@ -130,8 +131,10 @@ test('native panel checks destination and consent, indicates inheritance and cle
               lookups: spaces.flatMap((s) => s?.lookups ?? []),
             }
           }
+          if (method === 'unshared') return { automatic: false, rows: [] }
           if (method === 'repair') {
             repairs.push(input)
+            if (registered) return { status: registered }
             return input.approval
               ? { status: 'verified' }
               : {
@@ -215,7 +218,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   state.target = binding
   slow = Promise.withResolvers()
   await render()
-  assert.equal(document.querySelector('.ds-hub'), null)
+  assert(!document.querySelector('.ds-hub'))
   assert.doesNotMatch(body(), /Checking project access|Connect a Space|Sharing off/)
   await act(async () => {
     slow.resolve(state)
@@ -234,7 +237,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   const dialog = () => hub().querySelector('dialog[open]')
   const close = async () => click(dialog().querySelector('button[aria-label="Close"]'))
   assert.equal(hub().querySelector('header h2').textContent, 'orchard')
-  assert.equal(hub().querySelector('header [aria-haspopup], select'), null)
+  assert(!hub().querySelector('header [aria-haspopup], select'))
   assert.equal(hub().querySelectorAll('header button').length, 1)
   const addSpace = () => click(button('＋Add a Space'))
   async function waitForPicker() {
@@ -245,15 +248,15 @@ test('native panel checks destination and consent, indicates inheritance and cle
       await act(async () => new Promise((resolve) => setImmediate(resolve)))
     }
   }
-  assert.equal(hub().querySelector('details'), null)
-  assert.equal(dialog(), null)
+  assert(!hub().querySelector('details'))
+  assert(!dialog())
   await addSpace()
   assert.equal(dialog().querySelector('h2').textContent, 'Add a Space')
-  assert.equal(dialog().querySelector('details'), null)
+  assert(!dialog().querySelector('details'))
   await render()
   assert.ok(dialog())
   await close()
-  assert.equal(dialog(), null)
+  assert(!dialog())
   await click(button('View all'))
   assert.match(dialog().textContent, /@writer.example.org · You/)
   await close()
@@ -268,7 +271,54 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.deepEqual(repairs[1], { binding, approval: { id: 'one', callback: field.value } })
   assert.match(body(), /Writer registration verified/)
   assert.doesNotMatch(body(), /code=private/)
+  // Each answer has its own sentence, and only an unknown one says that it can't be checked.
+  for (const [status, words] of [
+    ['listed', /The Space already lists you as a writer\. No notification needed\./],
+    ['verified', /Writer registration verified/],
+    ['removed', /The owner removed this writer/],
+    ['denied', /Permission denied/],
+    ['expired', /The approval expired/],
+    ['changed', /The Space or repository changed/],
+    ['wrong-account', /Sign in with the account shown/],
+    ['pending', /The server accepted the notice/],
+    ['unconfirmed', /Repair unconfirmed/],
+    ['other', /Cannot check registration/],
+  ]) {
+    registered = status
+    await click(button('Check registration'))
+    assert.match(body(), words, status)
+  }
+  registered = undefined
+  const takeBack = () => dialog().querySelector('a[href*="#take-back="]')
+  assert.equal(takeBack(), null)
   await close()
+  // Also for somebody who was removed, whose Space can't be read any more.
+  const known = state.account
+  state.takeBack = 'https://console.example/#take-back=SPACE'
+  for (const now of [known, null]) {
+    state.account = now
+    await refresh()
+    await click(button('Manage connection'))
+    assert.match(
+      dialog().textContent,
+      /Your agreementWhat you share here can stay readable if you are removed or made a reader, but only if you agreed to that\./,
+    )
+    assert.equal(takeBack().href, state.takeBack)
+    assert.equal(takeBack().textContent, 'Agree or take it back in the web console ↗')
+    assert.equal(takeBack().target, '_blank')
+    // More people need it than the repair, and it is no part of that.
+    const headings = [...dialog().querySelectorAll('section > strong')]
+    assert.deepEqual(
+      headings.map((h) => h.textContent),
+      ['Your agreement', ...(now ? ['Repair writer registration'] : [])],
+    )
+    // It belongs to the connection, not to ending it.
+    await click(button('Disconnect Space…'))
+    assert.equal(takeBack(), null)
+    await close()
+  }
+  state.account = known
+  delete state.takeBack
   delete state.target
   await refresh()
   await click(button('History'))
@@ -361,7 +411,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
     // A new writer needs a new look at the list.
     state = { ...state, account: { ...state.account, writers: [did] } }
     await refresh()
-    assert.equal(dialog(), null)
+    assert(!dialog())
     await click(button('Turn on lookups…'))
     await click(checkbox())
     await click(button('Turn on lookups'))
@@ -419,7 +469,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.match(child.textContent, /@writer.example.org/)
   await click(child)
   assert.deepEqual(opened, ['child'])
-  assert.equal(dialog(), null)
+  assert(!dialog())
   await click(button('What I’m sharing'))
   const search = dialog().querySelector('input')
   await act(async () => {
@@ -443,7 +493,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await refresh()
   await click(button('Settings'))
   assert.match(hub().textContent, /Automatic sharing on/)
-  assert.equal(hub().querySelector('details'), null)
+  assert(!hub().querySelector('details'))
   assert.match(
     hub().textContent,
     /No recent publication attemptsThe line at the top of a thread says whether your next message is shared, and with whom\./,
@@ -458,6 +508,9 @@ test('native panel checks destination and consent, indicates inheritance and cle
         did,
         note: '',
         recent: [
+          // Nobody misses these two, so Settings speak of the one before them.
+          { ...skipped, turnKey: 'five', reason: 'automatic' },
+          { ...skipped, turnKey: 'four', reason: 'edited' },
           { ...skipped, reason: 'secret' },
           { ...skipped, turnKey: 'two', reason: 'local-path' },
           { ...skipped, turnKey: 'older' },
@@ -472,7 +525,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
     /Exchange skipped: it may contain a password, key or token/,
   )
   await click(button('View activity'))
-  const [secret, path, older, sent] = dialog().querySelectorAll('.ds-item')
+  const [, , secret, path, older, sent] = dialog().querySelectorAll('.ds-item')
   assert.match(secret.textContent, /password, key or token/)
   assert.match(path.textContent, /file path from this machine/)
   assert.match(older.textContent, /Check access and message eligibility/)
@@ -518,7 +571,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.ok(!expand.disabled)
   state = { ...state, account: { ...account, readers: [did, remote] } }
   await act(async () => t.mock.timers.tick(30000))
-  assert.equal(dialog(), null)
+  assert(!dialog())
   assert.equal(requests.length, 1)
   await click(button('Change scope'))
   assert.ok(button('Allow any project in this section').disabled)
@@ -570,6 +623,16 @@ test('native panel checks destination and consent, indicates inheritance and cle
   state = plain
   await refresh()
   assert.doesNotMatch(body(), /lost write access/)
+  const silent = '1 account that shared here no longer can.'
+  const keptWriters = { total: 0, about: silent, unread: 1 }
+  state = { ...state, snapshot: { ...state.snapshot, keptWriters } }
+  await refresh()
+  assert(body().indexOf(silent) >= 0)
+  assert(body().indexOf(silent) < body().indexOf('Synthetic investigation'))
+  assert.doesNotMatch(body(), /Incomplete history/)
+  state = plain
+  await refresh()
+  assert(!body().includes(silent))
   slow = Promise.withResolvers()
   const before = reads
   await act(async () => t.mock.timers.tick(30000))
@@ -616,8 +679,8 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.equal(requests.at(-1).method, 'stop')
   state = { ...state, status: 'setup', groups: [] }
   await refresh()
-  assert.equal(dialog(), null)
-  assert.equal(hub().querySelector('input[type=password]'), null)
+  assert(!dialog())
+  assert(!hub().querySelector('input[type=password]'))
   const previous = state
   const admin = 'did:web:mira.example.org',
     spaceName = 'at:space/' + admin + '/at.droidspace.project/Garden'
@@ -642,7 +705,10 @@ test('native panel checks destination and consent, indicates inheritance and cle
         events.forEach((fn) => fn())
         return changeDuringReview ? { stage: 'changed' } : { stage: 'granted', ...person }
       }
-      return { stage: 'review', ...person, readers: [admin], token: 'confirmed' }
+      const comesBack = { about: 'What Jo shared here can come back.' }
+      const apps = { about: 'An app has to be reviewed <b>again</b>.' }
+      const review = { stage: 'review', ...person, readers: [admin], token: 'confirmed' }
+      return { ...review, comesBack, apps }
     }
     if (input.action === 'createAndConnect') return { stage: 'connected' }
     return {
@@ -687,6 +753,14 @@ test('native panel checks destination and consent, indicates inheritance and cle
   await type('@teammate.example.org', '@jo.example.org')
   await click(button('Review invitation →'))
   assert.match(dialog().textContent, /did:web:jo.example.org/)
+  assert.match(
+    dialog().textContent,
+    /until everybody who shares has confirmed in their own bb who can read now\./,
+  )
+  assert.match(
+    dialog().textContent,
+    /What Jo shared here can come back\.An app has to be reviewed <b>again<\/b>\.Grant access & copy link/,
+  )
   assert.equal(calls.length, 4)
   await click(button('Grant access & copy link'))
   assert.match(dialog().textContent, /Review access again/)
@@ -777,7 +851,7 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.match(hub().textContent, /Message c/)
   assert.doesNotMatch(hub().textContent, /rite down a decision/)
   await click(button('Show thread tools'))
-  assert.equal(button('Show thread tools'), undefined)
+  assert(!button('Show thread tools'))
   assert.match(hub().querySelector('.ds-end').textContent, /^When to write down a decision/)
   subPath = ''
   dom.reconfigure({ url: 'https://team.getbb.app/' })
@@ -815,11 +889,11 @@ test('native panel checks destination and consent, indicates inheritance and cle
   assert.ok(body().includes(`reader · ${did} · https://pds.example.org`))
   assert.ok(body().includes('Space owner · ' + space.split('/')[1]))
   await press('Connect this bb server')
-  assert.equal(dialog(), null)
+  assert(!dialog())
   state = { ...state, status: 'connected', account, target: binding, snapshot }
   await refresh()
   assert.match(hub().textContent, /Connected as/)
-  assert.equal(dialog(), null)
+  assert(!dialog())
   state = { ...state, status: 'setup', account: null, target: undefined, snapshot: null }
   assert.equal(window.sessionStorage.getItem('droidspace.pair.v1'), null)
   await act(async () => root.render(null))
