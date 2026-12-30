@@ -2,6 +2,7 @@
 // revision or executable mapper from an application payload.
 import { SpaceRef } from '@atproto/syntax'
 import { accessChanged, appHealth, applications, appNames, hold, limits } from './apps.mjs'
+import { frozen } from './cache.mjs'
 import { catalog } from './catalog.mjs'
 import { visitSources } from './sources.mjs'
 import { linearConnector } from './linear.mjs'
@@ -235,7 +236,7 @@ function collector(space) {
     index.set(id, resource)
     return true
   }
-  return { resources, index, add }
+  return { resources, index, add, size: () => bytes }
 }
 export function projected({ ref: location, value }, lens, space, limited) {
   const mapped =
@@ -280,17 +281,21 @@ function withheld(rows) {
 // The record identity and CID come from snapshotWithCollections. Mapping
 // foreign records deliberately bypasses Droidspace's connector envelope.
 // Applications choose their own record keys, shapes and author fields.
-async function load(project, space, lenses = [], checkMembers) {
+// `early` gets the members, and the proof of access for a service, as soon as they are there.
+// If nothing changed since the last read, the form that this makes can come from there. The
+// read itself, and with it the check of who may read, is the same.
+async function load(project, space, lenses = [], early) {
   let registry = catalog(space, [], lenses)
   const collections = collectionsFor(space)
   let appRows = []
   const takesApps = SpaceRef.parse(space).spaceType === namespace
-  const { resources, index, add: collect } = collector(space)
+  const { resources, index, add: collect, size } = collector(space)
   let invalid = 0
   const add = (resource) => {
     if (!collect(resource)) invalid++
   }
-  const scan = await visitSources(
+  // The proof stays apart, because the kept form holds everything that it shares a scope with.
+  const { present, ...scan } = await visitSources(
     project,
     space,
     builtins,
@@ -326,10 +331,16 @@ async function load(project, space, lenses = [], checkMembers) {
       registry = catalog(space, appRows, lenses)
       return registry.active.map((l) => l.schema)
     },
+    // Besides the read, only the local mappings decide what the form looks like.
+    'memory ' + JSON.stringify(lenses.map((l) => [l.collection, l.version, l.digest])),
   )
+  if (scan.made) {
+    if (early) await early(scan.members, present)
+    return scan.made()
+  }
   const descriptors = new Map([...lenses, ...registry.active].map((l) => [l.collection, l]))
   const { result, byTarget, foreign, members } = scan
-  if (checkMembers) await checkMembers(members)
+  if (early) await early(members, present)
   let omitted = scan.omitted
   for (const row of result.snapshot.records) {
     if (due()) await turn()
@@ -343,8 +354,11 @@ async function load(project, space, lenses = [], checkMembers) {
   }
   // Older project types have no apps.
   const kept = result.kept?.accounts ?? []
-  const apps = takesApps && appRows.length && applications(space, members, appRows, kept)
-  const limited = apps ? limits(apps) : () => []
+  // Whether an app still shares by itself depends on the time, so this is never kept.
+  const appsNow = () =>
+    takesApps && appRows.length && applications(space, members, appRows, kept)
+  const appsThen = appsNow()
+  const limited = appsThen ? limits(appsThen) : () => []
   const holding = []
   for (const row of foreign) {
     if (due()) await turn()
@@ -468,7 +482,7 @@ async function load(project, space, lenses = [], checkMembers) {
   // fits of all that a whole citation can open here: what is shown, what is held back, and
   // what an earlier mapping read. A writer can make a citation that starts like another, so
   // that may stop a start from opening, and never lead it elsewhere.
-  function complete(names) {
+  function complete(names, view) {
     const stands = new Map()
     const cut = new Map()
     for (const name of new Set(names)) {
@@ -505,7 +519,7 @@ async function load(project, space, lenses = [], checkMembers) {
   }
   const omissions = omitted + invalid
   const known = withLocal(result, lenses)
-  const view = {
+  const viewOf = (apps) => ({
     space,
     ...flags,
     resources,
@@ -521,7 +535,7 @@ async function load(project, space, lenses = [], checkMembers) {
     ...formerWriters(known),
     // What it shows can't be known yet, so tellingKept() says the rest beside an answer.
     ...keptWriters(known),
-  }
+  })
   // What messages cite in their text of what apps share. A citation belongs to one
   // version of a record and of its mapping, so this looks wherever `quote` does.
   const citedInText = () => atOnce(citedByMessages())
@@ -556,7 +570,21 @@ async function load(project, space, lenses = [], checkMembers) {
   const mappings = [...descriptors.values()].map(({ kind, fields }) => ({ kind, fields }))
   const lookBack = (citations) => inTurns(lookingBack(citations))
   const texts = { citedInText, citedInTurns }
-  return { view, earlier, lookBack, held, complete, state: known, ...texts, mappings }
+  const rest = { earlier, lookBack, held, state: known, ...texts, mappings }
+  // What each answer gets of its own.
+  const answer = (apps = appsNow()) => {
+    const view = viewOf(apps)
+    return { ...rest, view, complete: (names) => complete(names, view) }
+  }
+  if (scan.keep) {
+    for (const resource of resources) {
+      if (due()) await turn()
+      frozen(resource)
+    }
+    frozen([resources, registry.view, mappings, known])
+    scan.keep(() => answer(), size())
+  }
+  return answer(appsThen)
 }
 export const memory = async (...args) => (await load(...args)).view
 // The same read as messages and as resources, for a command that needs both.
@@ -712,13 +740,23 @@ const hitOrder = (hit) =>
       }),
     },
   )
-export async function searchMemory(...args) {
-  const { found, view, complete } = await searched(...args)
+/**
+ * `ask` sends the question to a search service, see suggest.mjs. What it gives back adds the
+ * suggestions, and never throws. Only the first page has them.
+ */
+export async function searchMemory(project, space, lenses, query, after, ask) {
+  let suggest
+  const early =
+    ask && !after && ((_, present) => void (suggest = ask({ space, query, present })))
+  const { found, view, complete } = await searched(...[project, space, lenses], query, {
+    ...{ after, early },
+  })
   const { matches, partials, leads = [] } = found
   sayWhatFollows(found, [...matches, ...partials, ...leads], view)
   const wholeOf = (cut) => complete([cut]).get(cut)?.citation
-  const note = searchNote(args[3], found, wholeOf)
+  const note = searchNote(query, found, wholeOf)
   if (note) found.note = note
+  if (suggest) (await suggest)?.(found, view, offers.get(found))
   for (const list of ['matches', 'partials', 'leads'])
     if (found[list]) found[list] = found[list].map(hitOrder)
   return startWith(
@@ -726,9 +764,10 @@ export async function searchMemory(...args) {
     found,
   )
 }
-async function searched(project, space, lenses, query, after) {
+async function searched(project, space, lenses, query, { after, early }) {
   checkQuery(query)
-  const { view, earlier, held, complete, mappings } = await load(project, space, lenses)
+  const read = await load(project, space, lenses, early)
+  const { view, earlier, held, complete, mappings } = read
   const found = queryMemory(view, query, after)
   const hint = kindHint(found.terms, view, mappings)
   if (hint) found.note = [found.note, hint].filter(Boolean).join(' ')
@@ -1016,6 +1055,8 @@ export function checkQuery(query) {
   if (typeof query !== 'string' || !query.trim() || query.length > 512)
     throw new UsageError('Search with 1 to 512 characters of text.')
 }
+// The IDs of all records that an answer has, also on its later pages.
+const offers = new WeakMap()
 export function queryMemory(view, query, after) {
   const { resources, omitted, space, apps } = view
   checkQuery(query)
@@ -1251,7 +1292,7 @@ export function queryMemory(view, query, after) {
   }
   const beneath = leads.flatMap((lead) => [lead, ...(lead.decisions ?? [])])
   quoteBeside([...hits, ...beneath, ...contexts], index)
-  return {
+  const answer = {
     space,
     untrusted: true,
     automaticSharing: false,
@@ -1274,4 +1315,6 @@ export function queryMemory(view, query, after) {
     partials,
     contexts,
   }
+  offers.set(answer, new Set(ranked.map(({ item }) => item.id)))
+  return answer
 }

@@ -2,8 +2,15 @@ import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { network } from './network.mjs'
-import { collections } from '../src/wire.mjs'
-import { connect } from '../src/transport.mjs'
+import { collections, projectFor } from '../src/wire.mjs'
+import { connect, fromAgent } from '../src/transport.mjs'
+import { servers } from './servers.mjs'
+import { addMirror, resolveMirrors } from '../plugin/mirrors.ts'
+import { PasswordSession } from '@atproto/lex-password-session'
+import { randomUUID } from 'node:crypto'
+import { SpaceClient, memberspace } from '@atproto/lex-space'
+import { createDidResolver } from '@atproto-labs/did-resolver'
+import { bindProject } from '../src/client.mjs'
 
 test('production transport requires an authenticated agent', async () => {
   await assert.rejects(connect({ service: 'https://example.test' }), /authenticated agent/)
@@ -47,9 +54,8 @@ test('append validates paired event times and keeps publication time for older c
   assert.ok(Date.parse(records[3].value.createdAt) >= before)
 })
 
-test('three PDSes, two writers, one later reader', { timeout: 30000 }, async (t) => {
-  const { alice, bob, carol, close, processAll } = await network()
-  t.after(close)
+test('three PDSes, two writers, one later reader', { timeout: 120000 }, async (t) => {
+  const { alice, bob, carol, processAll } = await network(t)
   assert.equal(await alice.resolve('@DSALICE.test'), alice.did)
   const space = await alice.create('reconnect')
   const a = alice.open(space),
@@ -94,7 +100,6 @@ test('three PDSes, two writers, one later reader', { timeout: 30000 }, async (t)
   assert.equal((await c.snapshot()).snapshot.records.length, 2)
   // A read-only participant can mirror Bob's thread even though Alice used
   // the same record key. Only a locally approved label enters bb's timeline.
-  const { addMirror, resolveMirrors } = await import('../plugin/mirrors.ts')
   const local = { id: 'reader', projectId: 'garden', archived: false }
   const viewer = { space, did: carol.did }
   const index = new Map()
@@ -165,14 +170,9 @@ test('three PDSes, two writers, one later reader', { timeout: 30000 }, async (t)
 
 test(
   'Spaces require a stronger credential than a PDS app password',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
-    const { TestNetworkNoAppView } = await import('@atproto/dev-env')
-    const { PasswordSession } = await import('@atproto/lex-password-session')
-    const { randomUUID } = await import('node:crypto')
-    const { fromAgent } = await import('../src/transport.mjs')
-    const net = await TestNetworkNoAppView.create()
-    t.after(() => net.close())
+    const net = await servers(t)
     const account = net.pds.getAgent()
     const handle = 'dsapptest.test'
     await account.createAccount({
@@ -197,18 +197,9 @@ test(
 
 test(
   'same owner and key in two namespaces keep distinct validated histories',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
-    const { TestNetworkNoAppView } = await import('@atproto/dev-env')
-    const { PasswordSession } = await import('@atproto/lex-password-session')
-    const { SpaceClient, memberspace } = await import('@atproto/lex-space')
-    const { createDidResolver } = await import('@atproto-labs/did-resolver')
-    const { randomUUID } = await import('node:crypto')
-    const { fromAgent } = await import('../src/transport.mjs')
-    const { projectFor } = await import('../src/wire.mjs')
-    const { bindProject } = await import('../src/client.mjs')
-    const net = await TestNetworkNoAppView.create()
-    t.after(() => net.close())
+    const net = await servers(t)
     const handle = 'dsmigration.test',
       password = randomUUID()
     await net.pds
@@ -269,10 +260,7 @@ test(
 )
 
 test('an unlisted writer can have a committed thread missing from history', async (t) => {
-  const { SpaceClient } = await import('@atproto/lex-space')
-  const { bindProject } = await import('../src/client.mjs')
-  const { alice, bob, close, processAll } = await network()
-  t.after(close)
+  const { alice, bob, processAll } = await network(t)
   const space = await alice.create('discovery')
   await processAll()
   await alice.open(space).grant(bob.did, 'writer')

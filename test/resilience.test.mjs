@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { due, turn } from '../src/turns.mjs'
-import { createLine } from '../web/line.mjs'
+import { createLine } from '../src/line.mjs'
 import { once } from 'node:events'
 import { setTimeout as delay } from 'node:timers/promises'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -27,6 +27,7 @@ import { collections, readProject } from '../src/wire.mjs'
 import { cacheKey, snapshotCache } from '../src/cache.mjs'
 import { dispatch, exitCode } from '../src/dispatch.mjs'
 import { fromAgent, publicationOperation } from '../src/transport.mjs'
+import { memoryAndState } from '../src/memory.mjs'
 import { historyVault } from '../src/vault.mjs'
 import { consent, hiding, listing } from './former-note.mjs'
 import { accessOf } from '../web/ui/history.js'
@@ -561,6 +562,31 @@ test('a limit that hides another writer is named, with the time to wait', async 
   // It stops nobody else, also if they write.
   await s.api.publish(input(), () => true)
   assert.equal(s.writes, 1)
+})
+
+test('a kept form never names an old reason for a missing writer', async (t) => {
+  const s = fixture(t)
+  const busy = 'did:web:busy.example'
+  const failing = (error) => ({
+    [busy]: async () => {
+      throw error
+    },
+  })
+  roster(s, failing(Error('down')))
+  const project = s.open(snapshotCache())
+  const [first, again] = [
+    await memoryAndState(project, space, []),
+    await memoryAndState(project, space, []),
+  ]
+  assert.equal(again.view.resources, first.view.resources, 'kept')
+  // Nobody made a commit, but the server now says why.
+  s.others = failing(refusing({ 'retry-after': '200' }))
+  const kept = await memoryAndState(project, space, [])
+  const fresh = await memoryAndState(s.open(), space, [])
+  const told = ({ view, state }) => JSON.stringify([view, state])
+  assert.deepEqual(JSON.parse(told(kept)), JSON.parse(told(fresh)))
+  assert.match(told(kept), /too-many-requests/)
+  assert.doesNotMatch(told(first), /too-many-requests/)
 })
 
 test('a limit on the account’s own records ends the command', async (t) => {
@@ -1122,16 +1148,20 @@ test('an account that its Space’s server doesn’t list learns that its record
   // It may lack nobody else. Waiting brings nothing, so nothing has to ask more often.
   const seen = await project.history()
   assert.deepEqual([seen.omitted, seen.unavailable], [1, undefined])
+  // But its own records aren't there, so nobody may say that it shared nothing.
+  assert.equal(seen.ownMissing, true)
 
   // Whoever never wrote, or took everything back, has nothing to miss.
   others[me] = async () => []
   s.page = unlisted
   assert.equal((await s.api.snapshot()).excluded, undefined)
+  assert.equal((await project.history()).ownMissing, undefined)
   // Without an answer nobody knows, and an app must not guess.
   others[me] = async () => {
     throw Error('down')
   }
   assert.deepEqual((await s.api.snapshot()).excluded, [{ repo: me, reason: 'unavailable' }])
+  assert.equal((await project.history()).ownMissing, true)
   others[me] = async () => {
     throw refusing({ 'retry-after': '200' })
   }
@@ -2273,9 +2303,9 @@ test('nobody reads again soon because a former writer’s server is gone', async
   await s.keep(bob, shared(1), down)
   assert.equal((await s.api.snapshot()).unavailable, 2)
   const project = bindProject({ did: ann, open: () => s.api }, space)
-  const { unavailable, omitted } = await project.history()
+  const { unavailable, omitted, ownMissing } = await project.history()
   // Only keptWriters speaks of Bob.
-  assert.deepEqual([unavailable, omitted], [1, 1])
+  assert.deepEqual([unavailable, omitted, ownMissing], [1, 1, undefined])
   s.others['did:web:cat.example'] = async () => []
   assert.equal((await project.history()).unavailable, undefined)
   // With write access again, Bob can answer, and something may be missing until then.

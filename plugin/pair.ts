@@ -1,6 +1,6 @@
-import { createSafeFetch } from '@atproto-labs/fetch-node'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { safeFetch } from '../src/bounded.mjs'
 import { beginRemote } from '../src/remote.mjs'
 import { loginTarget, targetSpace } from '../src/profile.mjs'
 
@@ -81,7 +81,7 @@ type Result = z.infer<typeof response>
 export const pairContract = { input: command, output: response }
 
 async function request(origin: string, action: string, body: Record<string, string>) {
-  const safe = createSafeFetch({ responseMaxSize: 8192 })
+  const safe = safeFetch({ responseMaxSize: 8192 })
   try {
     const r = await safe(origin + '/pair/' + action, {
       method: 'POST',
@@ -90,7 +90,10 @@ async function request(origin: string, action: string, body: Record<string, stri
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
-    if (!r.ok) throw Error()
+    if (!r.ok) {
+      await r.body?.cancel()
+      throw Error()
+    }
     return await r.json()
   } finally {
     await safe[Symbol.asyncDispose]()

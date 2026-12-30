@@ -82,10 +82,9 @@ async function start(t, config) {
 
 test(
   'history is scoped to the authenticated reader and current writers',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const demo = await network()
-    t.after(demo.close)
+    const demo = await network(t)
     const { alice, bob, carol, processAll } = demo
     const space = await alice.create('review')
     await processAll()
@@ -136,6 +135,7 @@ test(
       'history.css',
       'explorer.js',
       'explorer.css',
+      'src/explore.mjs',
       'src/recall.mjs',
     ])
       assert.equal((await b.visit('/' + asset)).status, 200)

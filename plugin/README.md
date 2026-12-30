@@ -191,8 +191,10 @@ at the top of the thread before sending a new exchange. **This section only shar
 another project** means that the section is still restricted. To undo this choice use **Limit to selected project**.
 Switching the viewed Space does not move a project. Stop sharing
 before selecting a replacement. Disconnect removes that connection and
-its opt-ins. Changes can interrupt turns in progress in other projects.
-Review recent exchanges afterward. Disconnect does not revoke OAuth.
+its opt-ins. A message to that Space which is still being answered isn't shared,
+also if you connect it again before the answer is there. The line at the top of its
+thread says so for 14 days. One that is already being sent can still arrive. Messages
+to other Spaces go on. Disconnect does not revoke OAuth.
 
 ## Browse a Space
 

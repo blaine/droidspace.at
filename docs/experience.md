@@ -302,6 +302,10 @@ stays as it is.
 
 - **It counts what a person would miss,** whatever the reason: a pause, the filter, an attachment or a
   mention. For the team it's the same, because they don't have the message.
+- **It counts a message that somebody stopped on its way,** by stopping sharing, by disconnecting the
+  Space or by moving the thread out of its section while the agent was answering. The message was written
+  while the line said that it goes to others. Whoever did it sees the tag too, because bb can't tell who
+  it was. The windows for stopping and disconnecting say before that such a message won't be shared.
 - **It doesn't count what other agents, automations or bb itself send.** That is never shared
   automatically, so in many threads the tag would always be there, and people would learn to ignore
   it. The open line says the rule once instead, and that these messages aren't in the count. It also
@@ -311,12 +315,14 @@ stays as it is.
   its own.
 - **If bb isn't sure, it counts.** Too much is better than a lost message that nobody sees.
 - **It goes by itself.** The tag looks at the last ten entries that bb kept for the thread, without the
-  ones that don't count. Nobody has to close anything.
+  ones that don't count. In a thread that isn't in a shared section any more, an entry goes after 14
+  days, because no new ones follow there. Nobody has to close anything.
 - **No tag is no promise.** bb keeps a limited number of entries, and has none for what it never saw. So
   no text may say that everything arrived. A message that may have arrived doesn't count either. It
   is "unconfirmed" in Settings.
 - **A skipped message is never sent later.** The line says to write it again if others need it, and
-  to change the message first if the reason is in the message.
+  to change the message first if the reason is in the message. In a thread that doesn't share now, it says
+  to write it again once the thread shares again, because before that it would stay here too.
 - **The first words come from the thread when somebody opens the line.** They are never stored with
   the reason, because they can be exactly what the filter kept here.
 
@@ -327,10 +333,82 @@ messages from agents aren't counted, and none could tell which message "the firs
 So we changed the words. Two others read the new ones as plain text. Both found what isn't counted, and
 knew what to do for each reason. Both stumbled over the sentence about the first message of an agent's
 thread. We changed it again, and also the sentence that messages can be missing from the thread's copy.
-Nobody has tried those two yet.
+Nobody has tried those two yet, nor the words about a message that somebody stopped on its way.
 
 What we don't know: whether people open the line at all, and whether they take the tag for a fault when
 they already knew of a pause.
+
+### Where is a copy of this thread?
+
+"Published" in the same line says that there is a copy. bb looks for it in every connected Space, because
+a project can share to another Space than before, and the first one still has what was shared there. If
+the only copy is where the thread shares now, the tag is just "Published". Otherwise it names the
+Spaces: "Published in garden, orchard".
+
+| What bb found                                  | What the open line says                                                                                                                                               |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A copy where the thread shares now             | "There is a copy of this thread in garden, but messages can be missing from it. If you stop sharing, the copy stays."                                                 |
+| A copy only in another Space                   | "There is a copy of this thread in orchard, but messages can be missing from it. New messages go to garden, not to that copy."                                        |
+| Copies in both                                 | "There are copies of this thread in garden and orchard, but messages can be missing from them. New messages go only to garden. If you stop sharing, the copies stay." |
+| A copy, but the thread doesn't share now       | "… It stays there, although sharing is off."                                                                                                                          |
+| None, and it looked into every connected Space | "No copy of this thread found in garden or orchard. bb looked only there, so another Space can still have one."                                                       |
+| None yet, and it can't look into one of them   | "No copy of this thread found in garden. bb can't look into orchard right now, so there can be one there."                                                            |
+
+- **"Not found" never stands for "there is none".** The line names where bb looked and where it couldn't.
+  It does so too if it found a copy, because there can be another one.
+- **It says who can read each copy.** The readers of the Space where a thread shares now aren't those of
+  its older copy, so each Space has its own owner and readers there.
+- **It says where new messages go only if the thread shares now.** During a pause, or if bb can't tell,
+  nobody can promise that.
+- **It waits two seconds before it says that it can't look somewhere,** as in the panel.
+- **Two Spaces with the same name have their owner beside it.**
+
+Nobody has tried these words on readers yet.
+
+### While a Space is being read
+
+Each Space appears in bb's panel as soon as it has answered, so a server that hangs hides only its own.
+What bb knows by itself is there from the start: the Space's name, the menu for the Spaces, the tabs,
+and in Settings the destination, the filter, "Stop sharing…" and "Manage connection". One Space alone
+looks the same, because whoever has only one needs "Stop sharing…" just as much.
+
+| Since the read began | Incoming and History                                                                             | Settings, for the project                                                                               | Next to "What I'm sharing"                   |
+| -------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Up to two seconds    | Nothing                                                                                          | Nothing                                                                                                 | Nothing                                      |
+| Up to 30 seconds     | "Reading this Space…"                                                                            | "Checking whether this is shared. Until that's done, new messages may be shared."                       | "1 thread sharing · Checking…"               |
+| Longer               | "Still reading this Space. This has taken more than 30 seconds. It appears here when it's done." | "Can't tell whether this is shared. Droidspace is still reading the Space. New messages may be shared." | "1 thread sharing · 1 to check · Incomplete" |
+
+- **A short wait says nothing.** The panel reads again after each change, mostly for a moment, and words
+  that come and go look like a fault. Only the menu for the Spaces says "Reading…" at once, because
+  somebody opened it to look.
+- **It never sounds safer than it is.** A message can be shared as soon as the server answers, so
+  Settings say so. A number that may be too low doesn't stand alone.
+- **It doesn't give people a task that isn't one.** "1 to check" comes only after 30 seconds. Until
+  then bb is checking by itself.
+- **If bb itself knows why sharing is paused, that stands there from the start.** It knows this when the
+  section was renamed or deleted.
+- **The panel stays on the Space that somebody chose.** It doesn't turn to a faster one. A link to a
+  conversation names its Space, so that Space is shown, also before its history is there.
+- **The answer takes nothing out of anybody's hands.** The tabs stay at their height, and the window for
+  stopping stays open. A window in which somebody agrees to something closes if the account, its
+  readers or the setting is no longer what they saw.
+- **The line at the top of a thread goes by the thread's own Space.** Another one that hangs changes
+  nothing there.
+
+If a server doesn't answer, the panel says "This Space can't be reached right now. Droidspace keeps
+trying.", only for that Space. Nobody can do anything about it there, so it doesn't send people to look
+for a mistake of their own. "Cannot verify Space access. Check your account and membership." is for
+refused access, and for a failure that bb can't explain. In both cases Settings open by themselves, and
+list every project that shares there, each with "Stop
+sharing…". All of that stays while the Space is read again. The rows that only the Space can fill keep
+their place, so that nothing jumps away from under the pointer.
+
+Whoever does something for a project there has chosen it. So its window stays open when the Space
+answers after all, and also when sharing starts or stops for another project somewhere else. Only a page
+that was opened for one project turns back to that one. Whoever has clicked nothing in Settings is back
+at Incoming when the Space answers.
+
+Nobody has tried these words on readers yet.
 
 ### Something was turned on, or shares more than before
 
@@ -361,9 +439,16 @@ agent. The same is true of what makes running sharing wider. The panel says it o
   write there, and that lookups share nothing. For a filter: what is shared now and wasn't before.
 - **Taking it back takes one click,** and the notice then says that it's done. "Keep it" only
   closes the notice in this browser.
+- **The button doesn't change under somebody's hand.** It acts without asking again, and the answer of a
+  Space can turn "Stop sharing" into "Change it back". So it stays what it is while the mouse or the
+  keyboard is on it, and ignores a press in the first second after a change.
 - **It also comes when the Space can't be reached.** Then the button stops sharing, because
-  limiting a section or changing a filter needs the Space and stopping doesn't. In place of the
-  names it says "Who can read them can't be checked right now".
+  limiting a section or changing a filter needs the Space and stopping doesn't. The notice says "We
+  can't tell right now whether this is shared. If it is, new messages … go to the Space orchard. Who can
+  read them can't be checked right now." It calls sharing paused only if bb knows the reason, and then
+  it names it. "Paused" would sound safer than it is.
+- **While the Space is being read, nothing flashes.** For two seconds the place of the readers stays
+  empty. Then it says "Who can read them is still being checked."
 - **Settings keeps the date,** for everybody: "Turned on 25 December 2026 at 14:32", and since when
   a section takes threads of other projects. What was turned on before this existed gets no notice,
   and Settings says "Turned on: date not recorded".

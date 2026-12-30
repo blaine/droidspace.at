@@ -1,12 +1,14 @@
 // Only one large read works at a time, and the others wait in line. Each keeps a whole Space
-// in memory. A small one is through before it would have to wait.
-import { idle, within } from '../src/turns.mjs'
+// in memory. In the console, a small one is through before it would have to wait. The bb plugin
+// reads the small ones in line too.
+import { idle, within } from './turns.mjs'
 
 /**
  * All times in milliseconds.
  * @param {object} options
  * @param {() => Error} options.busy Why a read ends that waited or lasted too long.
- * @param {number} [options.ordinary] A read gets in line after this much work of its own.
+ * @param {number} [options.ordinary] A read gets in line after this much work of its own. With 0,
+ *   before it begins.
  * @param {number} [options.longest] The longest that it may wait there, all in all.
  * @param {number} [options.whole] The longest that a read may last.
  * @param {number} [options.lapse] A place is for work. Whoever works for less than a quarter
@@ -59,13 +61,14 @@ export function createLine({
   }
   /**
    * @template T
-   * @param {{ person: string, signal?: AbortSignal, check?: () => void }} who `check`
-   *   throws if they may not go on, and is asked after each wait.
+   * @param {{ person: string, signal?: AbortSignal, check?: () => void, ordinary?: number }} who
+   *   `check` throws if they may not go on, and is asked after each wait. `ordinary` is only
+   *   for this read.
    * @param {(place: { readonly large: boolean, check: () => void }) => T} work Its result only counts if it
    *   ends first. `large` says that it got in line, and `check` throws if it has ended.
    * @returns {Promise<Awaited<T>>}
    */
-  async function run({ person, signal, check }, work) {
+  async function run({ person, signal, check, ordinary: free = ordinary }, work) {
     signal?.throwIfAborted()
     const control = new AbortController()
     const end = () => control.abort(busy())
@@ -97,7 +100,7 @@ export function createLine({
         const work = Math.min(spent, 20)
         read.worked += work
         read.done += work
-        if (read.worked < ordinary || holder === read || control.signal.aborted) return
+        if (read.worked < free || holder === read || control.signal.aborted) return
         if (wait) return wait.done
         const { promise: done, resolve } = Promise.withResolvers()
         const timer = setTimeout(end, longest - waited)
@@ -113,7 +116,9 @@ export function createLine({
     }
     const left = () => control.abort(signal.reason)
     signal?.addEventListener('abort', left, { once: true })
+    let settle
     const ended = new Promise((_, reject) => {
+      settle = reject
       control.signal.addEventListener('abort', () => {
         reject(control.signal.reason)
         leave(read)
@@ -131,8 +136,19 @@ export function createLine({
       },
     }
     try {
-      return await Promise.race([within(read, async () => work(place)), ended])
+      const start = async () => {
+        if (!free) await read.pause(0)
+        place.check()
+        return work(place)
+      }
+      return await Promise.race([within(read, start), ended])
     } finally {
+      // The time limits for servers last up to a minute and know this read. As long as nothing
+      // settles this promise, they would keep what the read gave in memory, too.
+      settle()
+      // A connection that stays open knows it for even longer. These two know the opened Space,
+      // which remembers its last full read.
+      check = work = undefined
       clearTimeout(timer)
       signal?.removeEventListener('abort', left)
       leave(read)

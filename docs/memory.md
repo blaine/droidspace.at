@@ -198,6 +198,47 @@ For partial hits and leads, `running` also finds “run”. A full match doesn't
 unrelated questions, 2 reached `partial`. All 20 related ones got a result, and of the 10
 that used another form of the right word, 8 got one from the right file.
 
+## Ask a search service too
+
+Our search compares words and knows no synonyms. A search service can suggest records that it doesn't
+find. Somebody has to run one for your Space, such as [this small example](../examples/word-search/README.md).
+Droidspace asks none unless you name one on your own computer.
+
+**Whoever runs the service can read your questions in this Space.** That includes what your agents ask
+over MCP. With each question they get a proof that you may read here. It doesn't name your account and is
+another one each time, but they see the network address that asks. Droidspace doesn't send a question that
+has a citation, an ID, an address or something like a password in it. A filter can miss secrets, so don't
+put any into a question.
+
+To name one, write a file:
+
+```json
+{
+  "version": 1,
+  "space": "at:space/did:web:owner.example.org/at.droidspace.project/example",
+  "service": "did:web:search.example.org",
+  "url": "https://search.example.org",
+  "name": "Team search"
+}
+```
+
+```sh
+export DROIDSPACE_SEARCH="$HOME/.droidspace/search.json"
+droidspace search 'why is the ferry stop missing offline?'
+```
+
+For the MCP server, set `DROIDSPACE_SEARCH` in its configuration. bb doesn't ask a service yet.
+
+- `suggested` stands after our own results and never changes them. It has up to five records, with the
+  words from the Space and a citation that you can use like any other. The service only gives addresses.
+- **Nobody checked whether they answer the question.** Read them as you read [leads](#read-leads-with-care).
+- `alsoFoundBy` stands at a result that the service names too.
+- If the service is late or fails, `about` says so, and your own results stay as they are.
+- To stop, unset `DROIDSPACE_SEARCH`. For another Space than the one in the file, nothing is asked.
+  If an answer says nothing about the service at all, check whether the file names the right Space.
+
+[What a service gets and has to check](interfaces.md#12-a-search-service-suggests-and-the-space-decides).
+
 ## List every record of one kind
 
 A search ranks passages, so it can miss some issues when you ask for all of them. For an

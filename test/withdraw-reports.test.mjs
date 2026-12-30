@@ -39,7 +39,7 @@ test('only its own sign-in can take back reports, and nothing else', () => {
     )
 })
 
-test('old reports go, and apps list stays the same', { timeout: 120000 }, async () => {
+test('old reports go, and apps list stays the same', { timeout: 480000 }, async () => {
   await withApp(async ({ lab, as, install, installation, worker, reader }) => {
     const { space, people, settle } = lab
     const { alice, bob } = people

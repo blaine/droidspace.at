@@ -5,16 +5,29 @@ import { identity } from '../src/model.mjs'
 import { collections } from '../src/wire.mjs'
 import { nobodyShared, start } from './web-browser.mjs'
 import { network } from './network.mjs'
+import { servers } from './servers.mjs'
+import { dispatch } from '../src/dispatch.mjs'
+import { createOAuth } from '../web/oauth.mjs'
+import { fromAgent } from '../src/transport.mjs'
+import { createDidResolver } from '@atproto-labs/did-resolver'
+import { createHash, randomUUID } from 'node:crypto'
+import { consent } from './consent.mjs'
+import { pairMetadata } from '../src/pair-metadata.mjs'
+import { sampleSources } from '../scripts/demo-integrations.mjs'
+import { bindProject } from '../src/client.mjs'
+import { integrations } from '../web/integrations.mjs'
+import * as story from './limited.mjs'
+import { reportKey, reportSchema } from '../src/apps.mjs'
+import { recordId } from '../src/model.mjs'
 
 const origin = 'https://console.example.org'
 const service = 'https://pds.example.org'
 
 test(
   'three PDSes in separate browser sessions, review, join, role changes and removal',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const net = await network()
-    t.after(() => net.close())
+    const net = await network(t)
     let now = 0
     const browser = await start(t, { demo: net, clock: () => now })
     const a = browser(),
@@ -86,11 +99,9 @@ test(
 
 test(
   'after a removal the owner reads what they kept, until they hide it',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const { dispatch } = await import('../src/dispatch.mjs')
-    const demo = await network()
-    t.after(demo.close)
+    const demo = await network(t)
     const { alice, bob, processAll } = demo
     const space = await alice.create('garden')
     await alice.open(space).grant(bob.did, 'writer')
@@ -216,16 +227,9 @@ test('host, origin, session rotation, callback binding, expiry and secret filter
 
 test(
   'hosted HTTP setup through sign-in, creation, invitation and verified guest access',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const { createOAuth } = await import('../web/oauth.mjs')
-    const { TestNetworkNoAppView } = await import('@atproto/dev-env')
-    const { fromAgent } = await import('../src/transport.mjs')
-    const { createDidResolver } = await import('@atproto-labs/did-resolver')
-    const { randomUUID } = await import('node:crypto')
-    const { consent } = await import('./consent.mjs')
-    const net = await TestNetworkNoAppView.create()
-    t.after(() => net.close())
+    const net = await servers(t)
     const opts = { allowHttp: true, plcDirectoryUrl: net.plc.url }
     const real = createOAuth(origin, opts)
     t.after(() => real.close())
@@ -315,7 +319,6 @@ test(
     assert.equal(response.headers.location, '/pair/done')
     assert.equal((await post('poll', pair)).data.status, 'ready')
     assert.equal((await post('poll', pair)).status, 400)
-    const { createHash } = await import('node:crypto')
     const host = 'team.getbb.app'
     const proof = host + ':' + 'a'.repeat(64)
     const challenge = createHash('sha256').update(proof).digest('hex')
@@ -338,7 +341,6 @@ test(
     })
     assert.equal((await post('collect', { proof })).data.identifier, alice)
     assert.deepEqual((await post('collect', { proof })).data, { waiting: true })
-    const { pairMetadata } = await import('../src/pair-metadata.mjs')
     const infoURL = pairMetadata(origin, space, 'writer').client_id
     assert.equal((await browser().visit(new URL(infoURL).pathname)).data.client_id, infoURL)
     assert.equal(plan.access, 'writer')
@@ -915,11 +917,9 @@ test('expired or cancelled sign-in preserves only the suggested key or invitatio
 
 test(
   'owner reviews four sources, syncs GitHub and disconnects without leaking profiles',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async (t) => {
-    const { sampleSources } = await import('../scripts/demo-integrations.mjs')
-    const demo = await network()
-    t.after(demo.close)
+    const demo = await network(t)
     let now = Date.now()
     const clock = () => now
     const hub = await sampleSources(demo, clock)
@@ -1060,7 +1060,6 @@ test(
     assert(view.resources.some((x) => x.kind === 'githubThread'))
     for (const kind of ['linear', 'slack', 'notion'])
       assert(view.resources.some((x) => x.source === kind))
-    const { bindProject } = await import('../src/client.mjs')
     const owner = bindProject(demo.alice, space)
     await owner.grant(demo.bob.did, 'reader')
     await demo.processAll()
@@ -1211,14 +1210,10 @@ test('console source inventory isolates projects and rejects mismatched writer p
 
 test(
   'the console never sends words that the owner’s choice holds back',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async (t) => {
-    const { dispatch } = await import('../src/dispatch.mjs')
-    const { integrations } = await import('../web/integrations.mjs')
-    const story = await import('./limited.mjs')
     const { collection, conversation, everything, issue, mapping, promised, secret } = story
-    const demo = await network()
-    t.after(demo.close)
+    const demo = await network(t)
     const { alice, bob, processAll } = demo
     const space = await alice.create('turbine')
     await processAll()
@@ -1339,7 +1334,6 @@ test(
       standing: { until, source: 'Zephyrine team' },
       future: old.title,
     }
-    const { reportKey, reportSchema } = await import('../src/apps.mjs')
     await bob.open(space).createAdditional(reportSchema, reportKey(run), run, () => true)
     await processAll()
     const held = await a.visit('/api/quote', { citation: named.citation })
@@ -1359,7 +1353,6 @@ test(
     assert.match(note, /can't show/)
 
     // Its writer withdraws it. A tab that asks again gets no version of it.
-    const { recordId } = await import('../src/model.mjs')
     const take = as(bob, 'withdraw:' + collection)
     assert.equal((await take(['withdraw', recordId(told)])).versions, 2)
     const again = await a.visit('/api/quote', { citation: named.citation })

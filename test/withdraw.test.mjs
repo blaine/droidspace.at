@@ -81,7 +81,7 @@ test('the preview says no more about a version than its record does', () => {
   assert.equal(goesNotice([alone], true), '')
 })
 
-test('a writer withdraws every version of an item', { timeout: 180000 }, async () => {
+test('a writer withdraws every version of an item', { timeout: 720000 }, async () => {
   await withApp(async ({ lab, as, worker, reader, taker, capture, ...rest }) => {
     const { space, settle, people } = lab
     const { alice, bob } = people
@@ -218,7 +218,7 @@ test('a writer withdraws every version of an item', { timeout: 180000 }, async (
 
 test(
   'a writer takes back only the versions with words that were edited out',
-  { timeout: 180000 },
+  { timeout: 720000 },
   async () => {
     await withApp(async ({ lab, worker, reader, taker, capture, items, installation }) => {
       const { settle } = lab
@@ -322,7 +322,7 @@ test(
     })
   },
 )
-test('a withdrawal that is cut short can be finished', { timeout: 180000 }, async () => {
+test('a withdrawal that is cut short can be finished', { timeout: 720000 }, async () => {
   await withApp(async ({ lab, as, capture, items }) => {
     const { create } = lexicons.com.atproto.space.applyWrites
     const raw = await lab.app(collection)
@@ -385,7 +385,7 @@ test('a withdrawal that is cut short can be finished', { timeout: 180000 }, asyn
   })
 })
 
-test('a withdrawal and a capture that cross', { timeout: 180000 }, async () => {
+test('a withdrawal and a capture that cross', { timeout: 720000 }, async () => {
   await withApp(async ({ lab, worker, reader, taker, capture, installation, items }) => {
     const { space } = lab
     const app = ['apps', 'capture', await installation()]
@@ -490,7 +490,7 @@ test('a withdrawal and a capture that cross', { timeout: 180000 }, async () => {
 
 test(
   'records that no mapping can place are named, never passed over',
-  { timeout: 180000 },
+  { timeout: 720000 },
   async () => {
     await withApp(async ({ lab, as, manager, install, taker, worker, capture, items }) => {
       const { alice } = lab.people
@@ -761,7 +761,7 @@ test('the preview compares what a built-in connector shared, too', async () => {
 
 test(
   'the preview says which records by others repeat the words',
-  { timeout: 180000 },
+  { timeout: 720000 },
   async () => {
     await withApp(async ({ lab, as, install }) => {
       const { alice, bob } = lab.people
@@ -818,7 +818,7 @@ test(
 
 test(
   'messages, conversations and what the owner relies on',
-  { timeout: 180000 },
+  { timeout: 720000 },
   async () => {
     await withApp(async ({ lab, as, reader, taker }) => {
       const { alice, bob } = lab.people

@@ -91,6 +91,7 @@ fi
     'appeared.ts',
     'bb-menu.tsx',
     'conversation.tsx',
+    'copies.tsx',
     'decision.tsx',
     'dist',
     'filter-policy.ts',

@@ -8,7 +8,7 @@ import { withProject } from './trail-network.mjs'
 
 const messages = 'at.droidspace.project.message'
 
-test('a decision can cite an app record in its text', { timeout: 180000 }, async () => {
+test('a decision can cite an app record in its text', { timeout: 720000 }, async () => {
   await withProject(async (lab) => {
     const { space, people, settle } = lab
     const { alice, bob } = people

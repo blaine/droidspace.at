@@ -18,7 +18,9 @@ export const skipReasons = {
     'the answer wasn’t complete, or bb couldn’t tell which message it belongs to. That can happen if you add a message while the agent is working. Then neither of the two is shared',
   edited: 'the message was edited before it was shared, so the old text stays here',
   'thread-changed':
-    'the thread was moved, archived or changed just before it would have been shared. It isn’t sent later',
+    'the thread was moved, archived or changed before the message could be shared',
+  'sharing-stopped': 'sharing was stopped before the message could be shared',
+  disconnected: 'the Space was disconnected before the message could be shared',
   'owner-full':
     'this account owns the Space and has shared nearly as much as readers can load. Run droidspace withdraw list and take something back. After that, new exchanges are shared again by themselves, but not the skipped ones',
   'writer-full':
@@ -26,15 +28,14 @@ export const skipReasons = {
   stopped:
     'nobody can read this Space now, because its owner shared too much. Only its owner can change that, with droidspace withdraw list',
   'section-renamed':
-    'the section was renamed. It won’t be sent later. New exchanges are shared again by themselves when the section has its old name',
+    'the section was renamed. New exchanges are shared again by themselves when the section has its old name',
   'section-deleted':
-    'the section was deleted. It won’t be sent later. To share again, stop sharing in Settings, create a new shared section and move this thread there',
-  agreement:
-    'you hadn’t agreed to what stays readable if you are removed or made a reader. It isn’t sent later',
+    'the section was deleted. To share again, stop sharing in Settings, create a new shared section and move this thread there',
+  agreement: 'you hadn’t agreed to what stays readable if you are removed or made a reader',
   returning:
-    'what you shared here before is hidden, and sharing this would have made all of it readable again. Confirm that first in Settings → Project sharing. It isn’t sent later',
+    'what you shared here before is hidden, and sharing this would have made all of it readable again. Confirm that first in Settings → Project sharing',
   readers:
-    'the people who can read this Space had changed, and you hadn’t confirmed them yet. Do that in Settings → Project sharing. It isn’t sent later',
+    'the people who can read this Space had changed, and you hadn’t confirmed them yet. Do that in Settings → Project sharing',
   access: 'Space access, the reader list or the sharing settings could not be confirmed',
 } as const
 export type SkipReason = keyof typeof skipReasons
@@ -44,6 +45,20 @@ export const lasting = (reason?: SkipReason) =>
   reason === 'owner-full' ||
   reason === 'writer-full' ||
   reason === 'stopped' ||
+  reason === 'section-renamed' ||
+  reason === 'section-deleted' ||
+  reason === 'agreement' ||
+  reason === 'returning' ||
+  reason === 'readers'
+
+// A person ended sharing while the message was on its way.
+export const byPerson = (reason?: SkipReason) =>
+  reason === 'sharing-stopped' || reason === 'disconnected'
+
+// The open line of a thread says it once for all its messages, so it isn’t part of the reason.
+const neverLater = (reason: SkipReason) =>
+  byPerson(reason) ||
+  reason === 'thread-changed' ||
   reason === 'section-renamed' ||
   reason === 'section-deleted' ||
   reason === 'agreement' ||
@@ -60,12 +75,18 @@ export const isSkipReason = (value: unknown): value is SkipReason =>
   typeof value === 'string' && Object.hasOwn(skipReasons, value)
 
 // `more` counts the exchanges before it that were skipped for the same reason.
-export const skipNote = (reason?: unknown, more = 0) =>
-  'Exchange skipped' +
-  (more ? ', and ' + more + ' more before it' : '') +
-  (isSkipReason(reason)
-    ? ': ' + skipReasons[reason] + '.'
-    : '. Check access and message eligibility.')
+export const skipNote = (reason?: unknown, more = 0) => {
+  const later = more
+    ? ' The skipped exchanges aren’t sent later.'
+    : ' The skipped exchange isn’t sent later.'
+  return (
+    'Exchange skipped' +
+    (more ? ', and ' + more + ' more before it' : '') +
+    (isSkipReason(reason)
+      ? ': ' + skipReasons[reason] + '.' + (neverLater(reason) ? later : '')
+      : '. Check access and message eligibility.')
+  )
+}
 
 export class SkipError extends Error {
   readonly reason: SkipReason

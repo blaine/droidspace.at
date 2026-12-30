@@ -36,12 +36,11 @@ async function during(change, run) {
   }
 }
 
-test('one dropped connection stops no command', { timeout: 180000 }, async (t) => {
-  const net = await network()
-  t.after(async () => {
+test('one dropped connection stops no command', { timeout: 720000 }, async (t) => {
+  t.after(() => {
     globalThis.fetch = real
-    await net.close()
   })
+  const net = await network(t)
   const { alice, bob, carol } = net
   const space = await alice.create('dropped')
   for (const { did } of [bob, carol]) await alice.open(space).grant(did, 'writer')

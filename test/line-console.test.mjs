@@ -7,7 +7,7 @@ import { Agent, request } from 'node:http'
 import { setTimeout as pause } from 'node:timers/promises'
 import { identity } from '../src/model.mjs'
 import { due, turn } from '../src/turns.mjs'
-import { createLine } from '../web/line.mjs'
+import { createLine } from '../src/line.mjs'
 import { createConsole, tooBusy } from '../web/server.mjs'
 
 const [mira, jonas, carol] = ['mira', 'jonas', 'carol'].map(

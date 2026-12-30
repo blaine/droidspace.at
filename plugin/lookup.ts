@@ -10,6 +10,7 @@ import { memoryCommand } from '../src/evidence.mjs'
 import { handoff } from '../src/handoff.mjs'
 import { citationForms, showing, showingFrom } from '../src/recall.mjs'
 import { forTools, inTools } from '../src/signpost.mjs'
+import { forgetEach } from './ends.ts'
 import { writersOf, type Member } from './group.ts'
 
 export type Reader = Awaited<ReturnType<typeof openProject>>['lookup']
@@ -324,8 +325,8 @@ export function lookups(
   bb: BbPluginApi,
   reach: Reach,
   connected: (target: Target) => Promise<boolean>,
-  // Says later whether the connections are still the ones there are now.
-  steady: () => () => boolean,
+  // Says later whether an account is still connected, and was all the time since now.
+  steady: () => (target: Target) => boolean,
   publishesTo: (threadId: string) => Promise<string | undefined>,
   changed: () => void,
 ) {
@@ -333,8 +334,8 @@ export function lookups(
   const read = (projectId: string) => kv.get<Switch>(key(projectId))
   const generations = new Map<string, number>()
   const off = new Set<string>()
-  let epoch = 0
-  let resetting = false
+  // Only for reading and saving what is stored, as in group.ts. Whoever turns lookups off never
+  // waits for a server.
   let edits: Promise<unknown> = Promise.resolve()
   function serialize<T>(fn: () => Promise<T>) {
     const next = edits.then(fn)
@@ -344,7 +345,7 @@ export function lookups(
   function guard(projectId: string) {
     const same = steady()
     const generation = generations.get(projectId)
-    return () => same() && !resetting && generations.get(projectId) === generation
+    return (target: Target) => same(target) && generations.get(projectId) === generation
   }
   // Every condition of a lookup, from local state only.
   async function permitted(projectId: string, threadId: string) {
@@ -373,7 +374,7 @@ export function lookups(
     const still = async () => {
       const now = await permitted(projectId, threadId)
       late = now.refused === never ? stopped : now.refused
-      return now.on?.id === on.id && live() && !signal.aborted
+      return now.on?.id === on.id && live(on) && !signal.aborted
     }
     let found: Row
     try {
@@ -465,28 +466,31 @@ export function lookups(
   return {
     // Bind the choice to the connection and the writers that the person saw.
     // Returns the ID of this switch, by which the panel knows its own change.
-    enable(projectId: string, target: Target, writers: string[]) {
+    async enable(projectId: string, target: Target, writers: string[]) {
       const live = guard(projectId)
-      return serialize(async () => {
-        if (await read(projectId)) throw Error()
-        const { connectionId, space, did } = target
-        const id = randomUUID()
-        await reach(
-          async (_, roster) => {
-            if (writersOf(roster).join() !== [...writers].sort().join()) throw Error()
-            await bb.sdk.projects.get({ projectId })
-            if (!live()) throw Error()
+      const free = async () => {
+        if (!live(target) || (await read(projectId)) || !live(target)) throw Error()
+      }
+      await serialize(free)
+      const { connectionId, space, did } = target
+      const id = randomUUID()
+      await reach(
+        async (_, roster) => {
+          if (writersOf(roster).join() !== [...writers].sort().join()) throw Error()
+          await bb.sdk.projects.get({ projectId })
+          await serialize(async () => {
+            await free()
             const since = Date.now()
             await kv.set(key(projectId), { projectId, connectionId, space, did, id, since })
-            if (!live()) throw Error()
+            if (!live(target)) throw Error()
             off.delete(projectId)
-          },
-          target,
-          async () => live(),
-        )
-        changed()
-        return id
-      })
+          })
+        },
+        target,
+        async () => live(target),
+      )
+      changed()
+      return id
     },
     disable(projectId: string) {
       // Stop running calls before waiting for storage.
@@ -497,15 +501,13 @@ export function lookups(
         changed()
       })
     },
+    // The caller has already ended the accounts that aren't connected any more.
     reset(keep: (target: Target) => boolean | Promise<boolean>) {
-      const revision = ++epoch
-      resetting = true
       return serialize(async () => {
-        for (const id of await kv.list('lookup:')) {
+        await forgetEach(await kv.list('lookup:'), async (id) => {
           const on = await kv.get<Switch>(id)
           if (!on || !(await keep(on))) await kv.delete(id)
-        }
-        if (revision === epoch) resetting = false
+        })
       })
     },
     async list() {

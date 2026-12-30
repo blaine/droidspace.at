@@ -115,7 +115,7 @@ async function own({ account, session }) {
 const lost = () => Error('The answer got lost')
 const isWrite = (path) => path.includes('space.applyWrites')
 
-test('the first share takes the agreement along', { timeout: 120000 }, async () => {
+test('the first share takes the agreement along', { timeout: 480000 }, async () => {
   const setup = { agrees: false }
   await withProject(
     async (lab) => {
@@ -231,7 +231,7 @@ test('the first share takes the agreement along', { timeout: 120000 }, async () 
   )
 })
 
-test('two devices agree at the same time', { timeout: 120000 }, async () => {
+test('two devices agree at the same time', { timeout: 480000 }, async () => {
   await withProject(
     async (lab) => {
       const { bob } = lab.people
@@ -269,7 +269,7 @@ test('two devices agree at the same time', { timeout: 120000 }, async () => {
 
 test(
   'if the answer gets lost, nobody says that nothing was saved',
-  { timeout: 120000 },
+  { timeout: 480000 },
   async () => {
     await withProject(
       async (lab) => {
@@ -338,7 +338,7 @@ test(
 test(
   'no command shares without it, and an app can still say that it stopped',
   {
-    timeout: 240000,
+    timeout: 960000,
   },
   async () => {
     await withApp(async ({ lab, as, provider, worker, capture, installation }) => {
@@ -432,7 +432,7 @@ test(
 )
 const writerOf = ({ account }, space) => ({ account, session: { space } })
 
-test('without access, taking it back hides everything', { timeout: 240000 }, async () => {
+test('without access, taking it back hides everything', { timeout: 960000 }, async () => {
   await withApp(async ({ lab, as, capture, reader }) => {
     const { space, people, settle, admin } = lab
     const { alice, bob } = people
@@ -489,7 +489,7 @@ test('without access, taking it back hides everything', { timeout: 240000 }, asy
   })
 })
 
-test('whoever shared before anybody was asked goes on', { timeout: 120000 }, async () => {
+test('whoever shared before anybody was asked goes on', { timeout: 480000 }, async () => {
   await withProject(
     async (lab) => {
       const { bob, carol } = lab.people

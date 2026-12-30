@@ -1,5 +1,6 @@
 // Opt-in Linear connector. No credential or source response is persisted locally.
 import { l } from '@atproto/lex-schema'
+import { lasting } from './bounded.mjs'
 import { linearCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
 import { UsageError } from './refusal.mjs'
@@ -72,7 +73,7 @@ async function request(variables, { env = process.env, fetch = globalThis.fetch 
     Boolean(apiKey) !== Boolean(token),
     'Set exactly one of LINEAR_API_KEY or LINEAR_ACCESS_TOKEN.',
   )
-  const response = await fetch('https://api.linear.app/graphql', {
+  const response = await lasting(fetch)('https://api.linear.app/graphql', {
     method: 'POST',
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
@@ -82,6 +83,7 @@ async function request(variables, { env = process.env, fetch = globalThis.fetch 
     },
     body: JSON.stringify({ query, variables }),
   })
+  if (!response.ok) await response.body?.cancel()
   requireValue(
     response.ok && response.body,
     'Linear request failed. Check access and rate limits.',

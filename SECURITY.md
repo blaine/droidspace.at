@@ -88,10 +88,17 @@ an hour, or until its next request to the Space is refused. It cannot read what 
 - Withdrawing a record deletes it for Droidspace readers at their next read. Copies and
   quotations that people already made may remain.
 - The bb plugin keeps verified history [encrypted on disk](docs/sync.md#encrypted-history-on-disk),
-  with the key elsewhere in your home directory. Every read still needs fresh
-  access from the authority. Denied access or a disconnect deletes the key and
-  the files. Programs running as your OS user can read both, and a removed
-  member's computer keeps its copy until it next contacts the authority.
+  with the key elsewhere in your home directory. It also keeps that history and
+  [its searchable form](docs/sync.md#the-form-that-searches-use) in memory, the form for up to
+  five minutes after its last use. Every read still needs fresh access from the authority.
+  Denied access or a disconnect deletes the key and the files, and drops what is in memory.
+  Programs running as your OS user can read all of it, and a removed member's computer keeps
+  its copy until it next contacts the authority.
+- The MCP server keeps verified history and [its searchable form](docs/sync.md#the-form-that-searches-use)
+  in memory only, for up to ten minutes after the last call. Every answer still needs fresh
+  access from the authority, and denied access drops both. A removed member's running server
+  holds its copy until its next call or the end of that time. Programs running as the same OS
+  user can read it.
 - Large repositories can exhaust time or memory. Access depends on each PDS and the authority.
   Keep independently tested backups before relying on historical records.
 

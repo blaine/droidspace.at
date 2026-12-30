@@ -83,6 +83,10 @@ examples/field-notes/README.md
 examples/field-notes/app.mjs
 examples/field-notes/lenses.json
 examples/github/worker.mjs
+examples/word-search/README.md
+examples/word-search/package.json
+examples/word-search/service.mjs
+examples/word-search/words.mjs
 lenses/github.json
 lexicons/at/droidspace/app/installation.json
 lexicons/at/droidspace/app/release.json
@@ -93,6 +97,7 @@ lexicons/at/droidspace/project/formerList.json
 mcp/README.md
 mcp/fixture.mjs
 mcp/hints.test.mjs
+mcp/kept.test.mjs
 mcp/limit-fixture.mjs
 mcp/package-lock.json
 mcp/package.json
@@ -101,6 +106,7 @@ mcp/practice.test.mjs
 mcp/protocol.test.mjs
 mcp/review-fixture.mjs
 mcp/server.mjs
+mcp/suggest.test.mjs
 package-lock.json
 package.json
 plugin/NATIVE.md
@@ -114,9 +120,13 @@ plugin/appeared.ts
 plugin/bb-menu.tsx
 plugin/conversation.test.mjs
 plugin/conversation.tsx
+plugin/copies.tsx
 plugin/decision.test.mjs
 plugin/decision.tsx
+plugin/each-space.test.mjs
 plugin/excerpt.test.mjs
+plugin/ends.test.mjs
+plugin/ends.ts
 plugin/excerpt.ts
 plugin/fields.test.mjs
 plugin/filter-policy.ts
@@ -182,6 +192,7 @@ scripts/lexicons.mjs
 scripts/new-app.mjs
 scripts/practice-keep.mjs
 scripts/practice-noise.mjs
+scripts/measure-again.mjs
 scripts/measure-console.mjs
 scripts/measure-leads.mjs
 scripts/measure-search.mjs
@@ -216,9 +227,11 @@ src/commands.mjs
 src/conversation.mjs
 src/defs.json
 src/dispatch.mjs
+src/documents.mjs
 src/draft.mjs
 src/edited-out.mjs
 src/evidence.mjs
+src/explore.mjs
 src/filter.mjs
 src/former.mjs
 src/github.mjs
@@ -234,6 +247,7 @@ src/left-out.mjs
 src/lenses.mjs
 src/limit.mjs
 src/memory.mjs
+src/line.mjs
 src/linear.mjs
 src/links.mjs
 src/message.json
@@ -257,7 +271,9 @@ src/show-again.mjs
 src/signpost.mjs
 src/slack.mjs
 src/sources.mjs
+src/space-files.mjs
 src/space.json
+src/suggest.mjs
 src/text-size.mjs
 src/thread.json
 src/transport.mjs
@@ -319,6 +335,7 @@ test/collaboration.test.mjs
 test/coming-back-network.test.mjs
 test/commands.test.mjs
 test/consent.mjs
+test/console-apart.test.mjs
 test/conversation.test.mjs
 test/cut-citation.test.mjs
 test/dead-ends.test.mjs
@@ -346,6 +363,7 @@ test/left-out.test.mjs
 test/catalog.test.mjs
 test/community.test.mjs
 test/community-protocols.test.mjs
+test/explore.test.mjs
 test/explorer.test.mjs
 test/failing.test.mjs
 test/former-list.test.mjs
@@ -353,6 +371,7 @@ test/former-network.test.mjs
 test/former-note.mjs
 test/former-writers.test.mjs
 test/independent-lens.test.mjs
+test/kept-form.test.mjs
 test/kept-writers.test.mjs
 test/kinds.test.mjs
 test/lenses.test.mjs
@@ -381,6 +400,7 @@ test/owner-room.test.mjs
 test/pair.test.mjs
 test/passage-times.test.mjs
 test/practice.test.mjs
+test/pretend-server.mjs
 test/prior.test.mjs
 test/profile.test.mjs
 test/recall.test.mjs
@@ -395,14 +415,22 @@ test/repeated.test.mjs
 test/request-limit.test.mjs
 test/requests.test.mjs
 test/resilience.test.mjs
+test/search-network.test.mjs
 test/review.mjs
+test/rpc-answers.mjs
 test/secrets.test.mjs
+test/servers.mjs
+test/servers.test.mjs
 test/silent-names.test.mjs
 test/slack.test.mjs
+test/space-files.test.mjs
 test/standing.test.mjs
+test/suggest.test.mjs
+test/stop-with.mjs
 test/stored-scopes.test.mjs
 test/sync.test.mjs
 test/text-size.test.mjs
+test/time-limit.test.mjs
 test/titles.test.mjs
 test/too-large.test.mjs
 test/trail-network.mjs
@@ -419,6 +447,7 @@ test/web-limits.test.mjs
 test/web-oauth.test.mjs
 test/web.test.mjs
 test/why.test.mjs
+test/word-search.test.mjs
 test/withdraw-reports.test.mjs
 test/withdraw-without-access.test.mjs
 test/withdraw.test.mjs
@@ -430,7 +459,6 @@ web/build.mjs
 web/directory.mjs
 web/handoff.mjs
 web/integrations.mjs
-web/line.mjs
 web/link.mjs
 web/oauth.mjs
 web/pair.mjs

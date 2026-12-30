@@ -1,6 +1,7 @@
 // The PDS stores selected Notion structure. Render passages only on read.
 import { setTimeout as delay } from 'node:timers/promises'
 import { l } from '@atproto/lex-schema'
+import { lasting } from './bounded.mjs'
 import { notionCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
 import { UsageError } from './refusal.mjs'
@@ -120,7 +121,7 @@ function requests({ fetch = globalThis.fetch, env = process.env, wait = delay })
   return async (path) => {
     check(++count <= 40, 'Page requires more than 40 API reads. Try reference mode.')
     if (count > 1) await wait(350, undefined, { signal })
-    const response = await fetch('https://api.notion.com/v1/' + path, {
+    const response = await lasting(fetch)('https://api.notion.com/v1/' + path, {
       method: 'GET',
       redirect: 'error',
       signal,

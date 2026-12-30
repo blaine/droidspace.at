@@ -14,6 +14,7 @@ import {
   whole,
 } from '../src/agent-text.mjs'
 import { appCommand } from '../src/app-command.mjs'
+import { snapshotCache } from '../src/cache.mjs'
 import { knowingLocal } from '../src/left-out.mjs'
 import { loadLenses } from '../src/lenses.mjs'
 import { citationPattern } from '../src/memory.mjs'
@@ -25,6 +26,7 @@ import { listLinear } from '../src/linear.mjs'
 import { citationForms, cutOff } from '../src/recall.mjs'
 import { forTools, inTools } from '../src/signpost.mjs'
 import { runAction } from '../src/collaboration.mjs'
+import { suggesting } from '../src/suggest.mjs'
 import { loginTarget, ProfileError, restore } from '../src/profile.mjs'
 import { connect } from '../src/transport.mjs'
 import manifest from './package.json' with { type: 'json' }
@@ -346,14 +348,28 @@ export async function serve(argv, load = restore, open = connect, transport = un
   )
     throw Error('Invalid arguments')
   loginTarget(space, 'reader')
+  // Only in memory, and only for a while. Every call still asks the Space's server for access,
+  // and what changed, before it gets anything of this.
+  const cache = snapshotCache()
+  let last
 
   await answer(async (args) => {
-    const session = await load(profile)
+    const session = await load(profile).catch((error) => {
+      cache.clear()
+      throw error
+    })
+    // Whoever signed out, or signed in as somebody else, leaves nothing here.
+    if (last !== session.identifier) cache.clear()
+    last = session.identifier
     if (session.profile !== profile || session.space !== space)
       throw new ProfileError(
         'This profile belongs to another Space. Check --profile and --space.',
       )
-    const account = knowingLocal(await open({ agent: session.agent }), lenses)
+    const connection = await open({ agent: session.agent })
+    const account = knowingLocal(
+      { ...connection, open: (at) => connection.open(at, cache) },
+      lenses,
+    )
     try {
       if (account.did !== session.identifier) throw new ProfileError('Unexpected account.')
       const api = account.open(space)
@@ -364,7 +380,7 @@ export async function serve(argv, load = restore, open = connect, transport = un
           automaticSharing: false,
         }
       if (['memory', 'quote', 'evidence', 'search', 'conversation'].includes(name))
-        return await memoryCommand(api, space, args, await lenses())
+        return await memoryCommand(api, space, args, await lenses(), suggesting())
       if (name === 'handoff') return await handoff(rest, account, session, { lenses })
       if (name === 'slack') return await listSlack(api, space, ...rest)
       if (name === 'notion') return await listNotion(api, space, ...rest)

@@ -45,6 +45,8 @@ const envelope = (space) => ({ space, untrusted: true, automaticSharing: false }
 
 // Use one verified snapshot for all selected collections. Apply result limits
 // only after the caller matches a record, including matches beyond list's first page.
+// `making` names what the caller makes of all this. If that was kept from a read with the very
+// same state, `made` is that and nothing is visited, see `snapshotWithCollections`.
 export async function visitSources(
   project,
   space,
@@ -52,14 +54,18 @@ export async function visitSources(
   visit,
   lenses = [],
   discover,
+  making = undefined,
 ) {
   const adapters = new Map(connectors.map((c) => [c.schema.$type, c]))
   const foreign = []
-  const { result, additional, invalid, members } = await project.snapshotWithCollections(
+  const read = await project.snapshotWithCollections(
     [...connectors, ...lenses].map((c) => c.schema),
     discover,
+    ...(making === undefined ? [] : [{ making }]),
   )
+  const { result, additional, invalid, members, made, keep, present } = read
   check(result.snapshot.space === space, 'Unexpected Space.')
+  if (made) return { made, members, present }
 
   let omitted = invalid + (result.omitted ?? 0)
   const [, messages, links] = collections
@@ -113,7 +119,7 @@ export async function visitSources(
       gitLinkIds: linked ? (byTarget.get(identity(target)) ?? []) : [],
     })
   }
-  return { result, omitted, byTarget, members, foreign }
+  return { result, omitted, byTarget, members, foreign, keep, present }
 }
 
 // A connector's list has nothing that an app shared, which readers can't see from an empty

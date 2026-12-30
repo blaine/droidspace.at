@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { request } from 'node:http'
 import { createConsole } from '../web/server.mjs'
+import { stopWith } from './stop-with.mjs'
 import { whole } from './two-lines.mjs'
 
 // An invented project knows only its members. For the owner's page nobody has shared here yet.
@@ -16,7 +17,7 @@ export const nobodyShared = (project) => ({
 
 export async function start(t, config) {
   const app = createConsole(config)
-  t.after(() => app.shutdown())
+  await stopWith(t, () => app.shutdown())
   app.server.listen(0, '127.0.0.1')
   await once(app.server, 'listening')
   const port = app.server.address().port

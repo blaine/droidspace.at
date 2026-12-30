@@ -16,14 +16,14 @@ const day = 24 * 60 * minute
 const digest = (text) => createHash('sha256').update(text).digest('hex')
 const missing = (error) => error?.code === 'ENOENT'
 
-async function privateDirectory(path) {
+export async function privateDirectory(path) {
   await mkdir(path, { recursive: true, mode: 0o700 })
   const info = await stat(path)
   if (!info.isDirectory() || info.mode & 0o077 || info.uid !== process.getuid())
     throw Error('Expected an owner-only directory')
   return path
 }
-async function readPrivate(path, limit) {
+export async function readPrivate(path, limit) {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
   try {
     const info = await handle.stat()
@@ -177,6 +177,16 @@ export function historyVault({
           state.at = now
         }
       })
+    },
+    // How much is kept of this project, or 0. Waits for nothing that is being saved.
+    async size(key) {
+      try {
+        const folder = join(directory(), 'history', digest(key))
+        const files = (await readdir(folder)).map((name) => stat(join(folder, name)))
+        return (await Promise.all(files)).reduce((sum, { size }) => sum + size, 0)
+      } catch {
+        return 0
+      }
     },
     forget(key) {
       forgotten.set(key, {})

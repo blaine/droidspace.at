@@ -136,7 +136,7 @@ export async function practice(
   for (const path of new Set([dir, readers]))
     if (existsSync(path) && readdirSync(path).length)
       throw new UsageError('Choose an empty or new directory.')
-  async function serve({ space, people, signIn, settle }) {
+  async function serve({ space, plc, people, signIn, settle }) {
     const owned = desk(dir)
     const desks = [[owned, null]]
     for (const only of ['reader', 'checker']) desks.push([desk(join(readers, only)), only])
@@ -200,6 +200,8 @@ export async function practice(
     }
     const details = {
       space,
+      // Where the DIDs of these people are resolved, for a service that checks a credential.
+      plc,
       people: Object.fromEntries(
         Object.entries(people).map(([name, { did, service }]) => [
           name,

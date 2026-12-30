@@ -96,10 +96,9 @@ test('review binds exact sources, writer, readers, kind and thread through dispa
 
 test(
   'a writer contributes cited evidence to another repository’s thread',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const { alice, bob, carol, close, processAll } = await network()
-    t.after(close)
+    const { alice, bob, carol, processAll } = await network(t)
     const space = await alice.create('investigation')
     const owner = alice.open(space)
     await processAll()

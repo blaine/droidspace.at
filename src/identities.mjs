@@ -3,8 +3,8 @@
 import dns from 'node:dns'
 import { AtprotoHandleResolver } from '@atproto-labs/handle-resolver-node'
 import { createIdentityResolver } from '@atproto-labs/identity-resolver'
-import { createResolverLookup, createSafeFetch } from '@atproto-labs/fetch-node'
-import { bounded } from './bounded.mjs'
+import { createResolverLookup } from '@atproto-labs/fetch-node'
+import { bounded, safeFetch } from './bounded.mjs'
 
 const until = (signal) =>
   new Promise((_, reject) => {
@@ -18,7 +18,7 @@ function connect(local) {
   const names = new dns.promises.Resolver({ timeout: 700, tries: 2 })
   const servers = dns.getServers()
   if (servers.length) names.setServers(servers)
-  const fetch = createSafeFetch({
+  const fetch = safeFetch({
     ssrfProtection: !local,
     responseMaxSize: 2 * 1024 * 1024,
     ...(!local && { lookup: createResolverLookup(names) }),

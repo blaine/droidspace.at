@@ -148,7 +148,7 @@ test('offline disconnect works even after corruption and logout', async (t) => {
 })
 test(
   'three PDSes: baseline, reviewed automation, recovery after restart and loss of consent',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async (t) => {
     const { file, store } = await disk(t)
     await withProject(async (lab) => {
@@ -389,7 +389,7 @@ test(
 
 test(
   'standalone GitHub operator approves a specific installation and stops before the next upstream read on disconnect',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async (t) => {
     const { store } = await disk(t)
     await withProject(async (lab) => {

@@ -37,7 +37,8 @@ import { MoreBelow, useMoreBelow } from './more-below.tsx'
 import { skipNote, unmissed } from './skip-reason.ts'
 import { date, own, ownStop, turnedOn } from './notice.tsx'
 import { ReadersChanged, asksReaders } from './readers.tsx'
-import { because, few, lastChecked, others } from './says.ts'
+import { because, deleted, few, lastChecked, others, silent, unread } from './says.ts'
+import type { Reading, Seen } from './reader.ts'
 import type { State, contract } from './server.ts'
 
 export const settingsStyles = `
@@ -48,7 +49,7 @@ export const settingsStyles = `
 .ds-head>div{min-width:0}
 .ds-hub .ds-brand{display:block;line-height:15px;letter-spacing:.015em;text-transform:uppercase}
 .ds-head h2{display:flex;margin:4px 0 6px;font-size:23px;font-weight:700;letter-spacing:normal;line-height:28px}
-.ds-hub .ds-identity{margin-top:6px;font-size:15px;line-height:18px;color:var(--muted-foreground)}
+.ds-hub .ds-identity{min-height:18px;margin-top:6px;font-size:15px;line-height:18px;color:var(--muted-foreground)}
 .ds-hub .ds-control{border:1px solid var(--ds-outline);background:var(--ds-fill);border-radius:7px;font-size:13px;line-height:16px;font-weight:400;padding:8px 12px;cursor:pointer}
 .ds-hub .ds-control:hover,.ds-hub .ds-control[data-state=open]{background:var(--muted)}
 .ds-head .ds-control{flex:none;display:flex;align-items:center;gap:10px;min-height:36px}
@@ -75,10 +76,14 @@ export const settingsStyles = `
 .ds-card-head{padding:16px 18px;flex-wrap:wrap}
 .ds-hub .ds-card-head h3{font-size:16px;line-height:22px;font-weight:700}
 .ds-card-head .ds-picker{max-width:60%}
+.ds-chosen{display:flex;align-items:center;min-height:34px}
 .ds-card-row{display:grid;grid-template-columns:140px minmax(0,1fr) auto;gap:10px;align-items:center;border-top:1px solid var(--border);padding:13px 18px}
 .ds-hub .ds-field{font-size:13px}
 .ds-value{font-size:15px;line-height:18px;min-width:0;grid-column:2}
 .ds-value:last-child{grid-column-end:-1}
+.ds-value :is(strong,small):empty{display:block;min-height:1lh}
+.ds-later{display:grid;align-content:center;min-height:38px}
+.ds-value .ds-later small{margin:0}
 .ds-hub .ds-action{border:0;border-radius:4px;padding:5px 0;line-height:18px;font-weight:400;text-underline-offset:3px;text-decoration:underline;justify-self:end}
 .ds-hub .ds-action:hover{background:transparent;text-decoration-thickness:2px}
 .ds-pill{display:inline-flex;gap:5px;align-items:center;justify-self:end;padding:4px 9px;font-size:12px;font-weight:400;line-height:16px;border-radius:20px;background:var(--muted);color:var(--foreground)}
@@ -298,12 +303,33 @@ export function Picker({
   )
 }
 
-function spaceChoices(views: State[]) {
+function spaceChoices(views: Seen[]) {
   const connections = views.flatMap((view) =>
     view.target ? [{ view, target: view.target }] : [],
   )
   const multipleAccounts = new Set(connections.map(({ target }) => target.did)).size > 1
   return connections.map(({ view, target }) => {
+    const code = <small>Connection {target.connectionId.slice(0, 8)}</small>
+    const namesake = (other: State['target']) =>
+      other !== target && spaceName(other!.space) === spaceName(target.space)
+    if (view.reading || view.silent)
+      return {
+        id: target.connectionId,
+        name: spaceName(target.space),
+        // Whoever opened the menu wants to know at once.
+        detail: (
+          <>
+            <small>
+              {!view.reading
+                ? 'Can’t be reached'
+                : view.reading === 'slow'
+                  ? 'Still reading'
+                  : 'Reading…'}
+            </small>
+            {connections.some((c) => namesake(c.target)) && code}
+          </>
+        ),
+      }
     const owner = handle(view, target.space.split('/')[1])
     const account = handle(view, target.did)
     return {
@@ -319,9 +345,7 @@ function spaceChoices(views: State[]) {
               <small>{account ? 'Connected as ' + account : 'Account unavailable'}</small>
             )
           )}
-          {(!owner || !account) && (
-            <small>Connection {target.connectionId.slice(0, 8)}</small>
-          )}
+          {(!owner || !account) && code}
         </>
       ),
     }
@@ -334,8 +358,8 @@ export function SpaceHeading({
   switchTo,
   add,
 }: {
-  state: State
-  views: State[]
+  state: Seen
+  views: Seen[]
   switchTo: (id: string) => void
   add: () => void
 }) {
@@ -372,11 +396,14 @@ export function SpaceHeading({
           </button>
         )}
       </div>
-      {account && (
+      {account ? (
         <p className="ds-identity">
           Connected as {name(state, account.did)} ·{' '}
           {state.canManage ? 'Owner' : account.writer ? 'Writer' : 'Read only'}
         </p>
+      ) : (
+        // Keeps its place, so that the tabs don't move when it comes or goes.
+        awaited(state) && <p className="ds-identity" aria-hidden="true" />
       )}
     </header>
   )
@@ -389,16 +416,24 @@ export function owns(state: State, group: Pick<State['groups'][number], 'space' 
 function label(state: State) {
   const a = state.target ?? state.account
   if (!a) return 'Unavailable'
+  const [owner, account] = [a.space.split('/')[1], a.did].map((id) => state.handles?.[id])
+  const code = state.target?.connectionId.slice(0, 8)
   return [
-    a.space.split('/').at(-1),
-    state.handles?.[a.space.split('/')[1]] || 'Unknown owner',
-    state.handles?.[a.did] || 'Unknown account',
-    (!state.handles?.[a.did] || !state.handles?.[a.space.split('/')[1]]) &&
-      state.target?.connectionId.slice(0, 8),
+    spaceName(a.space),
+    // Before the Space has answered there are no names, and that says nothing about them.
+    ...(owner || account || !code
+      ? [
+          owner || 'Unknown owner',
+          account || 'Unknown account',
+          (!owner || !account) && code,
+        ]
+      : ['Connection ' + code]),
   ]
     .filter(Boolean)
     .join(' · ')
 }
+// Its answer may still come, also after a read that failed.
+const awaited = (state: Seen) => !!state.target && !state.account && !state.problem
 const repairMessages: Record<string, string> = {
   listed: 'The Space already lists you as a writer. No notification needed.',
   verified: 'Writer registration verified. Refresh history to see your records.',
@@ -539,7 +574,8 @@ function Connection({ state, close }: { state: State; close: () => void }) {
         <>
           <p>
             Disconnecting stops sharing for all projects connected to this Space. Published
-            copies and the local sign-in remain. A write in progress may finish.
+            copies and the local sign-in remain. A message that is still being answered
+            won’t be shared. One that is already being sent can still arrive.
           </p>
           <label className="ds-review">
             <input
@@ -578,7 +614,8 @@ function Connection({ state, close }: { state: State; close: () => void }) {
               </p>
             </section>
           )}
-          <RepairWriter state={state} />
+          {/* Its readers and its approval end with what was read. */}
+          <RepairWriter key={String(!!state.account)} state={state} />
           <div className="ds-actions">
             <button className="ds-danger" onClick={() => ask(true)}>
               Disconnect Space…
@@ -590,11 +627,21 @@ function Connection({ state, close }: { state: State; close: () => void }) {
   )
 }
 
-export function SpaceAccess({ state }: { state: State }) {
+// Keeps the row of something that only the Space can say, so that nothing below moves when a
+// read ends, however it ends.
+const Later = ({ reading }: { reading?: Reading }) => (
+  <div className="ds-later">
+    <small>{reading === 'quiet' ? '' : 'Shown once the Space has been read.'}</small>
+  </div>
+)
+
+export function SpaceAccess({ state }: { state: Seen }) {
   const [view, open] = useState<'readers' | 'connection' | null>(null)
   const { account, target } = state
   const roster = readers(state)
   const close = () => open(null)
+  // It showed a list that may no longer be true, and doesn't come back by itself.
+  if (view === 'readers' && !account) close()
   const manage = target && (
     <button className="ds-action" onClick={() => open('connection')}>
       Manage connection
@@ -607,18 +654,60 @@ export function SpaceAccess({ state }: { state: State }) {
         {account ? (
           <span className="ds-pill ds-success ds-connected">Connected</span>
         ) : (
-          <span className="ds-pill">Unverified</span>
+          <span
+            className="ds-pill"
+            // Only its place at first, so that nothing below moves.
+            style={{ visibility: state.reading === 'quiet' ? 'hidden' : undefined }}
+          >
+            {state.reading ? 'Reading' : state.silent ? 'Not reachable' : 'Unverified'}
+          </span>
         )}
       </div>
-      {account ? (
-        <>
-          <Row field="Account" action={manage}>
+      {/* One row in all cases, so that the cursor stays on its button. */}
+      <Row field="Account" action={manage}>
+        {account ? (
+          <>
             {name(state, account.did)}
             <small>
               {state.canManage ? 'Owner' : account.writer ? 'Writer' : 'Read only'} · Owned
               by {name(state, account.space.split('/')[1])}
             </small>
-          </Row>
+          </>
+        ) : (
+          <div role="status">
+            <strong>
+              {state.problem
+                ? 'This Space has stopped.'
+                : state.reading === 'quiet'
+                  ? ''
+                  : state.reading
+                    ? state.reading === 'slow'
+                      ? 'Still reading this Space.'
+                      : 'Reading this Space…'
+                    : state.silent
+                      ? silent.space
+                      : 'Cannot verify Space access.'}
+            </strong>
+            <small>
+              {state.problem ??
+                (state.reading === 'quiet'
+                  ? ''
+                  : state.reading
+                    ? 'You can stop sharing and disconnect meanwhile.'
+                    : state.silent
+                      ? silent.tries + ' You can stop sharing and disconnect meanwhile.'
+                      : 'Check your account and membership. Sharing may resume when access returns.')}
+            </small>
+          </div>
+        )}
+      </Row>
+      {awaited(state) && (
+        <Row field="Readers">
+          <Later reading={state.reading} />
+        </Row>
+      )}
+      {account && (
+        <>
           <Row
             field="Readers"
             action={
@@ -652,16 +741,6 @@ export function SpaceAccess({ state }: { state: State }) {
             </Dialog>
           )}
         </>
-      ) : (
-        <Row field="Account" action={manage}>
-          <strong role="status">
-            {state.problem ? 'This Space has stopped.' : 'Cannot verify Space access.'}
-          </strong>
-          <small>
-            {state.problem ??
-              'Check your account and membership. Sharing may resume when access returns.'}
-          </small>
-        </Row>
       )}
       {view === 'connection' && <Connection state={state} close={close} />}
     </section>
@@ -909,7 +988,8 @@ export function SharingReview({
         <p>
           Stop automatic sharing for{' '}
           {group?.anyProject ? 'all projects in this section' : 'this project'}? Published
-          copies remain and a write in progress may finish.
+          copies remain. A message that is still being answered won’t be shared. One that is
+          already being sent can still arrive.
         </p>
       ) : consent ? (
         <>
@@ -966,7 +1046,8 @@ export function SharingReview({
       ) : (
         <p>
           Only threads from {projectName} in this section and their inheriting children will
-          keep sharing. Published copies remain and a write in progress may finish.
+          keep sharing. Published copies remain. A message that is still being answered
+          won’t be shared. One that is already being sent can still arrive.
         </p>
       )}
       {message && <p role="alert">{message}</p>}
@@ -1182,16 +1263,26 @@ function SharingRows({
   group,
   switchTo,
 }: {
-  state: State
+  state: Seen
   projects: readonly { id: string; name: string }[]
   projectId: string
   projectName: string
   group?: Group
   switchTo?: () => void
 }) {
-  const [view, open] = useState<Change | 'activity' | 'filter' | null>(null)
-  const close = () => open(null)
   const account = state.account
+  // What was asked for counts only for the account, its readers and the settings that the
+  // person saw. Stopping needs none of them, so it stays open when an answer arrives.
+  const about = JSON.stringify([
+    account,
+    ...[group?.space, group?.did, group?.enabled, group?.anyProject, group?.name],
+  ])
+  const [opened, show] = useState<{ view: Change | 'activity' | 'filter'; about: string }>()
+  const open = (view: Change | 'activity' | 'filter') => show({ view, about })
+  const close = () => show(undefined)
+  const over = opened && (opened.view === 'stop' ? !group : opened.about !== about)
+  if (over) close()
+  const view = over ? undefined : opened?.view
   const paused = group?.paused ?? (state.problem ? 'stopped' : undefined)
   const unagreed = paused === 'agreement'
   // Its card stands above these rows.
@@ -1243,25 +1334,36 @@ function SharingRows({
               field="Status"
               action={group.enabled && <span className="ds-pill ds-success">On</span>}
             >
-              <strong>
-                {group.enabled
-                  ? 'Automatic sharing on'
-                  : paused === 'section-deleted'
-                    ? 'Nothing is shared'
-                    : paused
-                      ? 'Sharing paused' +
-                        (lastChecked(paused) ? ' when we last checked' : '')
-                      : 'Can’t tell whether this is shared'}
-              </strong>
-              <small>
-                {group.enabled
-                  ? 'New eligible exchanges in ' + group.name + ' and inheriting children.'
-                  : paused === 'section-deleted'
-                    ? 'The section was deleted. To share again, stop sharing and create a new shared section.'
-                    : paused
-                      ? because(paused, group.name)
-                      : 'Check the account and the connection to the Space.'}
-              </small>
+              {/* Always, or a screen reader doesn't say what the answer was. */}
+              <div role="status">
+                <strong>
+                  {group.enabled
+                    ? 'Automatic sharing on'
+                    : paused === 'section-deleted'
+                      ? 'Nothing is shared'
+                      : paused
+                        ? 'Sharing paused' +
+                          (lastChecked(paused) ? ' when we last checked' : '')
+                        : state.reading
+                          ? unread[state.reading][0]
+                          : 'Can’t tell whether this is shared'}
+                </strong>
+                <small>
+                  {group.enabled
+                    ? 'New eligible exchanges in ' +
+                      group.name +
+                      ' and inheriting children.'
+                    : paused === 'section-deleted'
+                      ? deleted
+                      : paused
+                        ? because(paused, group.name)
+                        : state.reading
+                          ? unread[state.reading][1]
+                          : state.silent
+                            ? silent.project
+                            : 'Check the account and the connection to the Space.'}
+                </small>
+              </div>
               <small>{turnedOn(group.since)}</small>
               {group.confirmed && (
                 <small>Readers confirmed {date(group.confirmed.at)}</small>
@@ -1291,11 +1393,21 @@ function SharingRows({
           <Row
             field="Filter"
             action={
-              group.enabled &&
-              account?.writer && (
+              group.enabled && account?.writer ? (
                 <button className="ds-action" onClick={() => open('filter')}>
                   Change filter
                 </button>
+              ) : (
+                // Its room, or the text would get another line when the answer comes.
+                awaited(state) && (
+                  <span
+                    className="ds-action"
+                    aria-hidden="true"
+                    style={{ visibility: 'hidden' }}
+                  >
+                    Change filter
+                  </span>
+                )
               )
             }
           >
@@ -1304,6 +1416,11 @@ function SharingRows({
               Text that looks like one of these. The filter misses some secrets.
             </small>
           </Row>
+          {awaited(state) && (
+            <Row field="Recent activity">
+              <Later reading={state.reading} />
+            </Row>
+          )}
           {account && (
             <Row
               field="Recent activity"
@@ -1347,7 +1464,7 @@ function SharingRows({
           <small>
             {account?.writer
               ? 'Create an empty section to share new exchanges from this project.'
-              : 'Ask the Space owner for writer access to share threads.'}
+              : !state.reading && 'Ask the Space owner for writer access to share threads.'}
           </small>
         </Row>
       )}
@@ -1472,12 +1589,16 @@ function LookupRow({
   projectName: string
 }) {
   const rpc = useRpc<typeof contract>()
-  const [reviewing, review] = useState(false)
   const [busy, saving] = useState(false)
   const [failed, fail] = useState(false)
   const { target, account } = state
   const on = state.lookups?.find((row) => row.projectId === projectId)
   const writers = account?.writers
+  // The review is about these writers, and about no others.
+  const about = JSON.stringify(writers)
+  const [reviewed, review] = useState<string>()
+  if (reviewed !== undefined && reviewed !== about) review(undefined)
+  const reviewing = reviewed !== undefined
   async function stop() {
     if (busy) return
     saving(true)
@@ -1496,7 +1617,7 @@ function LookupRow({
         action={
           target &&
           writers && (
-            <button className="ds-control" onClick={() => review(true)}>
+            <button className="ds-control" onClick={() => review(about)}>
               Turn on lookups…
             </button>
           )
@@ -1512,7 +1633,7 @@ function LookupRow({
             state={state}
             projectId={projectId}
             projectName={projectName}
-            close={() => review(false)}
+            close={() => review(undefined)}
           />
         )}
       </Row>
@@ -1547,7 +1668,7 @@ export function ProjectSharing({
   select,
   switchTo,
 }: {
-  state: State
+  state: Seen
   projects: readonly { id: string; name: string }[]
   selected?: string
   select?: (id: string) => void
@@ -1568,13 +1689,13 @@ export function ProjectSharing({
             choices={projects}
           />
         ) : (
-          projectName && <span>{projectName}</span>
+          projectName && <span className="ds-chosen">{projectName}</span>
         )}
       </div>
       {selected ? (
         <>
           {/* Its key leaves the readers out, because it keeps the list that it showed. */}
-          {group && (!state.target || owns(state, group)) && (
+          {group && !state.reading && (!state.target || owns(state, group)) && (
             <ReadersChanged
               key={JSON.stringify([selected, state.target, group.sectionId])}
               state={state}
@@ -1585,17 +1706,7 @@ export function ProjectSharing({
             />
           )}
           <SharingRows
-            key={JSON.stringify([
-              selected,
-              state.target,
-              state.account,
-              group?.sectionId,
-              group?.space,
-              group?.did,
-              group?.enabled,
-              group?.anyProject,
-              group?.name,
-            ])}
+            key={JSON.stringify(['rows', selected, state.target, group?.sectionId])}
             state={state}
             projects={projects}
             group={group}
@@ -1604,7 +1715,7 @@ export function ProjectSharing({
             switchTo={switchTo}
           />
           <LookupRow
-            key={JSON.stringify([selected, state.target, state.account?.writers])}
+            key={JSON.stringify(['lookups', selected, state.target])}
             state={state}
             projectId={selected}
             projectName={projectName ?? 'Unavailable project'}

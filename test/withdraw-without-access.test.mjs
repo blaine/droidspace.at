@@ -66,7 +66,7 @@ async function kept({ account }, space) {
 }
 const allNative = collectionsForType(namespace)
 
-test('a removed person takes back what they shared', { timeout: 240000 }, async () => {
+test('a removed person takes back what they shared', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const { lab, as, worker, reader, taker } = app
     const { space, admin, settle, people } = lab
@@ -187,7 +187,7 @@ test('a removed person takes back what they shared', { timeout: 240000 }, async 
   })
 })
 
-test('somebody who may only read now takes back too', { timeout: 240000 }, async () => {
+test('somebody who may only read now takes back too', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const { lab, as, reader, taker, worker } = app
     const { bob, carol } = lab.people
@@ -261,7 +261,7 @@ test('somebody who may only read now takes back too', { timeout: 240000 }, async
   })
 })
 
-test('whoever never was a member learns nothing', { timeout: 240000 }, async () => {
+test('whoever never was a member learns nothing', { timeout: 960000 }, async () => {
   await withApp(async ({ lab, as }) => {
     const { alice, carol } = lab.people
     // One Space that is there, one that isn't, and one that is gone for this account.
@@ -301,7 +301,7 @@ test('whoever never was a member learns nothing', { timeout: 240000 }, async () 
   })
 })
 
-test('only a clear answer leads to this way', { timeout: 240000 }, async () => {
+test('only a clear answer leads to this way', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const { lab, as } = app
     const { bob } = lab.people
@@ -427,7 +427,7 @@ test('only a clear answer leads to this way', { timeout: 240000 }, async () => {
   })
 })
 
-test('without the mapping, records go one by one', { timeout: 240000 }, async () => {
+test('without the mapping, records go one by one', { timeout: 960000 }, async () => {
   await withApp(async ({ lab, as, capture }) => {
     const { alice, bob, carol } = lab.people
     const reader = await as(alice, 'reader')

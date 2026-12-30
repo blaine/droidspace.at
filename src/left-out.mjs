@@ -210,7 +210,7 @@ const holding = new Set(
     'relations replies decision decisions alternatives question followups latest citedMatches',
     'source evidence history commits links threads citations conversations questions',
     'commit goesOn last older thread latestMessage gitLinks unresolvedQuestions',
-    'unansweredQuestions changes overlapLeads possibleStaleAssumptions first other',
+    'unansweredQuestions changes overlapLeads possibleStaleAssumptions first other suggested',
   ]
     .join(' ')
     .split(' '),

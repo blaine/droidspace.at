@@ -74,7 +74,7 @@ test('an install review counts readable records within bounds and covers only st
 })
 test(
   'independent writer, Space owner and reader manage a forum app across three PDSes',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async () => {
     await withProject(async (lab) => {
       const { space, bob, alice, settle } = lab

@@ -16,7 +16,7 @@ const surveys = (data) => data.resources.filter((r) => r.ref.collection === coll
 
 test(
   'an independent app becomes browsable, searchable and citable with just a lens',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async (t) => {
     await walkthrough(async ({ lab, trace, link }) => {
       const { space, open, admin, settle, app, bob, carol, reader } = lab

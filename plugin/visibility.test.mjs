@@ -132,7 +132,7 @@ test('native header separates future sharing, current readers and authorized cop
   assert.match(details(), /Droidspace · Sharing · orchard.*Shared section · Garden team/)
   assert.match(details(), /@writer.example.org, did:web:guest\.invalid/)
   assert.match(details(), /Stop sharing…/)
-  assert.match(details(), /No linked copy/)
+  assert.match(details(), /No copy of this thread found in orchard\./)
   thread.sectionId = 'other'
   await render()
   assert.equal(summary().textContent, 'Your next message stays here.')
@@ -290,5 +290,12 @@ test('native header separates future sharing, current readers and authorized cop
   state.status = 'unavailable'
   state.account = null
   await render()
-  assert.doesNotMatch(document.body.innerHTML, /orchard|@writer|Published|Local/)
+  // Which Spaces are connected is something that bb knows by itself.
+  const asks =
+    'bb can’t look into <bdi>orchard</bdi> right now, so there can be a copy of this thread.'
+  assert.ok(document.body.innerHTML.includes(asks))
+  assert.doesNotMatch(
+    document.body.innerHTML.replace(asks, ''),
+    /orchard|@writer|Published|Local/,
+  )
 })

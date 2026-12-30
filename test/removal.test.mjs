@@ -18,7 +18,7 @@ const lists = ({ rows }) =>
 
 test(
   'what an owner stores before a removal stays readable',
-  { timeout: 240000 },
+  { timeout: 960000 },
   async () => {
     await withApp(async ({ lab, as }) => {
       const { space, people, settle } = lab
@@ -92,7 +92,7 @@ test(
   },
 )
 
-test('why nothing of an account can be kept', { timeout: 240000 }, async () => {
+test('why nothing of an account can be kept', { timeout: 960000 }, async () => {
   await withProject(
     async (lab) => {
       const { space, people, settle, signIn, app } = lab

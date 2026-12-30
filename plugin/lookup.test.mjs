@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { cidForLex } from '@atproto/lex-cbor'
 import { failed } from '../src/agent-text.mjs'
+import { frozen } from '../src/cache.mjs'
 import { bindProject } from '../src/client.mjs'
 import { memoryCommand } from '../src/evidence.mjs'
 import { cite, identity, recordId } from '../src/model.mjs'
@@ -20,6 +21,7 @@ import {
   retitled,
   secret,
 } from '../test/limited.mjs'
+import { asBbDoes } from '../test/rpc-answers.mjs'
 import { opener, reviewed, reviewer, serveRows, words } from '../test/review.mjs'
 import { fit, lean } from './lookup.ts'
 import { contract, register } from './server.ts'
@@ -99,7 +101,7 @@ function fixture(initial = [a, b]) {
       onDispose() {},
       realtime: { publish() {} },
       events: { on() {} },
-      rpc: { register: (_, handlers) => (rpc = handlers) },
+      rpc: { register: (c, handlers) => (rpc = asBbDoes(c, handlers)) },
       storage: {
         kv: {
           get: async (id) => {
@@ -134,7 +136,7 @@ function fixture(initial = [a, b]) {
     },
     async (c) => {
       asked.push(['open', c.space])
-      await hooks.open?.()
+      await hooks.open?.(c)
       const read =
         (name) =>
         async (...args) => {
@@ -1226,6 +1228,26 @@ test('an app record is cut to its first passages, and one long passage is shorte
   assert.equal(fit({ passage: passage(10) }).cut, undefined)
 })
 
+// What bb keeps in memory of a Space is frozen, and all answers share it.
+test('an answer from the kept form is shortened, and the form stays whole', () => {
+  const text = 'Marigolds. '.repeat(400)
+  const passages = Array.from({ length: 12 }, (_, i) => ({
+    ...{ field: 'comment', anchor: 'c' + i, authorId: 'U_' + i, text },
+    citation: 'dsc1_' + String(i).padStart(64, '0'),
+  }))
+  const lens = { publisher: guest }
+  const item = frozen({ id: 'one', sharedBy: guest, lens, passages })
+  const whole = JSON.stringify(item)
+  const answer = fit(inTools({ warning: 'Shared.', item }, (name) => name))
+  assert.ok(JSON.stringify(answer).length <= 24000)
+  assert.ok(answer.item.passages.length > 0)
+  assert.equal(answer.item.passages.length + answer.cut.passages, passages.length)
+  assert.equal(JSON.stringify(item), whole)
+  const long = frozen({ ...item, passages: [{ ...passages[0], text: text.repeat(20) }] })
+  const cut = fit(inTools({ warning: 'Shared.', item: long }, (name) => name))
+  assert.match(cut.item.passages[0].text, / \[cut here\]$/)
+})
+
 test('a message says how much of its conversation follows, when found and when opened', async () => {
   const f = fixture()
   await f.ready()
@@ -1438,4 +1460,67 @@ test('arguments are bounded', async () => {
     assert.equal(open.parameters.safeParse({ reference }).success, false)
   for (const reference of ['a'.repeat(64), 'dsc1_' + 'a'.repeat(64), 'dsc1_01234567…89ab'])
     assert.equal(open.parameters.safeParse({ reference }).success, true)
+})
+
+test('a server that never answers holds up no lookup in another Space', async (t) => {
+  const never = Promise.withResolvers()
+  t.after(() => never.resolve())
+  const f = fixture()
+  await f.ready()
+  assert.ok(await f.turnOn('garden', a))
+  assert.ok(await f.turnOn('orchard', b))
+  f.thread('tree', 'orchard')
+  const asked = Promise.withResolvers()
+  f.hooks.open = ({ space }) => {
+    if (space !== b.space) return
+    asked.resolve()
+    return never.promise
+  }
+  const soon = async (work, what) => {
+    let timer
+    const late = new Promise((resolve) => (timer = setTimeout(resolve, 1000, 'late')))
+    const result = await Promise.race([work, late])
+    clearTimeout(timer)
+    assert.notEqual(result, 'late', what + ' waits for the server that hangs')
+    return result
+  }
+  const waiting = f.ask('upload retry', 'tree', 'orchard')
+  await asked.promise
+  await t.test('asking', async () => {
+    assert.match((await soon(f.ask(), 'The lookup')).text, /Retry each part/)
+  })
+  await t.test('turning off', async () => {
+    void f.turnOn('meadow', b)
+    assert.equal(await soon(f.off(), 'Turning off'), true)
+    assert.equal(f.kv.has('lookup:garden'), false)
+  })
+  never.resolve()
+  assert.match((await waiting).text, /Retry each part/)
+})
+
+test('a lookup goes on while another Space is disconnected or added', async () => {
+  const third = config('gamma')
+  for (const connection of [[a], [b, a, third]]) {
+    const f = fixture()
+    await f.ready()
+    assert.ok(await f.turnOn())
+    f.hooks.read = async () => {
+      delete f.hooks.read
+      await f.settings.experimental_set({ connection: JSON.stringify(connection) })
+    }
+    assert.match((await f.ask()).text, /Retry each part/)
+  }
+})
+
+test('a lookup counts for nothing if the rights of its sign-in changed, and the next one does', async () => {
+  const f = fixture()
+  await f.ready()
+  assert.ok(await f.turnOn())
+  f.hooks.read = async () => {
+    delete f.hooks.read
+    const connection = JSON.stringify([{ ...a, manage: true }, b])
+    await f.settings.experimental_set({ connection })
+  }
+  nothing(await f.ask())
+  assert.match((await f.ask()).text, /Retry each part/)
 })

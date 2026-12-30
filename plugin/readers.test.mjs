@@ -3,7 +3,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import assert from 'node:assert/strict'
 
 const id = (name) => `did:web:${name}.invalid`
@@ -14,6 +14,8 @@ const handles = Object.fromEntries(
   ['me', 'ann', 'kim', 'mika'].map((name) => [id(name), `@${name}.example`]),
 )
 const at = (hour) => new Date(2026, 11, 29, hour, 32).getTime()
+// The card names a day only if it isn't today.
+mock.timers.enable({ apis: ['Date'], now: at(16) })
 const group = (projectId, more) => ({
   ...{ projectId, space, did: me, name: 'Shared · ' + projectId, sectionId: projectId },
   ...{ enabled: true, note: '', since: at(9), ...more },

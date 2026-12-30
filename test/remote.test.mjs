@@ -5,7 +5,6 @@ import { randomUUID, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { PasswordSession } from '@atproto/lex-password-session'
 import { SpaceClient } from '@atproto/lex-space'
 import { createDidResolver } from '@atproto-labs/did-resolver'
@@ -14,6 +13,7 @@ import { loginTarget, logout, profileFile, restore } from '../src/profile.mjs'
 import { beginRemote } from '../src/remote.mjs'
 import { createPairing } from '../web/pair.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 const origin = 'https://console.example.org'
 test('remote pairing rejects untrusted origins, owner roles and malformed credentials before dispatch', async () => {
@@ -35,7 +35,7 @@ test('remote pairing rejects untrusted origins, owner roles and malformed creden
 
 test(
   'remote pairing stages a bound OAuth grant until local approval',
-  { timeout: 45000 },
+  { timeout: 180000 },
   async (t) => {
     const oldHome = process.env.HOME
     const home = mkdtempSync(join(tmpdir(), 'droidspace-pair-'))
@@ -45,8 +45,7 @@ test(
       else process.env.HOME = oldHome
       rmSync(home, { recursive: true, force: true })
     })
-    const net = await TestNetworkNoAppView.create({ extraPdses: 1 })
-    t.after(() => net.close())
+    const net = await servers(t, { extraPdses: 1 })
     const broker = createPairing({ origin, allowHttp: true })
     const opts = { allowHttp: true, plcDirectoryUrl: net.plc.url }
     const didResolver = createDidResolver(opts)

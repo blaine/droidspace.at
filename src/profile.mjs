@@ -13,8 +13,7 @@ import {
   writeFileSync,
   existsSync,
 } from 'node:fs'
-import { createSafeFetch } from '@atproto-labs/fetch-node'
-import { bounded } from './bounded.mjs'
+import { bounded, safeFetch } from './bounded.mjs'
 import { pairMetadata } from './pair-metadata.mjs'
 import { given, refusal, retryable } from './refusal.mjs'
 import lockfile from 'proper-lockfile'
@@ -315,7 +314,7 @@ export function connectorState(file) {
 // Reuse the guarded dispatcher across OAuth refreshes and pairing requests.
 let guarded
 export function remoteFetch(url, init) {
-  guarded ??= bounded(createSafeFetch({ responseMaxSize: 32 * 1024 * 1024 }))
+  guarded ??= bounded(safeFetch({ responseMaxSize: 32 * 1024 * 1024 }))
   return guarded(url, { ...init, redirect: 'error' })
 }
 

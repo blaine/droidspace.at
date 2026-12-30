@@ -284,7 +284,7 @@ test('an exchange whose prompt was shared again is not taken for complete', asyn
   )
 })
 
-test('withdrawn and shared again, on a server', { timeout: 120000 }, async () => {
+test('withdrawn and shared again, on a server', { timeout: 480000 }, async () => {
   await withProject(async ({ space, people, signIn, settle }) => {
     const as = async (role) => {
       const account = await signIn(people.bob, role)

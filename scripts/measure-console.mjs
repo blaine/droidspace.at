@@ -158,6 +158,11 @@ async function host() {
       commit: known.get(query.get('space')).get(query.get('repo')).commit,
     }),
     listRecords: () => ({ records: [] }),
+    // Nothing ever changes here. The console doesn't ask this, but whoever keeps a copy does.
+    listRepoOps: (query) => ({
+      ops: [],
+      commit: known.get(query.get('space')).get(query.get('repo')).commit,
+    }),
   }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://host')

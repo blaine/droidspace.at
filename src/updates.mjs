@@ -1,7 +1,7 @@
 // Learn from the console that a Space changed. The console only says that
 // something changed. Every read still goes to the Space with its own access.
 import { setTimeout as delay } from 'node:timers/promises'
-import { createSafeFetch } from '@atproto-labs/fetch-node'
+import { safeFetch } from './bounded.mjs'
 
 const second = 1000
 const minute = 60 * second
@@ -237,7 +237,7 @@ function answer(data, count) {
 
 // A wait takes up to 25 seconds, longer than the usual limit for a request.
 export function consoleRequest() {
-  const guarded = createSafeFetch({ timeout: 35 * second, responseMaxSize: 16 * 1024 })
+  const guarded = safeFetch({ timeout: 35 * second, responseMaxSize: 16 * 1024 })
   return {
     async request(url, body, signal) {
       const response = await guarded(url, {

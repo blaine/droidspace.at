@@ -2,7 +2,6 @@ import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { PasswordSession } from '@atproto/lex-password-session'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { SpaceNotifications } from '../node_modules/@atproto/pds/dist/space-notifications.js'
@@ -10,10 +9,10 @@ import { fromAgent } from '../src/transport.mjs'
 import { bindProject } from '../src/client.mjs'
 import { beginRepair } from '../src/repair.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 test('one OAuth notification restores discovery without another record write', async (t) => {
-  const net = await TestNetworkNoAppView.create({ extraPdses: 1 })
-  t.after(() => net.close())
+  const net = await servers(t, { extraPdses: 1 })
   const oauth = { allowHttp: true, plcDirectoryUrl: net.plc.url }
   const didResolver = createDidResolver(oauth)
   async function account(pds, handle) {

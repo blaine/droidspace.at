@@ -176,6 +176,7 @@ const reading = ({ oid, threadId, now, notice, beside, question, decision, hando
     inbox: [[]],
     threads: [[]],
     read: each([threadId, question.id, decision.id, handoff.id]),
+    documents: [[]],
     apps: [['list']],
     catalog: [['list']],
     why: [['HEAD'], ['HEAD', '--space']],

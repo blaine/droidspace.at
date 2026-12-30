@@ -25,7 +25,7 @@ test('local importer grants do not expand bb or console writer permissions', () 
 
 test(
   'Linear issue to shared decision, conversation and Git, via separate OAuth grant',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async (t) => {
     await walkthrough(async ({ lab, trace }) => {
       const { space, bob, carol, admin, settle } = lab

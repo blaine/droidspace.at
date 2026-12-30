@@ -12,6 +12,8 @@ import { linear, help as linearHelp } from './linear.mjs'
 import { notion, help as notionHelp } from './notion.mjs'
 import { slack, help as slackHelp } from './slack.mjs'
 import { memoryCommand, draftHelp, help as evidenceHelp } from './evidence.mjs'
+import { documents, documentsHelp } from './documents.mjs'
+import { suggesting } from './suggest.mjs'
 import { checkDraft, citedIn } from './draft.mjs'
 import { openCitations } from './memory.mjs'
 import { followLinks, linkActions } from './links.mjs'
@@ -42,6 +44,7 @@ export const manual = [
   notionHelp,
   slackHelp,
   evidenceHelp,
+  documentsHelp,
   handoffHelp,
   catalogHelp,
   appsHelp,
@@ -136,7 +139,13 @@ async function carryOut(args, account, session, options) {
   if (everything || ['evidence', 'conversation', 'memory', 'quote'].includes(op)) {
     if (account.did !== session.identifier) throw new UsageError('Unexpected account.')
     const { space } = session
-    return await memoryCommand(account.open(space), space, args, await lenses())
+    const project = account.open(space)
+    return await memoryCommand(project, space, args, await lenses(), suggesting())
+  }
+  if (op === 'documents') {
+    if (args.length > 1) throw new UsageError(documentsHelp)
+    if (account.did !== session.identifier) throw new UsageError('Unexpected account.')
+    return await documents(account.open(session.space), session.space, await lenses())
   }
   if (op === 'check-draft') {
     if (account.did !== session.identifier) throw new UsageError('Unexpected account.')

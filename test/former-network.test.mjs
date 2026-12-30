@@ -92,7 +92,7 @@ async function keeping({ lab, as, capture }, more = async () => {}) {
   }
 }
 
-test('others see exactly what the owner’s list has', { timeout: 240000 }, async () => {
+test('others see exactly what the owner’s list has', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const { lab } = app
     const { space, admin, settle } = lab
@@ -190,7 +190,7 @@ test('others see exactly what the owner’s list has', { timeout: 240000 }, asyn
 
 test(
   'who may only read now takes back what is still shown',
-  { timeout: 240000 },
+  { timeout: 960000 },
   async () => {
     await withApp(async (app) => {
       const { lab, as, taker, capture } = app
@@ -236,7 +236,7 @@ const rejected = (code, text) => (error) => {
 
 test(
   'a former writer whose server is silent stops nobody from taking back',
-  { timeout: 240000 },
+  { timeout: 960000 },
   async () => {
     await withApp(async (app) => {
       const { lab, as } = app

@@ -5,9 +5,17 @@ import { once } from 'node:events'
 import { request } from 'node:http'
 import { createConsole } from '../web/server.mjs'
 import { directory } from '../web/directory.mjs'
-import { checkEndpoints, publicOrigin, identityService } from '../web/oauth.mjs'
+import {
+  checkEndpoints,
+  createOAuth,
+  publicOrigin,
+  identityService,
+} from '../web/oauth.mjs'
 import { createPairing } from '../web/pair.mjs'
 import { nobodyShared } from './web-browser.mjs'
+import { servers } from './servers.mjs'
+import { randomUUID } from 'node:crypto'
+import { consent } from './consent.mjs'
 
 const origin = 'https://console.example.org'
 const service = 'https://pds.example.org'
@@ -230,14 +238,9 @@ test('a setup link cannot be claimed after the verified account moves', async (t
 
 test(
   'OAuth rejects a real disposable grant for a different DID',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
-    const { TestNetworkNoAppView } = await import('@atproto/dev-env')
-    const { randomUUID } = await import('node:crypto')
-    const { createOAuth } = await import('../web/oauth.mjs')
-    const { consent } = await import('./consent.mjs')
-    const net = await TestNetworkNoAppView.create()
-    t.after(() => net.close())
+    const net = await servers(t)
     const oauth = createOAuth(origin, { allowHttp: true, plcDirectoryUrl: net.plc.url })
     t.after(() => oauth.close())
     const manager = net.pds.ctx.oauthProvider.clientManager

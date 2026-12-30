@@ -1,5 +1,6 @@
 // Select a single Slack message unless the importer explicitly requests its thread.
 import { l } from '@atproto/lex-schema'
+import { lasting } from './bounded.mjs'
 import { slackCollection } from './namespace.mjs'
 import { connector, messageTarget } from './sources.mjs'
 import { UsageError } from './refusal.mjs'
@@ -79,7 +80,7 @@ function requests({ fetch = globalThis.fetch, env = process.env }) {
   const signal = AbortSignal.timeout(30000)
   let bytes = 0
   return async (method, params) => {
-    const response = await fetch(
+    const response = await lasting(fetch)(
       'https://slack.com/api/' + method + (params ? '?' + new URLSearchParams(params) : ''),
       {
         method: params ? 'GET' : 'POST',

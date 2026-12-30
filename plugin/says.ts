@@ -146,3 +146,23 @@ export function says({
       return ['Your next message stays here.', why]
   }
 }
+
+// What the settings say about a project whose Space is still being read. Nothing at first,
+// because mostly the answer is there in a moment.
+export const unread = {
+  quiet: ['', ''],
+  reading: [
+    'Checking whether this is shared',
+    'Until that’s done, new messages may be shared.',
+  ],
+  slow: ['Can’t tell whether this is shared', causes.slow + ' New messages may be shared.'],
+}
+/** What it says when a server is silent. Nobody can do anything about that here. */
+export const silent = {
+  space: 'This Space can’t be reached right now.',
+  tries: 'Droidspace keeps trying.',
+  project: causes.space + ' New messages may be shared.',
+}
+/** For a whole project. `because` speaks of one thread. */
+export const deleted =
+  'The section was deleted. To share again, stop sharing and create a new shared section.'

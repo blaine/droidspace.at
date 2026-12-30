@@ -1,20 +1,7 @@
 // A reader for one authorized projection. Keep its navigation and citations in
 // this DOM subtree so the host can dispose of everything on access loss.
-import {
-  besideLimit,
-  cutCitation,
-  firstOfEach,
-  fold,
-  isOld,
-  laterMessages,
-  namesWriter,
-  searchFor,
-  titleOnly,
-  unnamed,
-  wordHits,
-  wordIndex,
-  wordRows,
-} from '../../src/recall.mjs'
+import { finderFor } from '../../src/explore.mjs'
+import { fold, isOld, laterMessages, unnamed } from '../../src/recall.mjs'
 const node = (tag, cls, ...children) => {
   const el = document.createElement(tag)
   if (cls) el.className = 'mx-' + cls
@@ -805,14 +792,8 @@ export function renderExplorer({
     focus(origin ?? query)
   }
 
-  // What is searched beside a name: the whole of a message, and what people call a Git link.
-  const wordsOf = (item) =>
-    item.source === 'droidspace'
-      ? [item.passages[0].text, item.kind === 'gitLink' ? 'Git commit' : '']
-      : []
-  let results, weak, terms, offset, current, index
-  // An earlier copy of the same item says nothing more.
-  const itemOf = ({ id, observation }) => observation?.newer?.[0]?.id ?? id
+  let results, weak, terms, offset, current
+  let finder = finderFor(items, accountName)
   const sharedWords = ({ lead }) =>
     inQuotes(terms.slice(1).filter((term) => !lead.missing.includes(term)))
   const trail = []
@@ -827,84 +808,15 @@ export function renderExplorer({
       layout.hidden = atHome
       home.list.hidden = !atHome
     }
-    const rule = query.value.trim() ? searchFor(query.value) : null
-    terms = rule ? [rule.phrase, ...rule.terms] : []
-    const matches = (...parts) => !rule || rule.matches(fold(parts.join(' ')))
-    // Somebody may have taken words out on purpose, so an older version has to be named.
-    const named = ({ id, ref }) => [id, ref.cid, ref.rkey].some((v) => fold(v) === terms[0])
-    const shown = items.filter(
-      (item) => (!kind.value || item.kind === kind.value) && (!isOld(item) || named(item)),
-    )
-    const eligible = (p) => (field.value ? p.field === field.value : !namesWriter(p))
-    results = []
-    for (const item of shown) {
-      const passages = item.passages.filter(
-        (p) => eligible(p) && matches(p.text, p.field, p.anchor, p.authorId),
-      )
-      const about = [
-        item.title,
-        item.kind,
-        item.speaker,
-        item.itemActor,
-        item.id,
-        ...(item.keys ?? []),
-        item.ref.collection,
-        item.ref.repo,
-        item.ref.rkey,
-        item.ref.cid,
-      ]
-      const known = passages.length || (!field.value && matches(...about))
-      // A name and words may stand together, and a message has words beyond its title.
-      const sharer =
-        !known &&
-        !field.value &&
-        matches(...about, ...wordsOf(item), accountName(item.ref.repo))
-      if (known || sharer)
-        results.push({
-          item,
-          passages,
-          sharer,
-          title:
-            !!rule &&
-            !field.value &&
-            titleOnly(item.passages.filter(eligible), rule.matches),
-        })
-    }
-    // Somebody may also have cited it in their text.
-    const asked = query.value.trim()
-    const quote = /^dsc1_/i.test(asked) ? citing(asked) : null
-    if (quote?.hit)
-      results = [quote.hit, ...results.filter((r) => r.item !== quote.hit.item)]
-    // The reader chooses among them, because this page can't tell which one was meant.
-    const fitting = quote?.fitting ?? []
-    if (fitting.length) {
-      const same = new Set(fitting.map((r) => r.item))
-      results = [...fitting, ...results.filter((r) => !same.has(r.item))]
-    }
-    const full = results.length
-    const leads = []
-    weak = []
-    if (rule) {
-      // Only the first search reads all words, not each key press.
-      index ??= wordIndex(
-        wordRows(
-          items.filter((item) => !isOld(item)),
-          itemOf,
-        ),
-      )
-      const matched = new Set(results.map(({ item }) => item.id))
-      const hits = wordHits(rule, index, {
-        full: matched,
-        among: new Set(shown),
-        ...(field.value && { eligible }),
-      })
-      const asResult = (lead) => ({ item: lead.item, passages: [lead.passage], lead })
-      leads.push(...hits.filter((hit) => hit.near).map(asResult))
-      results.push(...(full ? leads.slice(0, besideLimit) : leads))
-      // While more can come, they would change under the reader's hand.
-      if (!results.length && !loading) weak = firstOfEach(hits, besideLimit).map(asResult)
-    }
-    const partial = results.length - full
+    const found = finder.search({
+      query: query.value,
+      kind: kind.value,
+      field: field.value,
+      loading,
+    })
+    ;({ results, weak, terms } = found)
+    const { full, partial } = found
+    const quote = found.quote && withReason(found.quote)
     reset.hidden = !terms.length && !field.value && !kind.value
     warning.replaceChildren()
     if (atHome) results = []
@@ -915,7 +827,7 @@ export function renderExplorer({
       return
     }
     summary.textContent = [
-      fitting.length && quote.about,
+      quote?.fitting?.length && quote.about,
       (full || (!partial && !loading)) && count(full, 'result'),
       partial && partial + ' partial match' + (partial === 1 ? '' : 'es'),
       weak.length &&
@@ -1081,39 +993,21 @@ export function renderExplorer({
       ...(target ? [openRecord(target.id, target.title)] : []),
     )
   }
-  // The passage that a citation names, or why there is none. Nothing if it is none.
-  function citing(token) {
-    const [, rest] = /^dsc1_([0-9a-z]*)/i.exec(token) ?? []
-    const hits = token
-      ? items.flatMap((item) =>
-          item.passages
-            .filter((passage) => passage.citation === token)
-            .map((passage) => ({ item, passages: [passage], exact: true })),
-        )
-      : []
-    if (hits.length > 1) return { reason: 'Ambiguous citation in this snapshot.' }
-    if (hits.length) return { hit: hits[0] }
-    if (rest === undefined) return
-    if (/^dsc1_[0-9a-f]{64}$/.test(token)) {
-      const item = byId.get(token.slice(5))
-      if (!item) return { token }
+  // Says why a citation has no passage of its own here.
+  function withReason(quote) {
+    const { ambiguous, isId, cut, fitting } = quote
+    if (ambiguous) return { reason: 'Ambiguous citation in this snapshot.' }
+    if (isId) {
       const about =
         'This has the ID of a record after dsc1_, so it is no citation. The record is here'
-      const passages = item.passages.length === 1 ? item.passages : []
-      return { fitting: [{ item, passages }], about, reason: about + ': ' }
+      return { fitting, about, reason: about + ': ' }
     }
-    const fits = cutCitation(token)
-    const fitting = items.flatMap((item) => {
-      const passages = fits ? item.passages.filter((p) => fits(p.citation)) : []
-      // Nobody named an older version yet, so what it said shows only once the reader opens it.
-      return passages.length ? [{ item, passages, unread: isOld(item) }] : []
-    })
-    fitting.sort((a, b) => a.unread - b.unread)
-    const cut =
+    if (cut === undefined) return quote
+    const short =
       'This isn’t a whole citation. ' +
-      (rest.length < 64 ? `It has ${rest.length} of 64 characters after dsc1_. ` : '')
-    if (!fitting.length) return { reason: cut + 'Copy it again from where you found it.' }
-    const about = cut + 'Check that what fits here has the words that you mean'
+      (cut < 64 ? `It has ${cut} of 64 characters after dsc1_. ` : '')
+    if (!fitting.length) return { reason: short + 'Copy it again from where you found it.' }
+    const about = short + 'Check that what fits here has the words that you mean'
     return { fitting, about, reason: about + ': ' }
   }
   function refuse(from, { reason, token, fitting = [] }) {
@@ -1148,7 +1042,7 @@ export function renderExplorer({
       warning.textContent = 'Paste a citation first.'
       return
     }
-    const found = citing(token) ?? { token }
+    const found = withReason(finder.citation(token) ?? { token })
     if (!found.hit) return refuse(citation, found)
     leave()
     open(found.hit)
@@ -1423,7 +1317,7 @@ export function renderExplorer({
     ;({ catalog, apps } = more)
     take(resources, cited)
     // The next search reads the words of these records, too.
-    index = undefined
+    finder = finderFor(items, accountName)
     offer()
     if (resting()) {
       if (awaited) visit(awaited, origin)

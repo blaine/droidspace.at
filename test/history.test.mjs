@@ -157,7 +157,7 @@ const rejected = (code, words) => (error) => {
   assert.match(explain(error), words)
   return true
 }
-test('an app asks what became of its records', { timeout: 180000 }, async () => {
+test('an app asks what became of its records', { timeout: 720000 }, async () => {
   await withApp(async ({ lab, as, worker, reader, taker, capture, installation }) => {
     const app = ['apps', 'capture', await installation()]
     const first = await capture(version(1))

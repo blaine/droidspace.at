@@ -26,6 +26,8 @@ export function useUnshared(threadId: string, open: boolean) {
   const [news, setNews] = useState(0)
   const [found, setFound] = useState<Unshared & { threadId: string }>()
   useRealtime('changed', () => setNews((n) => n + 1))
+  // A message that stays here changes nothing about the Space, so only this says it.
+  useRealtime('updated', () => setNews((n) => n + 1))
   useEffect(() => {
     let over = false
     rpc.call('unshared', { threadId, texts: open }).then(
@@ -69,7 +71,8 @@ function Row({ row }: { row: Unshared['rows'][number] }) {
   )
 }
 
-export function UnsharedList({ rows, automatic }: Unshared) {
+// `later` is for a thread that doesn't share now, because there writing it again isn't enough.
+export function UnsharedList({ rows, automatic, later }: Unshared & { later: boolean }) {
   if (!rows.length && !automatic) return null
   const one = rows.length === 1 && rows[0].count === 1
   return (
@@ -85,8 +88,9 @@ export function UnsharedList({ rows, automatic }: Unshared) {
             <Row key={i} row={row} />
           ))}
           <div>
-            If others need {one ? 'it' : 'one of them'}, write it again. If the reason is in
-            the message, change that first.
+            If others need {one ? 'it' : 'one of them'}, write it again
+            {later && ' once this thread shares again'}. If the reason is in the message,
+            change that first.
           </div>
         </>
       )}

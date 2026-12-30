@@ -23,6 +23,7 @@ function inTwo(response, { rest = { resources: [] }, ...first }) {
   })
   return { ...response, body }
 }
+const imports = /^import [^]*? from .*\n/gm
 async function mount(w) {
   const { fetch } = w
   w.TextDecoder = TextDecoder
@@ -41,8 +42,9 @@ async function mount(w) {
   w.renderExplorer = w.eval(
     '(() => { ' +
       asset('../../src/recall.mjs').replaceAll('export ', '') +
+      asset('../../src/explore.mjs').replace(imports, '').replaceAll('export ', '') +
       asset('explorer.js')
-        .replace(/^import [^]*? from .*\n/m, '')
+        .replace(imports, '')
         .replace('export function renderExplorer', 'function renderExplorer') +
       '\nreturn renderExplorer })()',
   )

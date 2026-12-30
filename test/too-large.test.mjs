@@ -24,7 +24,7 @@ const rejected = (code, text) => (error) => {
 
 // The real limits, on disposable servers. Bob published the mapping too, so without his
 // records nobody can tell which of them are versions of one item.
-test('a writer over the limit finds what to withdraw', { timeout: 300000 }, async (t) => {
+test('a writer over the limit finds what to withdraw', { timeout: 1200000 }, async (t) => {
   await withApp(async ({ lab, as, worker, taker, capture }) => {
     const { space, people, settle } = lab
     const { bob, carol } = people

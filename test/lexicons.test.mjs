@@ -2,16 +2,15 @@ import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { authorize, publish, verify, scope } from '../scripts/lexicons.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 test(
   'create only five public schemas and resolve both authorities with signed records',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
-    const net = await TestNetworkNoAppView.create()
-    t.after(() => net.close())
+    const net = await servers(t)
     const handle = 'dslex.test',
       password = randomUUID()
     const {

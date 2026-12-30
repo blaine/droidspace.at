@@ -120,15 +120,40 @@ everything they wrote.
 
 ## Incremental reads
 
-The bb plugin passes a `snapshotCache()` from `src/cache.mjs` when it opens a
-project. The next read asks each host only for changes since the last verified
+The bb plugin and the MCP server pass a `snapshotCache()` from `src/cache.mjs` when they
+open a project. The next read asks each host only for changes since the last verified
 head. The SDK checks the result against the host's current commit. A mismatch, a
 gap or a long log falls back to the full archive.
 
 It is consulted only after the authority has approved a fresh credential, so a
 removed member is refused on the next read. The memory copy lasts ten minutes
-and is cleared when a connection changes and at shutdown. The CLI and web console
+after the last read. It is cleared when a connection changes and at shutdown, and in the MCP
+server also when the sign-in is gone or belongs to another account. The CLI and web console
 keep nothing.
+
+### The form that searches use
+
+To search, `src/memory.mjs` makes something else of a verified read: every passage with its
+citation, the links between records, what an owner's choice holds back, and an index of the
+words. For a large Space that is most of the work. So the cache also keeps this form, in memory only,
+and the next search, or any other command that opens or lists records, uses it if nothing
+changed.
+
+- **Every answer still needs its own read.** That asks the authority for a fresh credential,
+  checks the members, and compares the commit of every writer. Only then does the cache look
+  for a form. If access is denied, the form is gone with everything else of that Space.
+- **It only counts for the very same state.** That is the commits of everyone who is shown, the
+  members, everything the read says about who is missing or can't share any more, and the
+  local mappings. An edit, a withdrawal, a removal or a new choice by the owner changes at least one
+  of these, so the next answer is made anew.
+- **What depends on the time is never kept**, such as whether an app still shares by itself.
+- **Nobody can change it.** All answers share one form, so its records are frozen.
+- **It ends five minutes after the last command that used it.** bb's own checks every minute don't
+  count as use. All forms together may have 64 MiB of text, and whichever was unused the longest
+  goes first. In the largest Space that a read allows, a form takes about 125 MB of memory.
+
+Nothing of it is written to disk. `node scripts/measure-again.mjs` measures repeated searches
+with invented data.
 
 ## Quick updates
 
@@ -185,6 +210,35 @@ What this does not protect against:
   a deletion, but is unreadable once its key is deleted. A backup of the whole
   home directory contains both.
 - Uninstalling the plugin deletes the files and leaves the unused keys.
+
+## Index and text of each Space, in files of their own
+
+`src/space-files.mjs` is the first part of an index that stays on disk. **Nothing
+uses it yet**, so no search reads it and nobody's computer has these files.
+
+- Each Space has its own folder and its own random key, kept apart from the files.
+  The Space's full address is part of every seal, so a file in the wrong place
+  doesn't open. Names of files and folders say nothing about the Space.
+- Files open only with a fresh check of access. It counts for 60 seconds from when
+  the check was sent, and ends at once when the Space is deleted here.
+- The index has only fields from a fixed list. Text is a file for each writer, and
+  has only records that the index marks as allowed. When a writer's records or the
+  owner's choice change, that writer's old text doesn't open any more.
+- A save that began before somebody else's save is refused, so it can't bring back
+  what a person took back meanwhile.
+- Files without a check for 24 hours count as missing and are deleted.
+
+Its limits:
+
+- One process for each folder. A second one could undo what the first has saved.
+- Deleting a key says nothing about what the disk itself still has. A backup of
+  both folders contains keys and files.
+- A program running as the same OS user can read both.
+- On a server, one person's refusal must never delete a Space's files. Only the
+  Space's own server can say that it is deleted.
+
+`node --test test/space-files.test.mjs` mixes five invented Spaces with the same
+names, and also checks that it notices a version that shares its files.
 
 `node scripts/bench-sync.mjs` measures refresh and publishing on a local network
 in about 30 seconds.

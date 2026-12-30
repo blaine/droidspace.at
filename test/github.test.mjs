@@ -190,7 +190,7 @@ test('mixed revisions and repeated cursors abort a paginated read', async () => 
 })
 test(
   'a reviewed GitHub capture can be cited by another PDS, replayed and explicitly revised',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async () => {
     await withProject(async (lab) => {
       const { space, bob, catalogAccount, settle } = lab

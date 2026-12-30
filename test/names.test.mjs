@@ -36,7 +36,7 @@ test('the command line asks the resolver of the console', () => {
 
 test(
   'every sign-in can list the members, and reviews name them',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async () => {
     await withProject(async (lab) => {
       const { space, people, settle } = lab

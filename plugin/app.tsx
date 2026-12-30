@@ -32,7 +32,16 @@ import {
   useNotices,
   useOpened,
 } from './notice.tsx'
-import { heard, labels, people, says, type Cause, type Mode as Sharing } from './says.ts'
+import { AboutCopies, copiesOf, readersOf, WhoReads } from './copies.tsx'
+import {
+  heard,
+  labels,
+  people,
+  says,
+  silent,
+  type Cause,
+  type Mode as Sharing,
+} from './says.ts'
 import {
   Invitation,
   useInvitation,
@@ -48,6 +57,7 @@ import {
 
 const styles = `
 .ds-hub{font-size:14px;line-height:1.48;height:100%;overflow:auto;overflow-wrap:anywhere;color:var(--foreground)}
+.ds-own{display:contents}
 .ds-stack{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 .ds-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ds-hub :is(p,h2,h3){margin:0}
@@ -1002,6 +1012,32 @@ function PairDevice({
   )
 }
 
+// A link to a record has the Space in it.
+function spaceIn(path: string): unknown {
+  try {
+    return JSON.parse(path).space
+  } catch {}
+}
+
+// The keys of the project cards. One that stays, stays the same card, or its open window would
+// close: also if it was one of several before, and whichever project counts as chosen. Where
+// one card stands alone, choosing another project keeps the card and the keyboard in it.
+function useCards() {
+  const kept = useRef({
+    alone: false,
+    keys: new Map<string | undefined, number>(),
+    last: 0,
+  })
+  return (ids: (string | undefined)[], alone: boolean) => {
+    const before = kept.current
+    let { last } = before
+    const only = alone && before.alone ? [...before.keys.values()][0] : undefined
+    const keys = new Map(ids.map((id) => [id, before.keys.get(id) ?? only ?? ++last]))
+    kept.current = { alone, keys, last }
+    return [...keys]
+  }
+}
+
 export default definePluginApp((app) => {
   const useReader = historyReader()
   type Reader = ReturnType<typeof useReader>
@@ -1019,7 +1055,10 @@ export default definePluginApp((app) => {
     opened?: ReturnType<typeof useOpened>,
   ) {
     const all = new Map(threads.map((t) => [t.id, t]))
-    const groups = on && !stale ? on.groups : views?.flatMap((v) => v.groups)
+    // What came with the Spaces counts only once all have answered.
+    const unread = wait ?? views?.find((v) => v.wait)?.wait
+    const groups =
+      on && !stale ? on.groups : unread ? undefined : views?.flatMap((v) => v.groups)
     return (id: string, projectId: string) => {
       const mirror = resolveMirror(views, id, projectId)
       const isMirror = !!mirror || all.get(id)?.providerId === 'droidspace-mirror'
@@ -1043,24 +1082,24 @@ export default definePluginApp((app) => {
       const state = section
         ? views?.find((v) => owns(v, section))
         : (views?.find((v) => v.history?.forThread({ id, projectId })) ?? views?.[0])
+      const copies = copiesOf(views, { id, projectId }, state, !views && wait === 'reading')
       const account = state?.status === 'connected' ? state.account : null
       const nameOf = (did: string) => {
         const name = state?.handles?.[did]
         return name && !/did:/i.test(name) ? name : undefined
       }
-      const handle = (did: string) => nameOf(did) ?? did
-      const audience = account?.readers.map(handle).join(', ')
       const history =
         account && state?.history?.space === account.space ? state.history : null
-      const shared = history?.forThread({ id, projectId })
+      const known = history?.forThread({ id, projectId })
       // What only the Space can say about a thread that is in the shared section.
       function access(inherited: boolean): [Sharing, Cause?] {
         const live = state?.groups.find((g) => g.sectionId === section?.sectionId)
         const paused = live?.paused ?? section?.paused
         if (paused) return ['Paused', paused]
         if (state?.problem) return ['Paused', 'stopped']
-        if (wait === 'reading') return ['Checking']
-        if (wait) return ['Unknown', wait]
+        const unread = state?.wait ?? wait
+        if (unread === 'reading') return ['Checking']
+        if (unread) return ['Unknown', unread]
         if (!account) return ['Unknown', 'space']
         if (!account.writer) return ['Paused', 'writer']
         if (!live?.enabled) return ['Unknown', 'changing']
@@ -1068,7 +1107,8 @@ export default definePluginApp((app) => {
       }
       function sharing(): [Sharing, Cause?] {
         if (all.get(id)?.isArchived) return ['Local']
-        if (!groups) return wait === 'reading' || !wait ? ['Checking'] : ['Unknown', wait]
+        if (!groups)
+          return unread === 'reading' || !unread ? ['Checking'] : ['Unknown', unread]
         if (!section)
           return groups.some((g) => g.anyProject) && (!ancestor || visited.has(ancestor.id))
             ? ['Unknown', 'parent']
@@ -1086,7 +1126,7 @@ export default definePluginApp((app) => {
             return t.sectionId === section.sectionId ? access(t.id !== id) : ['Local']
           // bb takes the threads out of a section that is deleted.
           if (t.parentThreadId === null)
-            return section.paused === 'section-deleted' && shared
+            return section.paused === 'section-deleted' && known
               ? ['Local', 'section-deleted']
               : ['Local']
           seen.add(t.id)
@@ -1096,7 +1136,13 @@ export default definePluginApp((app) => {
       }
       const [mode, cause] = sharing()
       const active = mode === 'Auto' || mode === 'Inherited'
-      const scope = account?.space.split('/').at(-1)
+      const off = mode === 'Local' || mode === 'Mismatch'
+      const shared = !!copies.found.length
+      // Where it goes now, or else where its copy is.
+      const here = copies.found.some((copy) => copy.space === copies.at)
+      const place = active || here || !shared ? copies.at : copies.found[0].space
+      const scope = (account || shared) && place && copies.nameOf(place)
+      const reads = readersOf(active || here || !shared ? state : copies.found[0].view)
       // Only these threads began to share without anybody touching them.
       const since =
         active && section && section.projectId !== projectId ? opened?.(section) : undefined
@@ -1105,9 +1151,14 @@ export default definePluginApp((app) => {
         destination: section?.space ?? account?.space,
         configured: !!placement,
         shared,
+        // Whether the copy is in the Space that a label names anyway.
+        here,
+        copies,
+        view: state,
+        off,
         mirror,
         isMirror,
-        audience: section || shared || views?.length === 1 ? audience : undefined,
+        audience: section || shared || views?.length === 1 ? reads?.join(', ') : undefined,
         mode,
         heard: heard(mode, cause),
         says: says({
@@ -1118,10 +1169,8 @@ export default definePluginApp((app) => {
           others: people(account?.readers.filter((d) => d !== account.did) ?? [], nameOf),
         }),
         active,
-        scope: scope && !/did:/i.test(scope) ? scope : 'Check access',
-        owner: account && handle(account.space.split('/')[1]),
-        count: account?.readers.length,
-        historyAvailable: !!history && (!!section || views?.length === 1),
+        scope: scope || 'Check access',
+        count: reads?.length,
         place: section?.space?.split('/').at(-1) || 'Droidspace',
         settingsProject: section?.projectId ?? projectId,
         section: section && !/did:/i.test(section.name) ? section.name : undefined,
@@ -1201,6 +1250,10 @@ export default definePluginApp((app) => {
     )
     const complete =
       (!status || status === 'ready') && views.every((v) => v.status === 'connected')
+    // Mostly the answers are here in a moment, and then there was nothing to do.
+    const reading = (['slow', 'reading', 'quiet'] as const).find((how) =>
+      views.some((v) => v.reading === how),
+    )
     return (
       <>
         <div className="ds-outgoing">
@@ -1211,14 +1264,15 @@ export default definePluginApp((app) => {
           >
             What I’m sharing
           </button>
-          {(active.length > 0 || uncertain > 0 || !complete) && (
+          {reading !== 'quiet' && (active.length > 0 || uncertain > 0 || !complete) && (
             <small>
               {[
                 active.length > 0 &&
                   active.length +
                     (active.length === 1 ? ' thread sharing' : ' threads sharing'),
-                uncertain > 0 && uncertain + ' to check',
-                !complete && 'Incomplete',
+                ...(reading === 'reading'
+                  ? ['Checking…']
+                  : [uncertain > 0 && uncertain + ' to check', !complete && 'Incomplete']),
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -1234,7 +1288,11 @@ export default definePluginApp((app) => {
             </small>
             {!complete && (
               <p role="status">
-                Some threads or Spaces couldn’t be checked. Sharing may continue.
+                {reading === 'quiet'
+                  ? ''
+                  : reading
+                    ? 'Still checking some threads or Spaces. Sharing may continue.'
+                    : 'Some threads or Spaces couldn’t be checked. Sharing may continue.'}
               </p>
             )}
             {!!rows.length && (
@@ -1300,6 +1358,8 @@ export default definePluginApp((app) => {
       const rpc = useRpc<typeof contract>()
       const [viewId, switchTo] = useState('')
       const opened = useRef<{ path: string; id?: string }>(undefined)
+      const before = useRef<{ id?: string; failed: boolean }>(undefined)
+      const cards = useCards()
 
       const sidebar = experimental_useSidebarThreads()
       const { projects } = sidebar
@@ -1362,7 +1422,7 @@ export default definePluginApp((app) => {
         views?.flatMap((v) => v.groups).find((g) => g.projectId === id)
       const selected = inspecting
         ? projects.find((p) => 'project-' + encodeURIComponent(p.id) === subPath)?.id
-        : (projects.find((p) => p.id === choice)?.id ??
+        : ((projects.some((p) => p.id === choice) || bound(choice) ? choice : undefined) ??
           projects.find((p) => bound(p.id))?.id ??
           projects[0]?.id)
       const binding = selected && bound(selected)
@@ -1383,10 +1443,17 @@ export default definePluginApp((app) => {
       if (linked?.length === 1)
         opened.current = { path, id: linked[0].target?.connectionId }
       const last = opened.current?.path === path ? opened.current.id : undefined
+      // The link names its Space. Only its history can say which account has the record, so
+      // the first one that is still being read stands there until then.
+      const awaited =
+        !linked?.length && path.startsWith('{')
+          ? views?.find((v) => v.reading && v.target?.space === spaceIn(path))
+          : undefined
       const state =
         (inspecting && projectView) ||
         (linked?.length === 1 && linked[0]) ||
         (last && views?.find((v) => v.target?.connectionId === last)) ||
+        awaited ||
         requested ||
         projectView ||
         views?.[0]
@@ -1435,7 +1502,18 @@ export default definePluginApp((app) => {
       }
       const destination = projectView?.target
       const setup = state.status === 'setup'
-      const tab = page ?? (a ? 'incoming' : 'settings')
+      // Without access, Settings open by themselves and list each project that shares there. That
+      // stays while the Space is read again, or the window that stops one would close.
+      const id = state.target?.connectionId
+      const failed =
+        !a && (!state.reading || (before.current?.id === id && before.current!.failed))
+      before.current = { id, failed }
+      const tab = page ?? (failed ? 'settings' : 'incoming')
+      // Whoever does something there has chosen it, and an answer doesn't lead them away. Not
+      // before the first Space, because only the way to one stands there then.
+      const settle = () => {
+        if (!setup) setTab('settings')
+      }
       const show = (next: 'incoming' | 'history' | 'settings') => {
         setTab(next)
         if (subPath && !(inspecting && next === 'settings')) {
@@ -1479,7 +1557,7 @@ export default definePluginApp((app) => {
                     setAdding(false)
                     setAdded(entry)
                   }}
-                  saved={state.saved}
+                  saved={views.find((v) => v.saved)?.saved}
                 />
               </Dialog>
             )}
@@ -1545,7 +1623,7 @@ export default definePluginApp((app) => {
               )}
             </div>
             {tab === 'settings' && (
-              <>
+              <div className="ds-own" onClickCapture={settle} onFocusCapture={settle}>
                 {setup ? (
                   <section className="ds-light">
                     <Sky
@@ -1573,8 +1651,9 @@ export default definePluginApp((app) => {
                       <small>Manage this Space and project sharing.</small>
                     </div>
                     <SpaceAccess key={state.target?.connectionId} state={state} />
-                    {state.canManage && state.target && (
+                    {(state.reading ? state.manage : state.canManage) && state.target && (
                       <button
+                        disabled={!state.canManage}
                         onClick={() => {
                           invite(state.target!.connectionId)
                         }}
@@ -1584,46 +1663,65 @@ export default definePluginApp((app) => {
                     )}
                   </>
                 )}
-                {a ? (
-                  <ProjectSharing
-                    state={state}
-                    projects={projects}
-                    selected={selected}
-                    select={(id) =>
-                      inspecting
-                        ? navigate.toPluginPanel(panel, {
-                            subPath: 'project-' + encodeURIComponent(id),
-                          })
-                        : select(id)
-                    }
-                    switchTo={
-                      destination ? () => switchSpace(destination.connectionId) : undefined
-                    }
-                  />
-                ) : (
-                  // Without access, still offer to stop what was turned on.
-                  [
-                    ...new Set(
-                      [
-                        ...state.groups.filter((g) => !state.target || owns(state, g)),
-                        ...(state.lookups ?? []).filter(
-                          (on) =>
-                            !state.target || on.connectionId === state.target.connectionId,
+                {/* Without access, still offer to stop what was turned on, in all projects.
+                    While the Space is being read, the chosen one is there already, and it
+                    stays the same when the answer comes. */}
+                {cards(
+                  !failed
+                    ? [selected]
+                    : [
+                        ...new Set(
+                          [
+                            ...state.groups.filter((g) => !state.target || owns(state, g)),
+                            ...(state.lookups ?? []).filter(
+                              (on) =>
+                                !state.target ||
+                                on.connectionId === state.target.connectionId,
+                            ),
+                          ].map((row) => row.projectId),
                         ),
-                      ].map((row) => row.projectId),
-                    ),
-                  ].map((id) => (
+                      ],
+                  !failed,
+                ).map(([id, key]) => (
+                  // Whoever does something for a project has chosen it. Otherwise the panel goes
+                  // by what is bound first, and that can change elsewhere.
+                  <div
+                    key={key}
+                    className="ds-own"
+                    onClickCapture={() => id && select(id)}
+                    onFocusCapture={() => id && select(id)}
+                  >
                     <ProjectSharing
-                      key={id}
                       state={state}
                       projects={projects}
                       selected={id}
+                      {...(!failed && {
+                        select: (id) =>
+                          inspecting
+                            ? navigate.toPluginPanel(panel, {
+                                subPath: 'project-' + encodeURIComponent(id),
+                              })
+                            : select(id),
+                        switchTo: destination
+                          ? () => switchSpace(destination.connectionId)
+                          : undefined,
+                      })}
                     />
-                  ))
-                )}
-              </>
+                  </div>
+                ))}
+              </div>
             )}
-            {tab !== 'settings' && !a && (
+            {/* Without its text at first, because a screen reader says only what changes. */}
+            {tab !== 'settings' && state.reading && (
+              <p role="status">
+                {state.reading === 'quiet'
+                  ? ''
+                  : state.reading === 'reading'
+                    ? 'Reading this Space…'
+                    : 'Still reading this Space. This has taken more than 30 seconds. It appears here when it’s done.'}
+              </p>
+            )}
+            {tab !== 'settings' && !a && !state.reading && (
               <section className="ds-box ds-stack">
                 {state.status === 'setup' ? (
                   <>
@@ -1633,7 +1731,9 @@ export default definePluginApp((app) => {
                 ) : (
                   <p role="status">
                     {state.problem ??
-                      'Cannot verify Space access. Check your account and membership.'}
+                      (state.silent
+                        ? silent.space + ' ' + silent.tries
+                        : 'Cannot verify Space access. Check your account and membership.')}
                   </p>
                 )}
               </section>
@@ -1705,7 +1805,7 @@ export default definePluginApp((app) => {
                   }
                 />
               ) : (
-                !inspecting && subPath && <p>History unavailable</p>
+                !inspecting && subPath && !state.reading && <p>History unavailable</p>
               ))}
           </div>
         </div>
@@ -1800,9 +1900,11 @@ export default definePluginApp((app) => {
     component: ({ thread, data }) => {
       const item = data?.(thread.id, thread.projectId)
       if (!item) return null
-      const { isMirror, mirror, active, mode, shared, scope } = item
-      const readers = readerCount(item)
+      const { isMirror, mirror, active, mode, shared, scope, copies, here } = item
       const paused = mode === 'Paused'
+      // The label names one Space. "Published" stands beside it only if a copy is there.
+      const published = shared && (here || !(active || paused))
+      const readers = readerCount(item)
       const destination = isMirror
         ? (mirror?.space ?? 'Check access')
         : paused
@@ -1822,18 +1924,22 @@ export default definePluginApp((app) => {
         ? 'Read only'
         : labels[mode][0] +
           (mode === 'Mismatch' ? ' · Wrong project' : '') +
-          (shared && !active ? ' · Published' : '')
+          (published && !active ? ' · Published' : '')
       const showSpace = isMirror || active || shared || paused
+      const copied =
+        shared && `Published in ${copies.found.map((copy) => copy.name).join(', ')}`
       const description = isMirror
         ? `Read only mirror · ${destination}`
         : [
             item.heard + (mode === 'Mismatch' ? ' · Wrong project' : ''),
             active && scope,
             mode === 'Inherited' && 'Inherited',
-            shared && `Published in ${scope}`,
+            !active && copied,
             paused && !shared && destination,
             readers,
             readers && item.audience,
+            // Not before the readers, who can be those of another Space.
+            active && copied,
           ]
             .filter(Boolean)
             .join(' · ')
@@ -1858,10 +1964,10 @@ export default definePluginApp((app) => {
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {label}
             {!isMirror &&
-              !shared &&
+              !published &&
               ['Local', 'Unknown', 'Checking'].includes(mode) &&
               ' · Droidspace'}
-            {shared && active && ' · Published'}
+            {published && active && ' · Published'}
             {showSpace && (
               <>
                 {' '}
@@ -1888,7 +1994,8 @@ export default definePluginApp((app) => {
       const [open, setOpen] = useState(false)
       const unshared = useUnshared(threadId, open)
       if (item.isMirror) return <MirrorHeader key={threadId} mirror={item.mirror} />
-      const { shared, active, mode, scope, audience } = item
+      const { shared, active, mode, scope, audience, copies, off, here } = item
+      const places = copies.found.map((copy) => copy.name).join(', ')
       const [sentence, more] = item.says
       return (
         <details
@@ -1938,10 +2045,10 @@ export default definePluginApp((app) => {
                 <span className="ds-tag">
                   {' '}
                   Published
-                  {!active && (
+                  {!(active && here && copies.found.length === 1) && (
                     <>
                       {' '}
-                      in <bdi>{scope}</bdi>
+                      in <bdi>{places}</bdi>
                     </>
                   )}
                 </span>
@@ -1955,13 +2062,13 @@ export default definePluginApp((app) => {
                 Droidspace ·{' '}
                 {active
                   ? 'Sharing'
-                  : mode === 'Paused'
+                  : mode === 'Paused' && here
                     ? 'Published · Sharing paused'
                     : 'Published'}{' '}
                 · <bdi>{scope}</bdi>
               </strong>
             )}
-            {unshared && <UnsharedList {...unshared} />}
+            {unshared && <UnsharedList {...unshared} later={off || mode === 'Paused'} />}
             {active && item.section && <div>Shared section · {item.section}</div>}
             {item.since && (
               <div>
@@ -1980,40 +2087,37 @@ export default definePluginApp((app) => {
                 scope”.
               </div>
             )}
-            {audience && (shared || mode !== 'Local') && (
-              <div>
-                {!active && 'Current '}Space · {scope} · Owner · {item.owner}
-                <br />
-                Current readers · {audience}
-              </div>
+            {(shared || (audience && mode !== 'Local')) && (
+              <WhoReads copies={copies} view={item.view} active={active} off={off} />
             )}
-            {shared ? (
-              <div>
-                There is a copy of this thread in {scope}, but messages can be missing from
-                it. If you stop sharing, the copy stays.
-              </div>
-            ) : (
-              <div>
-                {item.historyAvailable
-                  ? 'No linked copy found in this Space.'
-                  : 'Earlier copies cannot be checked.'}
-              </div>
-            )}
-            {mode !== 'Local' && mode !== 'Mismatch' && (
+            <AboutCopies
+              copies={copies}
+              to={active && copies.at ? copies.nameOf(copies.at) : undefined}
+              off={off}
+            />
+            {!off && (
               <div>
                 To stop, move this thread to a section that doesn’t share, or choose “Stop
-                sharing…” in Droidspace. A write in progress may finish.
+                sharing…” in Droidspace. A message that is already being sent can still
+                arrive.
               </div>
             )}
             <div style={{ display: 'flex', flexWrap: 'wrap' }}>
-              {shared && (
+              {copies.found.map(({ space, name, entry }) => (
                 <button
+                  key={space}
                   type="button"
-                  onClick={() => navigate.toPluginPanel(panel, { subPath: route(shared) })}
+                  onClick={() => navigate.toPluginPanel(panel, { subPath: route(entry) })}
                 >
-                  Open published copy
+                  {copies.found.length > 1 ? (
+                    <>
+                      Open copy in <bdi>{name}</bdi>
+                    </>
+                  ) : (
+                    'Open published copy'
+                  )}
                 </button>
-              )}
+              ))}
               <button
                 type="button"
                 onClick={() =>

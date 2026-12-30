@@ -1,13 +1,17 @@
 // A server that got too many requests answers with status 429. That says nothing about
 // the request or the account's access, and waiting is all it takes.
 import test from 'node:test'
-import { roomIn } from '../src/limit.mjs'
+import { isSilent, roomIn } from '../src/limit.mjs'
 import assert from 'node:assert/strict'
 import { exitCode, explain } from '../src/dispatch.mjs'
-import { afterWrite } from '../src/refusal.mjs'
+import { afterWrite, UsageError } from '../src/refusal.mjs'
 import { failed } from '../src/agent-text.mjs'
 import { XrpcResponseError } from '@atproto/lex-client'
-import { FetchResponseError, fetchJsonProcessor } from '@atproto-labs/fetch'
+import {
+  FetchRequestError,
+  FetchResponseError,
+  fetchJsonProcessor,
+} from '@atproto-labs/fetch'
 
 const answer = (status, headers = {}) =>
   new XrpcResponseError(
@@ -127,4 +131,57 @@ test('how much a server still allows is taken only if it makes sense', () => {
     assert.equal(read(limit, remaining, at(60)), undefined)
   assert.equal(roomIn(undefined), undefined)
   assert.equal(roomIn(new Headers()), undefined)
+})
+
+test('a server is silent if it doesn’t answer or has a fault of its own', () => {
+  const coded = (code) => Object.assign(Error('x'), { code })
+  // What `fetch` throws. The sign-in library looks for exactly this.
+  const inside = (cause) => new TypeError('fetch failed', { cause })
+  for (const error of [
+    new DOMException('x', 'TimeoutError'),
+    inside(coded('ECONNREFUSED')),
+    inside(coded('ENOTFOUND')),
+    inside(coded('UND_ERR_HEADERS_TIMEOUT')),
+    inside(new AggregateError([coded('ETIMEDOUT'), coded('ENETUNREACH')])),
+    answer(500),
+    answer(503),
+    inside(answer(502)),
+  ])
+    assert.equal(isSilent(error), true, String(error))
+  // Without a network. The sign-in library gives such a request a status too, for some of
+  // them the one of a no. The last three come from our own resolver.
+  const request = new Request('https://pds.example')
+  for (const code of [
+    ...['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH'],
+    ...['ETIMEOUT', 'ESERVFAIL', 'EREFUSED'],
+  ]) {
+    const wrapped = FetchRequestError.from(request, inside(coded(code)))
+    if (code === 'ENOTFOUND') assert.equal(wrapped.statusCode, 400)
+    for (const error of [inside(coded(code)), wrapped, inside(wrapped)])
+      assert.equal(isSilent(error), true, `${error} ${code}`)
+    // Another server that answered with a no still counts more.
+    assert.equal(isSilent(new AggregateError([answer(403), wrapped])), false, code)
+  }
+  const loop = Error('x')
+  loop.cause = loop
+  for (const error of [
+    answer(400),
+    answer(401),
+    answer(403),
+    answer(404),
+    // It is there, and asks us to wait.
+    answer(429),
+    // One that answered with a no counts more than another one that is lost.
+    new AggregateError([answer(403), coded('ECONNRESET')]),
+    new UsageError('No access'),
+    inside(new UsageError('No access')),
+    new FetchResponseError(new Response(null), 502, 'Response too large'),
+    Error('Something else'),
+    // Bugs of ours have codes too.
+    coded('ERR_INVALID_ARG_TYPE'),
+    loop,
+    undefined,
+    'text',
+  ])
+    assert.equal(isSilent(error), false, String(error))
 })

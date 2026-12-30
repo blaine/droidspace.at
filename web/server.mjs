@@ -6,7 +6,7 @@ import { IntegrationError } from './integrations.mjs'
 import { identityService, publicOrigin } from './oauth.mjs'
 import { links } from './link.mjs'
 import { handoff } from './handoff.mjs'
-import { createLine } from './line.mjs'
+import { createLine } from '../src/line.mjs'
 import { createRelay } from './relay.mjs'
 import { acceptsGzip, partlyZipped, zipper } from './zip.mjs'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -153,6 +153,7 @@ const files = new Map([
   ['/removal.js', ['removal.js', 'text/javascript']],
   ['/agreement.js', ['agreement.js', 'text/javascript']],
   ['/landscape.js', ['../../src/landscape.mjs', 'text/javascript']],
+  ['/src/explore.mjs', ['../../src/explore.mjs', 'text/javascript']],
   ['/src/recall.mjs', ['../../src/recall.mjs', 'text/javascript']],
   ['/history.css', ['history.css', 'text/css']],
   ['/pair/connect', ['connect.html', 'text/html']],
@@ -161,33 +162,33 @@ const files = new Map([
 ])
 // The same for everyone, so each is compressed only once.
 const zipFile = zipper()
-const operations = new Set([
-  '/api/transfer',
-  '/api/select',
-  '/api/join',
-  '/api/invitation',
-  '/api/accept',
-  '/api/continue',
-  '/api/history',
-  '/api/quote',
-  '/api/sources',
-  '/api/integrations',
-  '/api/access',
-  '/api/agreement',
-  '/api/login',
-  '/api/logout',
-  '/api/switch',
-  '/api/create',
-  '/api/preview',
-  '/api/confirm',
+// Every address that the console answers, and what kind of answer that is. `handle` knows no
+// others. One that ends with a slash stands for everything below it.
+const operations = [
+  ...['transfer', 'select', 'join', 'invitation', 'accept', 'continue', 'history', 'quote'],
+  ...['sources', 'integrations', 'access', 'agreement', 'login', 'logout', 'switch'],
+  ...['create', 'preview', 'confirm'],
+]
+export const routes = new Map([
+  ...['/build.json', ...files.keys()].map((path) => [path, 'page']),
+  ['/oauth/client/', 'sign-in'],
+  ['/oauth/callback', 'callback'],
+  // For somebody's browser on the way back to bb, and for bb itself.
+  ...['client/', 'callback', 'done', 'failed'].map((to) => ['/pair/' + to, 'way back']),
+  ...['start', 'collect', 'claim', 'register', 'poll'].map((to) => [
+    '/pair/' + to,
+    'pairing',
+  ]),
+  // Called by bb servers and by the servers that host Spaces, never by a page.
+  ['/notify/token', 'notification'],
+  ['/notify/wait', 'notification'],
+  ['/xrpc/com.atproto.space.confirmRegistration', 'notification'],
+  ['/xrpc/com.atproto.space.notifySpaceUpdate', 'notification'],
+  ['/api/state', 'state'],
+  ...operations.map((name) => ['/api/' + name, 'operation']),
 ])
-// Called by bb servers and by the servers that host Spaces, never by a page.
-const notifications = new Set([
-  '/notify/token',
-  '/notify/wait',
-  '/xrpc/com.atproto.space.confirmRegistration',
-  '/xrpc/com.atproto.space.notifySpaceUpdate',
-])
+const kindOf = (path) =>
+  routes.get(path) ?? routes.get(/^\/(?:oauth|pair)\/client\//.exec(path)?.[0])
 function canonicalSpace(space) {
   try {
     return typeof space === 'string' && SpaceRef.parse(space).toString() === space
@@ -617,11 +618,14 @@ export function createConsole({
     const url = new URL(req.url, expected)
     requireThat(url.origin === expected)
     const path = url.pathname
+    const kind = kindOf(path)
+    // Below /pair/, an unknown address gets the same refusal as a request that expired.
+    requireThat(kind || (pair && path.startsWith('/pair/')), 404, 'Unknown route.')
     // Node omits the body for HEAD. Only fixed public pages accept it, because
     // the state and callback routes change sessions.
     const read = req.method === 'GET' || req.method === 'HEAD'
     if (read && path === '/build.json') return json(res, built)
-    if (read && files.has(path)) {
+    if (read && kind === 'page') {
       const [file, mime] = files.get(path)
       if (path === '/pair/connect') {
         requireThat(hosted && !url.search, 404)
@@ -635,12 +639,12 @@ export function createConsole({
       res.setHeader('Content-Encoding', 'gzip')
       return res.end(zipped)
     }
-    if (read && hosted && path.startsWith('/oauth/client/')) {
+    if (read && hosted && kind === 'sign-in') {
       const metadata = oauth.metadata(url)
       requireThat(metadata, 404)
       return json(res, metadata)
     }
-    if (relay && req.method === 'POST' && notifications.has(path)) {
+    if (relay && req.method === 'POST' && kind === 'notification') {
       requireThat(
         !req.headers.origin &&
           !req.headers.cookie &&
@@ -654,19 +658,20 @@ export function createConsole({
       return notification(path, await input(req), res, left.signal)
     }
     if (pair && path.startsWith('/pair/')) {
-      if (read && path.startsWith('/pair/client/')) {
+      const back = kind === 'way back'
+      if (read && back && path.startsWith('/pair/client/')) {
         const metadata = pair.metadata(url)
         requireThat(metadata, 404)
         return json(res, metadata)
       }
-      if (req.method === 'GET' && path === '/pair/callback') {
+      if (back && req.method === 'GET' && path === '/pair/callback') {
         let ok = false
         try {
           ok = pair.callback(url.searchParams) && !url.searchParams.has('error')
         } catch {}
         return redirect(res, ok ? '/pair/done' : '/pair/failed')
       }
-      if (read && ['/pair/done', '/pair/failed'].includes(path)) {
+      if (read && back && ['/pair/done', '/pair/failed'].includes(path)) {
         const done = path === '/pair/done'
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         return res.end(`<!doctype html><html lang="en"><meta charset="utf-8">
@@ -687,6 +692,7 @@ export function createConsole({
       )
       const data = await input(req)
       try {
+        requireThat(kind === 'pairing')
         if (path === '/pair/start') {
           exact(data, 'handle')
           const handle = normalizeAndEnsureValidHandle(data.handle.replace(/^@/, ''))
@@ -723,10 +729,10 @@ export function createConsole({
       } catch {}
       throw new RequestError(400, 'Invalid or expired setup request.')
     }
-    const cb = hosted && path === '/oauth/callback' && req.method === 'GET'
-    const state = path === '/api/state' && req.method === 'GET'
+    const cb = hosted && kind === 'callback' && req.method === 'GET'
+    const state = kind === 'state' && req.method === 'GET'
     requireThat(
-      cb || state || (req.method === 'POST' && operations.has(path)),
+      cb || state || (req.method === 'POST' && kind === 'operation'),
       404,
       'Unknown route.',
     )

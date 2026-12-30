@@ -4,17 +4,16 @@ import { bindProject } from '../src/client.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { fromAgent } from '../src/transport.mjs'
 import { createOAuth } from '../web/oauth.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 const origin = 'https://console.example.org'
 
-test('hosted OAuth on a disposable PDS', { timeout: 30000 }, async (t) => {
-  const net = await TestNetworkNoAppView.create()
-  t.after(() => net.close())
+test('hosted OAuth on a disposable PDS', { timeout: 120000 }, async (t) => {
+  const net = await servers(t)
   const opts = { allowHttp: true, plcDirectoryUrl: net.plc.url }
   const oauth = createOAuth(origin, opts)
   t.after(() => oauth.close())

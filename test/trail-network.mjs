@@ -108,6 +108,7 @@ export async function withProject(run, key = 'reconnect', { agrees = true } = {}
       return raw(await enroll(person, 'atproto space:' + project.spaceType + '?' + grant))
     }
     return await run({
+      plc: plcDirectoryUrl,
       space,
       admin,
       alice: alice.did,

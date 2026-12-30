@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as pause } from 'node:timers/promises'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { allow, due, turn } from '../src/turns.mjs'
-import { createLine } from '../web/line.mjs'
+import { createLine } from '../src/line.mjs'
 
 class Busy extends Error {}
 const lineOf = (options) =>
@@ -64,6 +66,46 @@ test('a small read never waits, and large ones work one after the other', async 
   // Once the first is done, the other one still has most of its work to do.
   const rest = order.slice(end).filter((name) => name === 'a' || name === 'b').length
   assert(rest > 60, String(rest))
+})
+
+test('with no work of its own before, a read is in line before it begins', async () => {
+  const line = lineOf({ ordinary: 0 })
+  const begun = []
+  const read = (person) => line.run({ person }, () => (begun.push(person), work(40)))
+  const all = [read('a'), read('b')]
+  // Where nobody is in front, not even a round of the event loop passes.
+  await null
+  assert.deepEqual(begun, ['a'])
+  await all[0]
+  await all[1]
+  assert.deepEqual(begun, ['a', 'b'])
+  // Whoever hangs still makes room.
+  const never = Promise.withResolvers()
+  const hangs = line.run({ person: 'c' }, () => never.promise)
+  await read('d')
+  never.resolve()
+  await hangs
+})
+
+test('how much is free can be said for one read alone', async () => {
+  // Whoever is known to be small doesn't wait where the others do from their first step.
+  const line = lineOf({ ordinary: 0 })
+  const first = hold(line)
+  await until(() => first.in)
+  const waits = line.run({ person: 'b' }, () => work(10))
+  await line.run({ person: 'c', ordinary: 500 }, async (place) => {
+    await work(20)
+    assert.equal(place.large, false)
+  })
+  assert.equal(line.waiting, 1)
+  // One that has grown waits as soon as it has used that up.
+  let done = false
+  const grown = line.run({ person: 'd', ordinary: 20 }, () => work(60))
+  grown.then(() => (done = true))
+  await until(() => line.waiting === 2)
+  assert.equal(done, false)
+  await first.end()
+  await Promise.all([waits, grown])
 })
 
 test('whoever leaves is gone at once, and the next one gets in', async () => {
@@ -284,4 +326,48 @@ test('time in line is not held against a server', async () => {
   })
   await first
   await line.run({ person: 'c' }, (place) => assert.equal(place.large, false))
+})
+
+// Counts as gone once Node has collected its garbage.
+async function isGone(held) {
+  setFlagsFromString('--expose-gc')
+  const collect = runInNewContext('gc')
+  for (let i = 0; held.deref() && i < 20; i++) {
+    await pause(20)
+    collect()
+  }
+  return !held.deref()
+}
+
+test('what a read gave does not stay in memory because of its time limits', async () => {
+  const line = lineOf({})
+  let made
+  await line.run({ person: 'a' }, async () => {
+    // A limit for a server goes on after the read, and knows the read that set it.
+    allow(60000)
+    const all = { records: Array(1000).fill('invented') }
+    made = new WeakRef(all)
+    return all
+  })
+  assert(await isGone(made))
+})
+
+test('nor does what it worked with, because of a connection that stays open', async (t) => {
+  const line = lineOf({})
+  // Made outside, so that all it knows is the read in which it began.
+  let open
+  const connect = () => (open = setInterval(() => {}, 60000))
+  t.after(() => clearInterval(open))
+  // As the bb plugin does it: both know the opened Space, and that remembers its last read.
+  function read() {
+    const space = { last: { records: Array(1000).fill('invented') } }
+    const done = line.run({ person: 'a', check: () => assert(space.last) }, async () => {
+      connect()
+      return space.last.records.length
+    })
+    return { held: new WeakRef(space), done }
+  }
+  const { held, done } = read()
+  assert.equal(await done, 1000)
+  assert(await isGone(held))
 })

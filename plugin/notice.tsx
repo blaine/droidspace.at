@@ -3,7 +3,15 @@
 // Nobody can tell who did, so the words don't say it. What was seen stays in the
 // browser: if a request to the server could mark it, an agent could do that too.
 import { useBbNavigate, useRpc } from '@get-bb/plugin-sdk/app'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { useAppeared } from './appeared.ts'
 import { projectCollections } from './conversation.tsx'
 import { panel, route } from './history.tsx'
@@ -15,7 +23,8 @@ import {
   strictest,
   type FilterPolicy,
 } from './filter-policy.ts'
-import { people } from './says.ts'
+import { because, deleted, people, type Cause } from './says.ts'
+import type { Reading, Seen } from './reader.ts'
 import type { OnNow, State, contract } from './server.ts'
 
 export const noticeStyles = `
@@ -115,7 +124,10 @@ type News = {
   since: number
   projectId: string
   space: string
+  // Only with an account, so that it can say who reads and writes there.
   view?: State
+  // Without one: the answer is still to come. Otherwise it failed.
+  reading?: Reading
 } & (
   | { kind: 'lookups' }
   // Nothing is left to undo. `again` if the project has another section by now.
@@ -127,7 +139,9 @@ type News = {
       group: Group
       // Only a section that can share now can be changed. Any can be stopped.
       enabled: boolean
-      paused: boolean
+      // Why it is paused, if anybody knows. `unsure` if it may be shared or not.
+      cause?: Cause
+      unsure: boolean
       // What the filter did before with the kinds that it lets more of through now.
       from: Partial<FilterPolicy>
     }
@@ -150,7 +164,7 @@ export function useOpened() {
     known && opened && !known.has(opened.id) ? when(opened.at) : undefined
 }
 /** What was turned on or widened, still is, and this browser neither did nor saw. */
-export function useNews(views: State[] | null, on: OnNow | null): News[] {
+export function useNews(views: Seen[] | null, on: OnNow | null): News[] {
   const known = useKnown()
   if (!known) return []
   const news = new Map<string, News>()
@@ -158,21 +172,27 @@ export function useNews(views: State[] | null, on: OnNow | null): News[] {
   for (const section of ended) {
     const { sectionId: id, projectId, space, until: since } = section
     if (known.has(id) || stopping.has(id)) continue
-    const view = views?.find((v) => v.account && owns(v, section))
+    const seen = answer(views, (v) => owns(v, section))
     const again = groups.some((g) => g.projectId === projectId)
-    const about = { of: id, ids: [id], changes: [id], since, projectId, space, view }
+    const about = { of: id, ids: [id], changes: [id], since, projectId, space, ...seen }
     news.set(id, { ...about, kind: 'ended', id, section, again })
   }
   for (const group of groups) {
     const { sectionId: of, since, projectId, space, opened, loosened = [] } = group
     const joined = (group.joined ?? []).map((row) => ({ ...row, key: letIn(row.id, of) }))
-    const view = views?.find((v) => v.account && owns(v, group))
-    const enabled = !!view?.groups.some((g) => g.sectionId === of && g.enabled)
+    const seen = answer(views, (v) => owns(v, group))
+    const { view, reading } = seen
+    const now = view?.groups.find((g) => g.sectionId === of)
+    const enabled = !!now?.enabled
+    // bb itself knows when the section was renamed or deleted. The rest only the Space knows.
+    const cause: Cause | undefined =
+      group.paused ??
+      now?.paused ??
+      (views?.some((v) => v.problem && owns(v, group)) ? 'stopped' : undefined)
     const fresh = loosened.filter(({ id }) => !known.has(id))
     const about = {
-      ...{ of, projectId, space, view, group, enabled },
-      // While the Spaces are still being read, nobody can say that it is paused.
-      paused: !!views?.length && !enabled,
+      ...{ of, projectId, space, ...seen, group, enabled, cause },
+      unsure: !!views?.length && !enabled && !cause && !reading,
       from: strictest(fresh.map((change) => change.from)),
     }
     const loosenedIds = loosened.map(({ id }) => id)
@@ -197,7 +217,7 @@ export function useNews(views: State[] | null, on: OnNow | null): News[] {
         row.readers = [...new Set([...row.readers, ...readers])]
         continue
       }
-      const one = { of, ids: [key], changes: [id], projectId, space, view, readers }
+      const one = { of, ids: [key], changes: [id], projectId, space, ...seen, readers }
       news.set(id, { ...one, kind: 'readers', id, since: at, groups: [group] })
     }
     const last = fresh.at(-1)
@@ -208,13 +228,21 @@ export function useNews(views: State[] | null, on: OnNow | null): News[] {
     }
   }
   for (const { id, since, projectId, space, connectionId } of lookups) {
-    const view = views?.find((v) => v.account && v.target?.connectionId === connectionId)
+    const seen = answer(views, (v) => v.target?.connectionId === connectionId)
     if (since && !known.has(id)) {
       const one = { of: id, ids: [id], changes: [id] }
-      news.set(id, { kind: 'lookups', id, ...one, since, projectId, space, view })
+      news.set(id, { kind: 'lookups', id, ...one, since, projectId, space, ...seen })
     }
   }
   return [...news.values()].sort((a, b) => b.since - a.since)
+}
+
+// Its Space, once that has answered, and otherwise how the wait for it stands.
+function answer(views: Seen[] | null, its: (view: Seen) => boolean) {
+  const view = views?.find((v) => v.account && its(v))
+  // Without any Spaces yet, the first answer is still to come.
+  const reading = views ? views.find((v) => v.reading && its(v))?.reading : 'reading'
+  return { view, reading: view ? undefined : reading }
 }
 
 const useUndone = () => useSyncExternalStore(subscribe, () => undone)
@@ -242,7 +270,9 @@ function headline(news: News, projects: Projects) {
   const name = about(news, projects)
   switch (news.kind) {
     case 'readers': {
-      const { view, readers } = news
+      const { view, reading, readers } = news
+      // The names come with the answer.
+      if (reading) return `New readers were confirmed for ${name}`
       const people = readers.map((id) => (view && handle(view, id)) ?? id)
       return `New readers were confirmed for ${name}: ${conjunction(people)}`
     }
@@ -297,19 +327,28 @@ function looser({ from, group: { policy } }: Section) {
   return { shared: labels('share'), removed: labels('redact') }
 }
 /** What leaves this bb now and didn't before. */
-function letsThrough(news: Section, when: string) {
-  const { group } = news
+function letsThrough(news: Section, when: string, space: string) {
+  const { group, unsure } = news
   const { name } = group
   const kinds = looser(news)
   const [shared, removed] = [list(kinds.shared), list(kinds.removed)]
+  // What the filter does is certain. The condition belongs to what goes there, and stands once.
+  const go =
+    when && !shared
+      ? `${unsure ? 'If this is shared' : 'When sharing goes on'}, they go`
+      : 'They go'
   return [
     shared &&
       (when
         ? `${when}new messages in the section “${name}” are shared with ${shared}.`
         : `New messages in the section “${name}” are now shared with ${shared}.`),
-
     removed &&
-      `Messages with ${removed} used to stay here. Now they are shared without what the filter finds.`,
+      `Messages with ${removed} used to stay here. ${
+        when
+          ? 'Now the filter lets them through, but takes out what it finds.'
+          : 'Now they are shared without what the filter finds.'
+      }`,
+    `${go} to ${space}.`,
   ]
     .filter(Boolean)
     .join(' ')
@@ -331,11 +370,29 @@ function names(view: State, ids: readonly string[]) {
   return text === 'You' ? 'Only you' : text
 }
 
+// A short wait says nothing, but keeps the place of what comes.
+const checking = (who: string, reading?: Reading) =>
+  !reading ? (
+    `${who} can’t be checked right now.`
+  ) : reading === 'quiet' ? (
+    <span aria-hidden="true" style={{ visibility: 'hidden' }}>
+      {who} is still being checked.
+    </span>
+  ) : (
+    `${who} is still being checked.`
+  )
 // While nothing goes there, nobody can read "them".
-const canRead = (view?: State, what = 'them') =>
+const canRead = ({ view, reading }: Pick<News, 'view' | 'reading'>, what = 'them') =>
   view?.account
     ? `${names(view, view.account.readers)} can read ${what} now.`
-    : `Who can read ${what} can’t be checked right now.`
+    : checking(`Who can read ${what}`, reading)
+const Sentences = ({ all }: { all: ReactNode[] }) =>
+  all.filter(Boolean).map((one, i) => (
+    <Fragment key={i}>
+      {i > 0 && ' '}
+      {one}
+    </Fragment>
+  ))
 // Whoever sees a notice looks for this next, and Droidspace stores it nowhere.
 const noRecord = (kind: News['kind']) =>
   `Droidspace has no record of who ${
@@ -350,43 +407,47 @@ const noRecord = (kind: News['kind']) =>
   }.`
 
 /** What follows from sharing that is on. */
-function follows(news: Section) {
-  const { kind, group, view, paused } = news
-  // Only the read of the Space knows this.
-  const now = view?.groups.find((g) => g.sectionId === group.sectionId)?.paused
+function follows(news: Section): ReactNode[] {
+  const { kind, group, view, cause, unsure } = news
   const space = 'the Space ' + spaceName(news.space)
-  const when = !paused
-    ? ''
-    : now === 'readers'
-      ? // Something else can still wait after that.
-        'When it goes on, '
-      : now === 'returning'
+  const over = cause === 'section-deleted'
+  const when = unsure
+    ? 'If it is, '
+    : !cause
+      ? ''
+      : cause === 'returning'
         ? 'When you do, '
-        : 'When it does, '
+        : cause === 'agreement'
+          ? 'When it does, '
+          : // Something else can still wait after that.
+            'When it goes on, '
   const where = `${kind === 'opened' ? 'every thread of ' : ''}the section “${group.name}”`
   return [
-    paused &&
-      (now === 'agreement'
+    unsure && 'We can’t tell right now whether this is shared.',
+    cause &&
+      (cause === 'agreement'
         ? 'Sharing is paused, and goes on by itself once you agree to what stays readable if you are removed or made a reader.'
-        : now === 'returning'
+        : cause === 'returning'
           ? 'Sharing is paused until you confirm that what you shared before becomes readable again.'
-          : now === 'readers'
+          : cause === 'readers'
             ? 'Sharing is paused until you confirm who can read.'
-            : 'Sharing is paused until access is verified, and can go on by itself.'),
-    kind === 'filter'
-      ? `${letsThrough(news, when)} They go to ${space}.`
-      : `${when ? when + 'new' : 'New'} messages in ${where} go to ${space}.`,
-    kind === 'sharing' &&
+            : over
+              ? 'Nothing is shared. ' + deleted
+              : 'Sharing is paused. ' + because(cause, group.name)),
+    !over &&
+      (kind === 'filter'
+        ? letsThrough(news, when, space)
+        : `${when ? when + 'new' : 'New'} messages in ${where} go to ${space}.`),
+    !over &&
+      kind === 'sharing' &&
       group.anyProject &&
       'Threads of other projects in this section share too.',
-    kind === 'sharing' && filterToo(news),
-    canRead(view, paused ? 'what is there' : undefined),
+    !over && kind === 'sharing' && filterToo(news),
+    canRead(news, cause && 'what is there'),
     kind !== 'filter' && view?.account && 'Everybody who is added later can too.',
     'What was shared stays there.',
     noRecord(kind),
   ]
-    .filter(Boolean)
-    .join(' ')
 }
 
 function sent({ count, confirmed }: Ended) {
@@ -398,7 +459,7 @@ function sent({ count, confirmed }: Ended) {
 }
 
 function Past({
-  news: { section, again, view, id },
+  news: { section, again, view, reading, id },
   title,
   leave,
 }: {
@@ -415,7 +476,7 @@ function Past({
         {period(section.since, section.until)}.{!again && ' It is off now.'}
       </strong>
       <p>
-        {sent(section)} to the Space {spaceName(space)}. {canRead(view)}
+        {sent(section)} to the Space {spaceName(space)}. {canRead({ view, reading })}
         {view?.account && ' Everybody who is added later can too.'} What was shared stays
         there. {noRecord('ended')}
       </p>
@@ -451,6 +512,43 @@ function Past({
   )
 }
 
+type Way = {
+  ends: Undone['kind']
+  here: string
+  press: string
+  run: () => Promise<string | boolean>
+  done: string
+  failed: string
+  // It stands there and does nothing yet.
+  waits?: boolean
+}
+// What the button of a notice does goes by what is known of the Space, and that can change just
+// as somebody presses it. So it keeps its meaning while the pointer or the keyboard is on it, and
+// after a change it ignores a press that was still meant for the old one.
+const meant = 1000
+function useSteady<T extends { press: string; waits?: boolean }>(next: T) {
+  const button = useRef<HTMLButtonElement>(null)
+  const held = useRef(next)
+  const changed = useRef(-Infinity)
+  const [, look] = useState(0)
+  const { press, waits } = held.current
+  const at = button.current
+  const used = !!at && (at === document.activeElement || at.matches(':hover'))
+  // One that only waits can't be pressed, so nobody is about to.
+  const back = press === next.press || waits || !used ? next : held.current
+  // `held` is what is on the screen, so it changes only once that is drawn.
+  useLayoutEffect(() => {
+    if (held.current.press !== back.press) changed.current = performance.now()
+    held.current = back
+  })
+  const left = () => look((n) => n + 1)
+  return {
+    back,
+    early: () => performance.now() - changed.current < meant,
+    hold: { ref: button, onBlur: left, onPointerLeave: left },
+  }
+}
+
 function Item({
   news,
   projects,
@@ -463,14 +561,14 @@ function Item({
   const rpc = useRpc<typeof contract>()
   const [busy, saving] = useState(false)
   const [failed, fail] = useState('')
-  const { kind, projectId, view, id, of, ids, changes } = news
+  const { kind, projectId, view, reading, id, of, ids, changes } = news
   const { day, hour, today } = moment(news.since)
   const space = 'the Space ' + spaceName(news.space)
   const name = about(news, projects)
   const stays = `What was shared stays in ${space}.`
   // The way back that belongs to this change. Stopping needs no Space, and what
   // changes a section does, so there it stops while the section can't share.
-  function wayBack() {
+  function wayBack(): Way {
     if (news.kind === 'lookups')
       return {
         ends: kind,
@@ -483,7 +581,7 @@ function Item({
     // Nobody can be taken off the list here, only by the owner of the Space.
     if (news.kind === 'readers')
       return {
-        ends: 'sharing' as const,
+        ends: 'sharing',
         here: 'stop it',
         press:
           news.groups.length > 1
@@ -501,11 +599,14 @@ function Item({
         failed: 'Could not stop sharing. It may still be on. Try again.',
       }
     const account = view?.account
-    if (news.kind !== 'sharing' && account && news.enabled) {
-      const change = { ...account, projectId, sectionId: of, consent: true as const }
+    // Mostly the answer is here in a moment. Until then its own button stands there and does
+    // nothing, or the same place would mean something else a moment later.
+    const waits = reading === 'quiet' && !news.cause
+    if (news.kind !== 'sharing' && (waits || (account && news.enabled))) {
+      const change = { ...account!, projectId, sectionId: of, consent: true as const }
       if (news.kind === 'opened')
         return {
-          ends: kind,
+          ...{ ends: kind, waits },
           here: 'limit it',
           press: `Limit to ${name}`,
           run: () => rpc.call('scope', { ...change, anyProject: false }),
@@ -514,7 +615,7 @@ function Item({
             'Could not limit it. Other projects may still share. Try again, or stop sharing in Settings.',
         }
       return {
-        ends: kind,
+        ...{ ends: kind, waits },
         here: 'change it back',
         press: 'Change it back',
         // Somebody may have made it stricter since this panel last looked.
@@ -525,7 +626,7 @@ function Item({
       }
     }
     return {
-      ends: 'sharing' as const,
+      ends: 'sharing',
       here: 'stop it',
       press: 'Stop sharing',
       run: () => ownStop(of, () => rpc.call('stop', { projectId, sectionId: of })),
@@ -533,9 +634,10 @@ function Item({
       failed: 'Could not stop sharing. It may still be on. Try again.',
     }
   }
-  const back = wayBack()
+  const { back, early, hold } = useSteady<Way>(wayBack())
+  const waits = !!back.waits
   async function undo() {
-    if (busy) return
+    if (busy || waits || early()) return
     saving(true)
     fail('')
     try {
@@ -561,23 +663,30 @@ function Item({
           Agents in every thread of this project can read {space}. That shares nothing.{' '}
           {view?.account?.writers
             ? names(view, view.account.writers) + ' can write there now.'
-            : 'Who can write there can’t be checked right now.'}{' '}
+            : checking('Who can write there', reading)}{' '}
           Your agents will read what is written there. {noRecord(news.kind)}
         </p>
       ) : news.kind === 'readers' ? (
         <p>
           {news.readers.every((id) => view?.account?.readers.includes(id)) &&
             `What is shared from ${news.groups.length > 1 ? 'these projects' : 'this project'} reaches them too. `}
-          {canRead(view, 'what is in ' + space)} What was shared stays there.{' '}
+          {canRead(news, 'what is in ' + space)} What was shared stays there.{' '}
           {noRecord(news.kind)}
         </p>
       ) : (
-        <p>{follows(news)}</p>
+        <p>
+          <Sentences all={follows(news)} />
+        </p>
       )}
       {failed && <p role="alert">{failed}</p>}
       <div className="ds-actions">
         {/* A disabled button would lose the focus. These ignore a press instead. */}
-        <button className="ds-primary" aria-disabled={busy} onClick={undo}>
+        <button
+          {...hold}
+          className="ds-primary"
+          aria-disabled={busy || waits}
+          onClick={undo}
+        >
           {back.press}
         </button>
         <button
@@ -636,7 +745,7 @@ function Done({
 }
 
 /** The notices that a panel shows now. Asks no Space, so it needs no `views`. */
-export function useNotices(views: State[] | null, on: OnNow | null) {
+export function useNotices(views: Seen[] | null, on: OnNow | null) {
   const now = listed(views, on)
   const rows = useUndone().filter((row) => !replaced(row, now))
   useEffect(() => {

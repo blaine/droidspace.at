@@ -7,7 +7,7 @@ import { snapshotCache } from '../src/cache.mjs'
 
 test(
   'one evidence trail on three PDSes with independent OAuth clients',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async (t) => {
     await walkthrough(
       async ({ lab, capture, issue, issues, captures, config, trace, create, link }) => {

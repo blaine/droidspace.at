@@ -19,6 +19,7 @@ export async function fingerprint() {
   return hash.digest('hex')
 }
 
+const imports = /^import [^]*? from .*\n/gm
 export async function walkthroughHTML(before, after, disabled) {
   const snapshots = JSON.stringify(
     disabled ? [before, after, disabled] : [before, after],
@@ -67,7 +68,8 @@ ${
 </main>
 <script type="module">
 ${(await read('src/recall.mjs')).replaceAll('export ', '')}
-${(await read('web/ui/explorer.js')).replace(/^import [^]*? from .*\n/m, '')}
+${(await read('src/explore.mjs')).replace(imports, '').replaceAll('export ', '')}
+${(await read('web/ui/explorer.js')).replace(imports, '')}
 const snapshots = ${snapshots}
 const mount = document.querySelector('#mount')
 const switches = [...document.querySelectorAll('#choices button')]

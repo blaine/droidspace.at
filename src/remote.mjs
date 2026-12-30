@@ -112,6 +112,7 @@ export async function beginRemote(
       redirect: 'error',
       signal: AbortSignal.timeout(10000),
     })
+    if (!response.ok) await response.body?.cancel()
     if (!response.ok && response.status < 500 && response.status !== 429)
       throw failure('expired', 'Pairing request failed. Start again.')
     if (!response.ok) throw failure('retry', 'Try checking again.')

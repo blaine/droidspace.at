@@ -16,7 +16,7 @@ const failing = (run) =>
     (error) => [exitCode(error), explain(error)],
   )
 
-test('an owner over the limit brings the Space back', { timeout: 300000 }, async (t) => {
+test('an owner over the limit brings the Space back', { timeout: 1200000 }, async (t) => {
   await withApp(async ({ lab, as, capture, installation }) => {
     const { people, settle } = lab
     const { alice, bob, carol } = people

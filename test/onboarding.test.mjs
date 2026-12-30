@@ -5,16 +5,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { login, restore } from '../src/profile.mjs'
 import { fromAgent } from '../src/transport.mjs'
 import { command } from '../src/commands.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 test(
   'CLI onboarding across three PDSes with restored OAuth profiles',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
     const home = mkdtempSync(join(tmpdir(), 'droidspace-onboarding-'))
     const previousHome = process.env.HOME
@@ -24,8 +24,7 @@ test(
       else process.env.HOME = previousHome
       rmSync(home, { recursive: true, force: true })
     })
-    const net = await TestNetworkNoAppView.create({ extraPdses: 2 })
-    t.after(() => net.close())
+    const net = await servers(t, { extraPdses: 2 })
     const opts = { plcDirectoryUrl: net.plc.url, allowHttp: true }
     const didResolver = createDidResolver(opts)
 

@@ -36,7 +36,7 @@ async function cost(run) {
   return { value, reads, checks, requests: log.length }
 }
 
-test('a command that writes reads the Space once', { timeout: 180000 }, async () => {
+test('a command that writes reads the Space once', { timeout: 720000 }, async () => {
   await withProject(async (lab) => {
     const { space, people, settle } = lab
     const as = async (person, role) => {

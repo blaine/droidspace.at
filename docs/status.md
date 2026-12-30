@@ -13,7 +13,9 @@ revision and the command that shows it. Anything else is listed as a gap.
 
 Checked on Node 24.13, with synthetic data unless a row says otherwise. The feed
 tests last passed unchanged against core `e398ba2`. The demonstration runs both apps against the
-core revision shown.
+core revision shown. Two small fixes came in while the last run was going on, so
+only the tests of what they touch ran again. Four tests that measure time failed beside
+many others, and passed when they ran alone.
 
 Revisions on this page and in the product brief name commits in our development
 history. That history isn't public, so you can't open them. The [changelog](../CHANGELOG.md)
@@ -21,10 +23,10 @@ says what a release contains. The Linear app, the GitHub app and the shared feed
 
 | Part                  | Revision  | Result                                                           |
 | --------------------- | --------- | ---------------------------------------------------------------- |
-| Core                  | `e807fdd` | 989 tests pass, and so does `npm run demo:feature`.              |
-| MCP                   | `e807fdd` | 12 tests pass, including reads from a practice Space.            |
-| Plugin                | `e807fdd` | 573 tests pass, including a real build and install.              |
-| Linear app            | `85066ca` | 293 tests pass. The [live run](#live-linear-run) used `1173c12`. |
+| Core                  | `d66097a` | 1101 tests pass, and so does `npm run demo:feature`.             |
+| MCP                   | `d66097a` | 14 tests pass, including reads from a practice Space.            |
+| Plugin                | `d66097a` | 875 tests pass, including a real build and install.              |
+| Linear app            | `1f62808` | 299 tests pass. The [live run](#live-linear-run) used `1173c12`. |
 | GitHub app            | `a729ed9` | 313 tests pass.                                                  |
 | Shared feed prototype | `3121f58` | Parked. 34 tests passed on core `e398ba2`, see gap 9.            |
 

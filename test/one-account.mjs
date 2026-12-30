@@ -17,13 +17,13 @@ const document = {
     { id: '#atproto_pds', type: 'AtprotoPersonalDataServer', serviceEndpoint: service },
   ],
 }
-export const denied = () =>
+const no = async () => Response.json({ error: 'SpaceNotFound' }, { status: 400 })
+const token = async () => Response.json({ token: 'synthetic' })
+/** The refusal of a read, or what follows if Bob's own server says the same: nothing. */
+export const denied = (by = 'space') =>
   fromAgent(
-    {
-      did: bob,
-      fetchHandler: async () => Response.json({ error: 'SpaceNotFound' }, { status: 400 }),
-    },
-    { didResolver: { resolve: async () => document } },
+    { did: bob, fetchHandler: by === 'own' ? no : token },
+    { fetch: no, didResolver: { resolve: async () => document } },
   )
     .open(space)
     .members()

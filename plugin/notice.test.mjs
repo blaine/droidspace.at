@@ -197,7 +197,7 @@ test('stopping works at once, also when no Space can be reached', async (t) => {
   assert.match(notice().textContent, /Sharing was turned on for Garden/)
   assert.match(
     notice().textContent,
-    /Who can read what is there can’t be checked right now/,
+    /We can’t tell right now whether this is shared\. If it is, new messages in the section “[^”]+” go to the Space lab\. Who can read them can’t be checked right now\./,
   )
   assert.match(notice().textContent, /Lookups were turned on for Garden/)
   assert.match(notice().textContent, /Who can write there can’t be checked right now/)
@@ -508,31 +508,38 @@ test('a day that isn’t today has its date', async (t) => {
 
 test('limiting needs the Space, so without it the notice stops sharing', async (t) => {
   const off = { enabled: false }
-  for (const [state, readers] of [
+  const unsure =
+    /We can’t tell right now whether this is shared\. If it is, new messages in /
+  const paused = /Sharing is paused\. This account can’t write to the Space now\./
+  for (const [state, says, readers] of [
     [
       { ...unreached, groups: [opened(off)] },
-      /Who can read what is there can’t be checked right now/,
+      unsure,
+      /Who can read them can’t be checked right now/,
     ],
     [
       { ...connected, groups: [opened({ ...off, paused: 'writer' })] },
+      paused,
       /You and @leo\.example\.org can read what is there now/,
     ],
     [
       { ...unreached, groups: [loosened({ 'local-path': 'skip' }, off)] },
-      /there can’t be checked/,
+      unsure,
+      /Who can read them can’t be checked/,
     ],
     [
-      { ...connected, groups: [loosened({ 'local-path': 'skip' }, off)] },
+      {
+        ...connected,
+        groups: [loosened({ 'local-path': 'skip' }, { ...off, paused: 'writer' })],
+      },
+      paused,
       /You and @leo\.example\.org can read what is there now/,
     ],
   ]) {
     const page = await open(t, state)
     const text = notice().textContent
     assert.match(text, /If you didn’t expect this, stop it here\./)
-    assert.match(
-      text,
-      /Sharing is paused until access is verified, and can go on by itself\./,
-    )
+    assert.match(text, says)
     assert.match(text, readers)
     assert.deepEqual(buttons(), ['Stop sharing', 'Keep it'])
     answer = async () => false
@@ -1019,7 +1026,8 @@ test('a long list of readers in Settings doesn’t hide who has no name', async 
 
 test('while sharing is paused, the notice says that first and promises nothing', async (t) => {
   const off = { enabled: false, paused: 'writer' }
-  const pause = 'Sharing is paused until access is verified, and can go on by itself. '
+  const pause =
+    'Sharing is paused. This account can’t write to the Space now. Sharing starts again by itself when the owner of the Space gives write access back. If what you shared here is hidden then, you have to confirm first. '
   const go = 'go to the Space lab. You and @leo.example.org can read what is there now. '
   const later = 'Everybody who is added later can too. '
   const last = 'What was shared stays there. Droidspace has no record of who '
@@ -1029,26 +1037,30 @@ test('while sharing is paused, the notice says that first and promises nothing',
     'changed the filter.',
   ]
   const section = 'the section “Shared · Garden · a1b2c3” '
+  const held =
+    'Messages with passwords, keys and tokens used to stay here. Now the filter lets them through, but takes out what it finds. '
   for (const [group, words, who] of [
     [
       opened(off),
-      'When it does, new messages in every thread of ' + section + go + later,
+      'When it goes on, new messages in every thread of ' + section + go + later,
       widened,
     ],
-    [sharing(off), 'When it does, new messages in ' + section + go + later, on],
+    [sharing(off), 'When it goes on, new messages in ' + section + go + later, on],
     [
       sharing({ ...off, anyProject: true }),
-      `When it does, new messages in ${section}go to the Space lab. Threads of other projects in this section share too. You and @leo.example.org can read what is there now. ${later}`,
+      `When it goes on, new messages in ${section}go to the Space lab. Threads of other projects in this section share too. You and @leo.example.org can read what is there now. ${later}`,
       on,
     ],
     [
       loosened({ 'local-path': 'skip' }, off),
-      `When it does, new messages in ${section}are shared with file paths from the root or a home folder. They ${go}`,
+      `When it goes on, new messages in ${section}are shared with file paths from the root or a home folder. They ${go}`,
       filter,
     ],
+    [loosened({ secret: 'skip' }, off), `${held}When sharing goes on, they ${go}`, filter],
+    // The condition stands once, and nobody waits for the filter.
     [
-      loosened({ secret: 'skip' }, off),
-      `Messages with passwords, keys and tokens used to stay here. Now they are shared without what the filter finds. They ${go}`,
+      loosened({ secret: 'skip', 'local-path': 'skip' }, off),
+      `When it goes on, new messages in ${section}are shared with file paths from the root or a home folder. ${held}They ${go}`,
       filter,
     ],
   ]) {
@@ -1057,12 +1069,78 @@ test('while sharing is paused, the notice says that first and promises nothing',
     page.close()
     // Without the Space, nobody knows the readers.
     const lost = await open(t, { ...unreached, groups: [group] })
+    assert.ok(paragraphs()[1].startsWith(pause))
     assert.match(
       paragraphs()[1],
-      /^Sharing is paused .* Who can read what is there can’t be checked right now\. What was shared stays there\. Droidspace has no record of who /,
+      / Who can read what is there can’t be checked right now\. What was shared stays there\. Droidspace has no record of who /,
     )
     assert.ok(paragraphs()[1].endsWith(who))
     lost.close()
+  }
+})
+
+test('the notice says why sharing is paused, and that nothing goes there any more', async (t) => {
+  const go =
+    'When it goes on, new messages in the section “Shared · Garden · a1b2c3” go to '
+  for (const [paused, starts] of [
+    [
+      'section-renamed',
+      'Sharing is paused. The section was renamed. Sharing starts again by itself when it is called “Shared · Garden · a1b2c3” again. ' +
+        go,
+    ],
+    // Nothing goes there again, so it promises nothing.
+    [
+      'section-deleted',
+      'Nothing is shared. The section was deleted. To share again, stop sharing and create a new shared section. Who can read what is there can’t be checked right now. What was shared stays there. ',
+    ],
+  ]) {
+    const page = await open(t, {
+      ...unreached,
+      groups: [sharing({ enabled: false, paused })],
+    })
+    const text = paragraphs()[1]
+    assert.ok(text.startsWith(starts), text)
+    assert.doesNotMatch(text, /this thread|can’t tell/)
+    page.close()
+  }
+  // The Space itself has stopped, and says so.
+  await open(t, {
+    ...{ ...unreached, problem: 'Nobody can read this Space now.' },
+    groups: [sharing({ enabled: false })],
+  })
+  assert.ok(
+    paragraphs()[1].startsWith(
+      'Sharing is paused. Nobody can read this Space now, because its owner shared too much. Only its owner can change that, and then sharing starts again by itself. ' +
+        go,
+    ),
+    paragraphs()[1],
+  )
+})
+
+test('if nobody can tell whether it is shared, the notice about the filter says so', async (t) => {
+  const group = (from) => loosened(from, { enabled: false })
+  const unsure = 'We can’t tell right now whether this is shared. '
+  const held =
+    'Messages with passwords, keys and tokens used to stay here. Now the filter lets them through, but takes out what it finds. '
+  for (const [from, words] of [
+    [
+      { 'local-path': 'skip' },
+      'If it is, new messages in the section “Shared · Garden · a1b2c3” are shared with file paths from the root or a home folder. They go to the Space lab. ',
+    ],
+    [{ secret: 'skip' }, held + 'If this is shared, they go to the Space lab. '],
+    [
+      { secret: 'skip', 'local-path': 'skip' },
+      `If it is, new messages in the section “Shared · Garden · a1b2c3” are shared with file paths from the root or a home folder. ${held}They go to the Space lab. `,
+    ],
+  ]) {
+    const page = await open(t, { ...unreached, groups: [group(from)] })
+    assert.ok(
+      paragraphs()[1].startsWith(
+        unsure + words + 'Who can read them can’t be checked right now. ',
+      ),
+      paragraphs()[1],
+    )
+    page.close()
   }
 })
 

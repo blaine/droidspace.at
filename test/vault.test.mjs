@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, ut
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cidForLex } from '@atproto/lex-cbor'
+import { snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
 
 const key = 'account and Space'
@@ -50,6 +51,27 @@ test('stored history round-trips and reveals nothing without its key', async (t)
   assert.equal(await open().load(key, owner), undefined)
   rmSync(join(root, 'keys'), { recursive: true })
   assert.equal(await open().load(key, repo), undefined)
+})
+
+test('it says how much is kept, and the cache knows it without having read it', async (t) => {
+  const { open, files } = fixture(t)
+  const vault = open()
+  assert.equal(await vault.size(key), 0)
+  const value = await state('1', 'x'.repeat(5000))
+  await vault.save(key, new Map([[repo, value]]), both)
+  const kept = files('data').reduce((sum, file) => sum + statSync(file).size, 0)
+  assert.ok(kept > 0)
+  assert.equal(await vault.size(key), kept)
+  assert.equal(await vault.size('another account'), 0)
+  const cache = snapshotCache({ vault: open() })
+  assert.equal(await cache.weight(key), kept)
+  assert.equal(await cache.weight('another account'), 0)
+  cache.set(key, { repos: new Map([[repo, value]]) }, both, cache.generation())
+  assert.ok((await cache.weight(key)) >= 90, 'what it holds in memory counts first')
+  assert.equal(await snapshotCache({}).weight(key), 0)
+  vault.forget(key)
+  await vault.save(key, new Map(), both)
+  assert.equal(await vault.size(key), 0)
 })
 
 test('a damaged copy is deleted and a readable key file is refused', async (t) => {

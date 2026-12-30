@@ -1,0 +1,16 @@
+{
+  "name": "droidspace-word-search-example",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24.11.1"
+  },
+  "scripts": {
+    "start": "node service.mjs"
+  },
+  "dependencies": {
+    "@atproto/identity": "0.5.31",
+    "@atproto/space": "0.1.1"
+  }
+}

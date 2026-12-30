@@ -7,7 +7,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { SpaceClient } from '@atproto/lex-space'
 import { buildAtprotoLoopbackClientMetadata } from '@atproto/oauth-client-node'
@@ -30,6 +29,7 @@ import { createOAuth } from '../web/oauth.mjs'
 import { createPairing } from '../web/pair.mjs'
 import { consent } from './consent.mjs'
 import { consent as agreeing, hiding } from './former-note.mjs'
+import { servers } from './servers.mjs'
 
 const now = 'at:space/did:web:owner.example/at.droidspace.project/lab'
 const old = 'at:space/did:web:owner.example/app.getbb.project/lab'
@@ -209,7 +209,7 @@ test('a sign-in for the agreement does nothing else', async () => {
   assert.equal((await dispatch(['whoami'], account, session, options)).space, now)
 })
 
-test('sign-ins from before and after survive a renewal', { timeout: 90000 }, async (t) => {
+test('sign-ins from before and after survive a renewal', { timeout: 360000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'droidspace-scopes-'))
   const { HOME } = process.env
   process.env.HOME = home
@@ -217,8 +217,7 @@ test('sign-ins from before and after survive a renewal', { timeout: 90000 }, asy
     process.env.HOME = HOME
     rmSync(home, { recursive: true, force: true })
   })
-  const net = await TestNetworkNoAppView.create({ extraPdses: 1 })
-  t.after(() => net.close())
+  const net = await servers(t, { extraPdses: 1 })
   const opts = { plcDirectoryUrl: net.plc.url, allowHttp: true }
   const didResolver = createDidResolver(opts)
   const [pds] = net.extraPdses

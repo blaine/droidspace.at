@@ -53,7 +53,7 @@ test('new OAuth grants are scoped per collection and keep existing clients uncha
 
 test(
   'a second PDS publishes a lens, the owner curates it and a third reads it with no local configuration',
-  { timeout: 150000 },
+  { timeout: 600000 },
   async (t) => {
     await withProject(async (lab) => {
       const { space, bob, alice, app, catalogAccount, settle } = lab

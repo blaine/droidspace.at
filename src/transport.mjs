@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import dns from 'node:dns'
-import { createResolverLookup, createSafeFetch } from '@atproto-labs/fetch-node'
-import { bounded } from './bounded.mjs'
+import { createResolverLookup } from '@atproto-labs/fetch-node'
+import { bounded, safeFetch } from './bounded.mjs'
 import {
   SpaceClient,
   SpaceReader,
@@ -30,7 +30,7 @@ import {
   appReport,
   appInstallation,
 } from './namespace.mjs'
-import { cacheKey } from './cache.mjs'
+import { cacheKey, frozen } from './cache.mjs'
 import { fateOf, readLog, stateOf, UnusableLog } from './history.mjs'
 import { dependingOn } from './apps.mjs'
 import {
@@ -112,8 +112,11 @@ const refusals = new Set([
 ])
 // Of these, the ones that say of the account itself that it may not read, or that the Space is
 // gone. A server says the same if there never was such a Space. An app that isn't permitted
-// says nothing about the account. Only the Space's server uses them for this request.
+// says nothing about the account. Only the Space's server knows, and only this request asks it.
+// The one before goes to the account's own server.
 const refusedAccount = new Set(['SpaceNotFound', 'SpaceDeleted', 'AccountNotAuthorized'])
+const byItsServer = ({ error, method }) =>
+  refusedAccount.has(error) && method?.nsid === 'com.atproto.space.authorizeSpaceSync'
 const withoutAccess = new WeakSet()
 export const hasNoAccess = (error) => withoutAccess.has(error)
 async function authorize(reader, options) {
@@ -122,7 +125,7 @@ async function authorize(reader, options) {
     await twice(() => reader.authorize(options), options.signal)
   } catch (error) {
     if (refusals.has(error?.error)) denials.add(refusal(error))
-    if (refusedAccount.has(error?.error)) withoutAccess.add(error)
+    if (error && byItsServer(error)) withoutAccess.add(error)
     throw error
   }
 }
@@ -532,7 +535,7 @@ export async function connect({ agent, clientAttestationProvider }) {
   // about six seconds for a name server that doesn't answer.
   const names = new dns.promises.Resolver({ timeout: 2000, tries: 2 })
   const lookup = createResolverLookup(names)
-  const guarded = createSafeFetch({ responseMaxSize: answerLimit, lookup })
+  const guarded = safeFetch({ responseMaxSize: answerLimit, lookup })
   const close = () => {
     names.cancel()
     return guarded[Symbol.asyncDispose]()
@@ -1030,9 +1033,17 @@ export function fromAgent(session, { fetch, ...rest }) {
       const entry = cache?.get(cached)
       try {
         const known = async (repo) => carry.get(repo) ?? (await recall?.(repo))
-        const { projection, stored, ...rest } = await read(known, carry, entry, options)
+        const { projection, stored, state, ...rest } = await read(
+          known,
+          carry,
+          entry,
+          options,
+        )
         cache?.set(cached, { repos: new Map(carry), projection }, stored, started)
-        return rest
+        if (!cache || options.making === undefined) return rest
+        const name = JSON.stringify([options.making, state])
+        const keep = (form, bytes) => cache.keep(cached, projection, { name, form, bytes })
+        return { ...rest, made: cache.made(cached, name), keep }
       } catch (error) {
         if (denials.has(error)) cache?.forget(cached)
         if (options.alone && owner === did && error instanceof SpaceStopped)
@@ -1235,8 +1246,22 @@ export function fromAgent(session, { fetch, ...rest }) {
               { signal },
             ),
           }
-        // Callers own their result. The kept copy must not change under them.
-        const result = cache ? structuredClone(projection.result) : projection.result
+        // Callers own their result. The kept copy must not change under them. Whoever makes
+        // something to keep shares its records, and can't change them either.
+        const { snapshot, revisions, gaps, ...left } = projection.result
+        const sharing = cache && options.making !== undefined
+        if (sharing)
+          for (const row of snapshot.records) {
+            if (due()) await turn()
+            frozen(row)
+          }
+        const records = sharing
+          ? { ...frozen({ snapshot, gaps }), revisions: new Map(revisions) }
+          : { snapshot, revisions, gaps }
+        const result = {
+          ...(cache && !sharing ? structuredClone(records) : records),
+          ...(cache ? structuredClone(left) : left),
+        }
         // Whoever can write and isn't listed has no records, unless that look said otherwise.
         if (asksToAgree)
           result.agreement = states.has(did)
@@ -1318,13 +1343,36 @@ export function fromAgent(session, { fetch, ...rest }) {
             pairs: probe.turnKeys.map((k) => keys.has(k + ':q') && keys.has(k + ':r')),
           }
         }
+        // All that a caller gets to know, short enough to compare. The commits stand for the
+        // records. A changed commit also ends the form in `cache.set`, but the name has to be
+        // enough by itself.
+        const { snapshot: _, revisions: __, gaps: ___, ...facts } = result
+        const state =
+          sharing &&
+          createHash('sha256')
+            .update(JSON.stringify([version, members, facts]))
+            .digest('hex')
         const writer = await confirm(signal)
         // Where the log of this account's repository stood at this read.
         const position = states.get(did)?.commit.rev
         const [stored, noted] = [storable(members, authority), notesOfRead(authority)]
+        // Shows a service that this account may read the Space, without naming the account. The
+        // credential is as new as this read. Whoever holds records here would take the same
+        // proof as a request to their own server, so it is never made out to one of them.
+        const people = new Set([owner, did, ...former, ...members.map((m) => m.did)])
+        async function present(audience) {
+          ensureValidDid(audience)
+          if (people.has(audience))
+            throw new UsageError(
+              'the DID in its entry belongs to an account that is or was in this Space. A search service needs a DID of its own.',
+            )
+          return (await writer.authorize({ signal: allow(15000) })).headers(audience)
+        }
         const more = {
+          present,
           projection,
           stored,
+          state,
           visible,
           notes: noted,
           room,
@@ -1916,7 +1964,10 @@ export function fromAgent(session, { fetch, ...rest }) {
       // projection and never perform a second, differently authorized scan.
       // With `partial`, a limit on this account's own records leaves them out too. With
       // `alone`, before a deletion, the owner gets a view even if the Space has stopped.
-      async snapshotWithCollections(schemas, discover, { partial, alone } = {}) {
+      // `making` names what the caller makes of this read. If the cache has it from a read with
+      // the very same state, `made` is that, and the records of apps are left out. Otherwise
+      // `keep(form, bytes)` keeps it for the next read.
+      async snapshotWithCollections(schemas, discover, { partial, alone, making } = {}) {
         const initial = new Map()
         function add(selected, schema) {
           const name = schema.$type
@@ -1933,11 +1984,14 @@ export function fromAgent(session, { fetch, ...rest }) {
         for (const schema of schemas) add(initial, schema)
         return retrying(async (carry) => {
           const started = Date.now()
-          const found = await scan(carry, { partial, alone })
+          const found = await scan(carry, { partial, alone, making })
           const { result, members, confirm, room, swappable, position } = found
-          const { visible, notes } = found
+          const { visible, notes, made, keep, present } = found
           const select = selection(found.visible)
           latest = { started, result, members, confirm, position, select }
+          const recheck = rechecking(confirm)
+          const more = { room, swappable, position, recheck, notes, present }
+          if (made) return { result, members, made, ...more }
           const selected = new Map(initial)
           if (discover) {
             for (const schema of discover(select)) add(selected, schema)
@@ -1961,9 +2015,7 @@ export function fromAgent(session, { fetch, ...rest }) {
               })
             }
           }
-          const recheck = rechecking(confirm)
-          const more = { room, swappable, position, recheck, notes }
-          return { result, members, additional, invalid, ...more }
+          return { result, members, additional, invalid, ...more, ...(keep && { keep }) }
         })
       },
       async registration(signal) {

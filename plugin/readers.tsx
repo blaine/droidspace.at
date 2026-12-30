@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { useAppeared } from './appeared.ts'
 import { letIn, own } from './notice.tsx'
 import { Row, SharingReview, handle, conjunction, owns, projectNames } from './settings.tsx'
+import type { Seen } from './reader.ts'
 import type { State, contract } from './server.ts'
 
 type Group = State['groups'][number]
@@ -47,8 +48,8 @@ const waiting = new Set<string>()
 const unread = (state: State, { sectionId, enabled, paused }: Group) =>
   !state.account && !state.problem && !enabled && !paused && waiting.has(sectionId)
 /** Whether the card stands in the place of the status of this project. */
-export const asksReaders = (state: State, group?: Group) =>
-  !!group && (!!group.asks || unread(state, group))
+export const asksReaders = (state: Seen, group?: Group) =>
+  !!group && !state.reading && (!!group.asks || unread(state, group))
 
 const title = 'Sharing is paused until you confirm who can read'
 const changed =

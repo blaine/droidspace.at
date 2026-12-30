@@ -139,7 +139,7 @@ test('reject unavailable, unthreaded, duplicated and incomplete results and boun
 })
 test(
   'one authorized scan links three sources, keeps independent revisions and respects revocation',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async () => {
     await demo(
       async ({

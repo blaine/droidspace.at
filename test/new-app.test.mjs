@@ -83,8 +83,7 @@ test('a new app passes its own tests and then runs in a practice Space', async (
 // The real manager in this process, because a practice Space has no way to make
 // one person's server silent.
 test('a silent writer holds back only the item that links to them', async (t) => {
-  const net = await network()
-  t.after(net.close)
+  const net = await network(t)
   const { alice, bob, carol, processAll } = net
   const space = await alice.create('garden')
   await processAll()

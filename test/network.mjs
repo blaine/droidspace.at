@@ -4,9 +4,12 @@ import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { PasswordSession } from '@atproto/lex-password-session'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { fromAgent } from '../src/transport.mjs'
+import { stopWith } from './stop-with.mjs'
 
-export async function network() {
+/** With a test's context, the servers stop with that test. Others call `close`. */
+export async function network(t) {
   const net = await TestNetworkNoAppView.create({ extraPdses: 2 })
+  if (t) await stopWith(t, () => net.close())
   const didResolver = createDidResolver({ plcDirectoryUrl: net.plc.url })
   async function register(pds, handle) {
     const password = randomUUID()

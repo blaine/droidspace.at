@@ -1,5 +1,21 @@
 # Releases
 
+## 0.10.0-preview.20
+
+**Do you share automatically from bb? Update the plugin first, above all if you have connected more than one Space.** Until now, a change to one Space could stop a message to another, and nothing told you. If you come from preview.18 or earlier, do what [preview.19](#0100-preview19) says too. If everyone has preview.19, you can update in any order.
+
+What changed:
+
+- **A server that stops in the middle of its answer no longer holds Droidspace up.** A command, an agent's lookup or bb could wait much longer than intended. Now the time limit counts until the whole answer is here, also for the web console's sign-in and for imports from Linear, Notion and Slack.
+- **Repeated searches in a large Space are much faster**, over MCP and in bb. Until now each one prepared everything anew. Now both keep what they need in memory for a few minutes, as long as nothing in the Space changes. Access is still checked for every answer, and an edit or a withdrawal shows in the very next one. In bb, the first search after a change takes about as long as before. This needs memory: for a Space with 21,000 records, about 115 MB in bb and about 250 MB over MCP. Droidspace drops it five minutes after the last search, and over MCP all of it after ten. The `droidspace` command doesn't get faster. [How it works](docs/sync.md#the-form-that-searches-use).
+- **In bb, a silent server no longer holds up your other Spaces.** Until now they all waited for it, up to a minute for each request. Now only its own Space waits, and bb says that it can't be reached. "Stop sharing" no longer waits for any server, but what is already on its way can still arrive.
+- **In bb, a change to one Space no longer stops messages to the others.** If somebody disconnected or added a Space while an agent was answering in another one, that message was never shared. Now it goes out. If you stop sharing, disconnect its own Space or move its thread out of the section before that, it still isn't shared, and the thread now says so.
+- **In bb, a thread finds its copy in every connected Space.** Until now bb looked only where the project shares to, and could say that there was no copy although another Space had one. Now the thread names each Space with a copy, who can read it, and any connected Space that bb can't look into right now.
+- **In bb, a thread still says what wasn't shared after you disconnect its Space**, for 14 days. Until now it forgot some of those messages. It also names a message whose reason wasn't recorded. That can happen if you go back to an older version of the plugin and update again.
+- **In bb, an old choice to share no longer counts when you connect a Space again.** It could after a restart, if bb hadn't been able to delete it, for example because the disk was full. Now nothing is shared there until it is deleted. One gap is left: if bb restarts while the Space is already back and the disk is still full, the old choice counts.
+- **Only the Space's own server can now say that you have no access.** Until now a refusal by your own account server counted too, so `droidspace withdraw` could treat you as removed.
+- **New: a search service can suggest records that our search doesn't find**, for example one that knows synonyms. Nobody is asked unless you name a service in a file on your computer. Then `search`, also under its earlier name `evidence`, asks it too, on the command line and over MCP, and **whoever runs it can read your questions**. Its suggestions stand below our own results. bb doesn't ask one yet. [How to use one](docs/memory.md#ask-a-search-service-too), or [run your own](examples/word-search/README.md).
+
 ## 0.10.0-preview.19
 
 **Update everyone in a Space before its owner removes somebody and keeps what they shared.** That includes everyone who shares there. Update the console first and wait an hour, because account servers remember for a while what a console may ask for. Then update the `droidspace` command, the MCP server and the bb plugin.

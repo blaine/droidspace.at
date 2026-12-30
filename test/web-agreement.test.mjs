@@ -51,6 +51,8 @@ test('each action has exactly its own permission, and other roles have none here
 
 test('the invented server refuses as a real one does', async () => {
   assert(hasNoAccess(await denied()))
+  // Bob's own server doesn't know who may read there.
+  assert(!hasNoAccess(await denied('own')))
 })
 
 async function setUp(t, { console: options = {}, oauth = {} } = {}) {

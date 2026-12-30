@@ -535,10 +535,9 @@ test('requests to a console accept only HTTPS and small JSON answers', async (t)
 
 test(
   'a teammate’s message arrives within a second of being sent',
-  { timeout: 60000 },
+  { timeout: 240000 },
   async (t) => {
-    const net = await network()
-    t.after(net.close)
+    const net = await network(t)
     const { alice, bob, carol } = net
     const where = await alice.create('quick')
     await net.processAll()

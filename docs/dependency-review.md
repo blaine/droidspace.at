@@ -1,8 +1,9 @@
 # Dependency and SDK review
 
-Reviewed 2026-12-23 with Node 24.12.0 on Linux, and the audits again on 2026-12-29
-for 0.10.0-preview.19. It names one more development package, `@atproto/lex-document`, which
-was already installed as part of another. Production audits report one
+Reviewed 2026-12-23 with Node 24.12.0 on Linux, and the audits again on 2026-12-30
+for 0.10.0-preview.20. It names two more development packages for the tests of
+`examples/word-search`, `@atproto/identity` and `@atproto/space`, which were already installed
+as parts of others. Production audits report one
 advisory, in Zod 3. It is reachable, no compatible fix exists upstream, and
 Droidspace limits the documents that reach it. Repeat the audits on the final
 release tree. Registry results change.
@@ -15,9 +16,9 @@ affected packages, including dependents.
 | Lock and scope | Moderate | High | Critical | Distinct advisories |
 | --- | ---: | ---: | ---: | ---: |
 | Core, full, before | 6 | 52 | 1 | 61 |
-| Core, full, 2026-12-29 | 0 | 39 | 0 | 1 |
-| Core, production, 2026-12-29 | 0 | 17 | 0 | 1 |
-| `plugin/` and `mcp/`, full and production, 2026-12-29 | 0 | 0 | 0 | 0 |
+| Core, full, 2026-12-30 | 0 | 39 | 0 | 1 |
+| Core, production, 2026-12-30 | 0 | 17 | 0 | 1 |
+| `plugin/` and `mcp/`, full and production, 2026-12-30 | 0 | 0 | 0 | 0 |
 
 ## Zod 3 in the AT Protocol packages
 

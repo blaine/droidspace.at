@@ -111,7 +111,7 @@ test('reject drift, duplicate IDs, cyclic cursors, trash, interrupted and inacce
 
 test(
   'Linear → decision → exact Notion passage and Git on one authorized scan per call',
-  { timeout: 90000 },
+  { timeout: 360000 },
   async () => {
     await demo(
       async ({

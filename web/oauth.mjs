@@ -1,5 +1,5 @@
 import { NodeOAuthClient } from '@atproto/oauth-client-node'
-import { bounded } from '../src/bounded.mjs'
+import { bounded, safeFetch } from '../src/bounded.mjs'
 import { identityLookup } from '../src/identities.mjs'
 import {
   keepingScope,
@@ -11,7 +11,7 @@ import {
 import { isAgreementRole } from './agreement.mjs'
 import { isIP } from 'node:net'
 import { isValidHandle, isValidDid } from '@atproto/syntax'
-import { createSafeFetch, createUnicastLookup } from '@atproto-labs/fetch-node'
+import { createUnicastLookup } from '@atproto-labs/fetch-node'
 
 export function publicOrigin(value) {
   if (typeof value !== 'string' || !URL.canParse(value)) return false
@@ -149,7 +149,7 @@ export function createOAuth(origin, testing = {}) {
     !['localhost', '127.0.0.1'].includes(new URL(testing.plcDirectoryUrl).hostname)
   )
     throw Error('Expected local test directory')
-  const safe = createSafeFetch({ ssrfProtection: !local, responseMaxSize: 2 * 1024 * 1024 })
+  const safe = safeFetch({ ssrfProtection: !local, responseMaxSize: 2 * 1024 * 1024 })
   const guard = (fetch) => async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input)
     if (!local && (!publicOrigin(url.origin) || url.username || url.password || url.hash))

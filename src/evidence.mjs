@@ -51,8 +51,15 @@ export const help = `Project memory
                                      accounts. This asks the server of each person's domain
   ${draftHelp}`
 
-export async function evidence(project, space, query, lenses = [], after = undefined) {
-  return searchMemory(project, space, lenses, query, after)
+export async function evidence(
+  project,
+  space,
+  query,
+  lenses = [],
+  after = undefined,
+  ask = undefined,
+) {
+  return searchMemory(project, space, lenses, query, after, ask)
 }
 // --after can stand before or after the words of a search.
 function paged(words) {
@@ -304,13 +311,14 @@ const mismatched = (item, other) => {
   )
 }
 
-export const memoryCommand = (project, space, args, lenses) =>
-  tellingKept(project, (watched) => perform(watched, space, args, lenses), lenses)
-async function perform(project, space, args, lenses) {
+/** With `ask`, a search also asks a search service, see suggest.mjs. */
+export const memoryCommand = (project, space, args, lenses, ask = undefined) =>
+  tellingKept(project, (watched) => perform(watched, space, args, lenses, ask), lenses)
+async function perform(project, space, args, lenses, ask) {
   const [op] = args
   if (['search', 'evidence'].includes(op)) {
     const [words, after] = paged(args.slice(1))
-    return evidence(project, space, words.join(' '), lenses, after)
+    return evidence(project, space, words.join(' '), lenses, after, ask)
   }
   if (op === 'conversation') {
     const [, given, flag, from] = args

@@ -16,7 +16,7 @@ npm run practice -- /tmp/practice
 | `/tmp/practice/droidspace`         | The CLI, with every profile                                                                          |
 | `/tmp/practice/reader/droidspace`  | The CLI for a reader and nothing else. Hand this folder to an agent you are testing.                 |
 | `/tmp/practice/checker/droidspace` | The same for a second person, who checks what the first one cites.                                   |
-| `/tmp/practice/practice.json`      | The Space reference and each person's DID and PDS                                                    |
+| `/tmp/practice/practice.json`      | The Space reference, each person's DID and PDS, and where these DIDs are resolved                    |
 | `/tmp/practice/log.jsonl`          | Every command, whether it succeeded, and the count, record IDs and CIDs it returned. No result text. |
 
 Alice owns the Space, Bob can write and Carol can read. The profiles `owner`,

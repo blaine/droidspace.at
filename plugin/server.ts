@@ -8,6 +8,7 @@ import {
   watchUpdates,
   resolveMirrors,
 } from './mirrors.ts'
+import { accountId, endings } from './ends.ts'
 import { collectionsFor, namespace } from '../src/namespace.mjs'
 import { conversationActions, request, Stopped } from './actions.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -20,11 +21,13 @@ import { z } from 'zod'
 import { beginRepair } from '../src/repair.mjs'
 import { build } from '../src/build.mjs'
 import { openProject } from '../src/client.mjs'
+import { createLine } from '../src/line.mjs'
 import { identityLookup } from '../src/identities.mjs'
 import { cacheKey, snapshotCache } from '../src/cache.mjs'
 import { historyVault } from '../src/vault.mjs'
 import { AgreementNeeded, agreementPage, agreementText, terms } from '../src/agreement.mjs'
 import { withChange } from '../src/coming-back.mjs'
+import { isSilent } from '../src/limit.mjs'
 import { isRefusal, mayHaveWritten } from '../src/refusal.mjs'
 import { noRoom, SpaceStopped } from '../src/room.mjs'
 import {
@@ -134,6 +137,12 @@ const onNow = z.object({
   groups: turnedOnGroups,
   lookups: turnedOnLookups,
   ended: ended.optional(),
+  // Every connected Space, so that the panel can ask for each by itself.
+  spaces: z
+    .array(
+      z.object({ target, takeBack: str.optional(), manage: z.literal(true).optional() }),
+    )
+    .optional(),
 })
 export type OnNow = z.infer<typeof onNow>
 // The person read the text of these `terms`, and agrees. A page from before an update may
@@ -147,6 +156,8 @@ const view = z.object({
   status: z.enum(['connected', 'setup', 'unavailable']),
   // Why it is unavailable, if neither the account nor another try is the answer.
   problem: z.string().optional(),
+  // Nothing was refused. A server didn't answer, or has a fault of its own.
+  silent: z.literal(true).optional(),
   groups: turnedOnGroups,
   account: z.object(destination).nullable(),
   // Only while the account has to agree to what stays readable before it shares anything:
@@ -186,6 +197,8 @@ const view = z.object({
     .object({
       space: str,
       omitted: z.number().optional(),
+      // The Space answered, but without what this account shared there.
+      ownMissing: z.boolean().optional(),
       formerWriters: z
         .object({ total: z.number(), about: z.string(), accounts: z.array(str).optional() })
         .optional(),
@@ -256,7 +269,8 @@ export const contract = defineRpcContract({
     input: z.strictObject({ binding: target.strict(), request: invitation }),
     output: invitationResult,
   },
-  state: { input: z.null(), output },
+  // Everything about one Space, or about all. An answer about all waits for the slowest.
+  state: { input: target.pick({ connectionId: true }).strict().nullable(), output },
   // Which of a thread's last messages weren't shared, also from bb alone. Null for whoever
   // isn't a person's page.
   unshared: {
@@ -440,6 +454,7 @@ type Session = Omit<Client, 'history'> & {
     space: string
     omitted?: number
     unavailable?: number
+    ownMissing?: boolean
     agreement?: string
     returning?: { state: string; id?: string }
     formerWriters?: { total: number; about: string; accounts?: string[] }
@@ -447,8 +462,11 @@ type Session = Omit<Client, 'history'> & {
     cannotShare?: string[]
     records: any[]
   }>
+  // Only if it was read in line, before anything else.
+  snapshot?: History
   close?: () => Promise<void> | void
 }
+type History = Awaited<ReturnType<Session['history']>>
 export default function plugin(bb: BbPluginApi) {
   register(bb, openProject)
 }
@@ -515,7 +533,43 @@ export function register(
   const perform = conversationActions()
   const invite = invitations()
   let editing = false
-  let queue = Promise.resolve()
+  // Which accounts have ended. `epoch` counts every change of the connections, and is only for
+  // what may simply begin again: the panel, the minute check and what is being set up. Whatever
+  // runs once for somebody asks here, for its own account.
+  const ends = endings()
+  const guard = () => {
+    const ended = ends.watch()
+    return (b: Address) => !disposed && !ended(accountId(b))
+  }
+  // What still runs, by Space. A server that hangs delays only its own.
+  const queues = new Map<string, Promise<void>>()
+  // Each read keeps a whole Space in memory. So where bb reads several by itself, for the panel
+  // and the minute check, only one works at a time. Whoever waits for a server makes room for
+  // the others. Nothing that shares waits here, because its time limits would run on.
+  const minute = 60000
+  const line = createLine({
+    busy: () => Error('Reading took too long'),
+    ordinary: 0,
+    longest: 10 * minute,
+    whole: 15 * minute,
+  })
+  // A Space that was small when it was last read is through before the others notice. So it
+  // doesn't wait behind a large one, unless it turns out to need more than half a second.
+  const small = 3 * 1024 * 1024
+  // To check the members, the owner's whole archive is loaded. So that is in line too.
+  const inLine = async (api: Opened, person: string, members: () => Promise<Member[]>) => {
+    const revision = epoch
+    const weight = await cache.weight(cacheKey(api.did, api.space))
+    const ordinary = weight > 0 && weight <= small ? 500 : 0
+    // Whoever disconnected or left meanwhile isn't read any more.
+    const check = () => {
+      if (disposed || revision !== epoch) throw Error()
+    }
+    return line.run({ person, check, ordinary }, async () => ({
+      roster: await members(),
+      snapshot: await api.history(),
+    }))
+  }
   // Keep verified history, encrypted on disk, so that a refresh or a restart only
   // downloads changes. Each read still needs fresh access from the authority.
   // bb deletes this directory with the plugin. Older hosts use memory only.
@@ -576,17 +630,28 @@ export function register(
     },
   })
   type Opened = Awaited<ReturnType<typeof openProject>>
-  // The only way to a connected Space. One call at a time, while it stays connected.
+  type Use<T> = (
+    api: Opened,
+    roster: Member[],
+    config: Config,
+    current: () => boolean,
+    snapshot?: History,
+  ) => Promise<T>
+  // The only way to a connected Space. One call at a time in each, while it stays connected.
+  // Two accounts in the same one take turns too.
+  // With `whole`, `use` also gets the history, and both were read in line.
   async function reach<T>(
-    use: (api: Opened, roster: Member[], config: Config, revision: number) => Promise<T>,
+    use: Use<T>,
     binding: Address,
     ready = async () => true,
+    whole = false,
   ) {
-    const revision = epoch
-    const next = queue.then(async () => {
+    const connected = guard()
+    const current = () => connected(binding)
+    const { space } = binding
+    const next = (queues.get(space) ?? Promise.resolve()).then(async () => {
       const config = (await read()).find((c) => matches(c, binding))
-      if (!config || editing || !(await ready())) throw Error()
-      if (disposed || revision !== epoch) throw Error()
+      if (!config || !(await ready()) || !current()) throw Error()
       const registration = updates.registration(address(config).connectionId)
       const account = { space: config.space, did: config.identifier }
       // Whoever confirmed that records come back did so for this time of access only.
@@ -597,28 +662,42 @@ export function register(
         throw error
       })
       try {
-        if (disposed || revision !== epoch) throw Error()
+        if (!current()) throw Error()
         if (api.did !== config.identifier || api.space !== config.space) throw Error()
-        const roster: Member[] = await api.members().catch(async (error: unknown) => {
-          await lost(error)
-          throw error
-        })
-        if (!roster.some((m) => m.did === api.did && m.read && m.write))
-          await sharing.forget(account).catch(() => {})
-        return await use(api, roster, config, revision)
+        const members = async () => {
+          const roster: Member[] = await api.members().catch(async (error: unknown) => {
+            await lost(error)
+            throw error
+          })
+          // At once, because reading the history can still fail.
+          if (!roster.some((m) => m.did === api.did && m.read && m.write))
+            await sharing.forget(account).catch(() => {})
+          return roster
+        }
+        const { roster, snapshot } = whole
+          ? await inLine(api, address(config).connectionId, members)
+          : { roster: await members(), snapshot: undefined }
+        return await use(api, roster, config, current, snapshot)
       } finally {
         await api.close?.()
       }
     })
-    queue = next.then(
-      () => {},
-      () => {},
-    )
+    const over = () => {
+      if (queues.get(space) === ended) queues.delete(space)
+    }
+    const ended: Promise<void> = next.then(over, over)
+    queues.set(space, ended)
     return next
   }
-  function connect<T>(fn: (client: Session) => Promise<T>, binding: Address) {
-    return reach(async (api, roster, config, revision) => {
+  function connect<T>(
+    fn: (client: Session) => Promise<T>,
+    binding: Address,
+    whole = false,
+  ) {
+    const use: Use<T> = async (api, roster, config, current, snapshot) => {
       const access = scope(config.space, api.did, roster)
+      // What was prepared before an end counts for nothing after it.
+      const time = ends.count(accountId(binding)) + ':' + address(config).connectionId
       if ('canPublish' in api && api.canPublish === false) access.writer = false
       return fn({
         ...access,
@@ -630,26 +709,18 @@ export function register(
                   input,
                   api,
                   roster,
-                  revision + ':' + address(config).connectionId,
+                  time,
                   async () =>
                     (await read()).some((c) => matches(c, address(config))) &&
                     !signal.aborted &&
-                    !editing &&
-                    !disposed &&
-                    epoch === revision,
+                    current(),
                 )
             : undefined,
         perform: (input) =>
-          perform(
-            input,
-            api,
-            access.writer,
-            revision + ':' + address(config).connectionId,
-            async () => {
-              const active = (await read()).some((c) => matches(c, address(config)))
-              return active && !editing && !disposed && epoch === revision
-            },
-          ),
+          perform(input, api, access.writer, time, async () => {
+            const active = (await read()).some((c) => matches(c, address(config)))
+            return active && current()
+          }),
         registration: api.registration,
         history: (probe) => api.history(probe),
         requireRoom: api.requireRoom,
@@ -658,7 +729,7 @@ export function register(
         returning: () => api.returning(),
         agree: async (options) => {
           if (!api.mayAgree) throw new AgreementNeeded(config.space)
-          if (disposed || editing || revision !== epoch) throw Error()
+          if (!current()) throw Error()
           await api.agree(options)
         },
         append: (draft, allowed, options) =>
@@ -667,13 +738,28 @@ export function register(
             async (roster: Member[]) => {
               if (!(await read()).some((c) => matches(c, address(config)))) return false
               if (!(await allowed(roster))) return false
-              return !disposed && !editing && revision === epoch
+              return current()
             },
             options,
           ),
+        snapshot,
       })
-    }, binding)
+    }
+    return reach(use, binding, undefined, whole)
   }
+  // Reads the whole history first. For the panel and the minute check, see `line`.
+  const connectAndRead = <T>(
+    fn: (client: Session, snapshot: History) => Promise<T>,
+    binding: Address,
+  ) =>
+    connect(
+      async (client) => {
+        if (!client.snapshot) throw Error()
+        return fn(client, client.snapshot)
+      },
+      binding,
+      true,
+    )
   // Only index sign-ins intentionally left available on this server.
   // Never enumerate local CLI profiles or put OAuth credentials in bb.
   const kv = bb.storage.kv
@@ -700,6 +786,12 @@ export function register(
   // check, which skips connections whose changes are announced by the console.
   // Returns whether anything was read.
   const complete = new Map<string, number>()
+  // bb starts the minute check only once the last one has ended. So it doesn't wait for a
+  // server that hangs, and leaves out that Space until its own check has ended.
+  const checking = new Set<string>()
+  const patience = 30000
+  // Whether one failed after that. The next minute check reports it.
+  let late = false
   async function checkIncoming(only?: string) {
     const revision = epoch,
       generation = watches.revision()
@@ -721,22 +813,19 @@ export function register(
           eligible.add(w.connectionId)
       }
     let failed = false,
-      checked = false
-    for (const config of await read()) {
-      const binding = address(config)
-      const id = binding.connectionId
-      if (!eligible.has(id) || !current() || (only && only !== id)) continue
-      const last = complete.get(id)
-      // Slightly less than five minutes, because the schedule isn't exact. A
-      // negative age means that the clock was set back.
-      const age = last === undefined ? Infinity : Date.now() - last
-      if (!only && updates.relaxed(id) && age >= 0 && age < 285000) continue
+      checked = false,
+      over = false
+    const fail = () => {
+      if (over) late ||= current()
+      else failed = true
+    }
+    async function check(binding: Address, id: string, last?: number) {
+      if (!only) checking.add(id)
       let finished = true,
         imported = false
       try {
-        await connect(async (api) => {
+        await connectAndRead(async (api, snapshot) => {
           if (!current()) return
-          const snapshot = await api.history()
           // A writer's server did not answer, so something may still be missing.
           if (snapshot.unavailable) finished = false
           for (const row of resolveMirrors(index, api, snapshot)) {
@@ -772,27 +861,52 @@ export function register(
                 () => (imported = true),
               )
               if (result !== 'ready') finished = false
-              if (result === 'interrupted') failed = true
+              if (result === 'interrupted') fail()
             } catch {
               finished = false
-              failed = true
+              fail()
             }
           }
         }, binding)
         checked = true
       } catch {
         finished = false
-        failed = true
+        fail()
       }
       // An exchange left over from an earlier check had been announced.
       if (!only && imported && last !== undefined) updates.missed(id)
       if (finished && current()) complete.set(id, Date.now())
       else complete.delete(id)
+      if (!only) checking.delete(id)
+    }
+    const all: Promise<void>[] = []
+    for (const config of await read()) {
+      const binding = address(config)
+      const id = binding.connectionId
+      if (!eligible.has(id) || !current() || (only && only !== id)) continue
+      if (!only && checking.has(id)) continue
+      const last = complete.get(id)
+      // Slightly less than five minutes, because the schedule isn't exact. A
+      // negative age means that the clock was set back.
+      const age = last === undefined ? Infinity : Date.now() - last
+      if (!only && updates.relaxed(id) && age >= 0 && age < 285000) continue
+      all.push(check(binding, id, last))
+    }
+    if (only) await Promise.all(all)
+    else {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const limit = new Promise((resolve) => (timer = setTimeout(resolve, patience)))
+      await Promise.race([Promise.all(all), limit])
+      clearTimeout(timer)
+      over = true
+      failed ||= late
+      late = false
     }
     if (failed && current()) throw Error('Could not refresh some watched conversations')
     return checked
   }
   bb.background?.schedule('watch-incoming', '* * * * *', async () => {
+    await forgetAgain()
     await checkIncoming()
   })
   const key = (id: string) => 'reconnect:' + id
@@ -822,7 +936,7 @@ export function register(
     }
     return rows
   }
-  const sharing = groups(bb, connect, updated, changed)
+  const sharing = groups(bb, connect, updated, changed, ends)
   // A lookup gets the view that cannot write, and nothing else of a connection.
   function look<T>(
     use: (reader: Reader, roster: Member[]) => Promise<T>,
@@ -842,10 +956,7 @@ export function register(
     bb,
     look,
     async (target) => (await read()).some((c) => matches(c, target)),
-    () => {
-      const revision = epoch
-      return () => !disposed && !editing && revision === epoch
-    },
+    guard,
     sharing.publishesTo,
     updated,
   )
@@ -965,10 +1076,13 @@ export function register(
       return { exitCode: 'error' in result ? 1 : 0, stdout: JSON.stringify(result) + '\n' }
     },
   })
-  async function edit(transform: (configs: Config[]) => Config[]) {
+  // `leaving` names the account that it disconnects. Everything about that one is refused from
+  // here on until this is over, and the others go on.
+  async function edit(transform: (configs: Config[]) => Config[], leaving?: Address) {
     if (disposed || editing) throw Error()
     editing = true
     const revision = ++epoch
+    const release = ends.end(leaving ? [accountId(leaving)] : [])
     try {
       const before = await read()
       const next = transform(before)
@@ -996,6 +1110,11 @@ export function register(
       )
         throw Error()
       await settings.experimental_set({ connection: connection || null })
+      release()
+    } catch (error) {
+      // It is still connected, although sharing there may be off.
+      release('changed')
+      throw error
     } finally {
       editing = false
       changed()
@@ -1033,6 +1152,52 @@ export function register(
     restart()
     cache.clear()
   })
+  // What ended and may still be stored as turned on, by the function that opens it again. It stays
+  // refused until the store has forgotten it.
+  const held = new Map<() => void, (id: string) => boolean>()
+  // Ends each account whose connection isn't there word for word as before, or all of them if
+  // nobody can tell. Returns whether one of them is still connected, or again.
+  function endMissing(next?: { connection?: string }, previous?: { connection?: string }) {
+    try {
+      if (!next) throw Error()
+      const after = connections(next.connection)
+      const before = connections(previous?.connection)
+      const missing = before.filter(
+        (old) => !after.some((c) => JSON.stringify(c) === JSON.stringify(old)),
+      )
+      const idOf = (c: Config) => accountId(address(c))
+      const stays = (old: Config) => after.some((c) => matches(c, address(old)))
+      // The store may never have forgotten what was turned on in one that is new here, or back.
+      const added = after.filter((c) => !before.some((old) => matches(old, address(c))))
+      const gone = [...missing.filter((c) => !stays(c)), ...added].map(idOf)
+      held.set(ends.end(gone), (id) => gone.includes(id))
+      held.set(ends.end(missing.filter(stays).map(idOf), 'changed'), () => false)
+      return [...missing.filter(stays), ...added].length > 0
+    } catch {
+      held.set(ends.end(undefined, 'changed'), () => !!next)
+      return true
+    }
+  }
+  // Until both have forgotten them, nobody may use what was turned on there.
+  async function forgetHeld(connected: () => Promise<Config[]>) {
+    const waiting = [...held]
+    const kept = async (b: Address) =>
+      !waiting.some(([, ended]) => ended(accountId(b))) &&
+      (await connected()).some((c) => matches(c, b))
+    await Promise.all([sharing.reset(kept), reading.reset(kept)])
+    for (const [release] of waiting) {
+      release()
+      held.delete(release)
+    }
+  }
+  // For what the store couldn't forget. A panel hears of it only once it is done, or it would
+  // drop every minute what somebody types.
+  async function forgetAgain() {
+    if (held.size && !disposed) await forgetHeld(read).then(updated, () => {})
+  }
+  // Nobody knows after a restart what the store still had to forget.
+  held.set(ends.end([]), () => false)
+  void forgetHeld(read).catch(() => {})
   settings.onChange((next, previous) => {
     restart()
     // Quick updates change nothing about the connections themselves.
@@ -1041,6 +1206,7 @@ export function register(
     void setup.reset()
     epoch++
     cache.clear()
+    const here = endMissing(next, previous)
     changed()
     // Use the event snapshot so even a rapid remove/re-add revokes consent.
     const configs = (async () => {
@@ -1054,9 +1220,8 @@ export function register(
     void configs
       .then((rows) => watches.retain(new Set(rows.map((c) => address(c).connectionId))))
       .catch(changed)
-    const kept = async (b: Address) => (await configs).some((c) => matches(c, b))
-    void sharing.reset(kept).catch(changed)
-    void reading.reset(kept).catch(changed)
+    // Whoever asked it meanwhile got no answer.
+    void forgetHeld(() => configs).then(() => here && updated(), changed)
   })
   bb.rpc.register(contract, {
     async unshared({ threadId, texts }, ctx) {
@@ -1064,9 +1229,8 @@ export function register(
       return sharing.unshared(threadId, texts).catch(() => null)
     },
     async syncMirror({ binding, id, projectId, upgrade }, ctx) {
-      const revision = epoch
-      const current = () =>
-        !disposed && !editing && revision === epoch && !ctx.experimental_signal.aborted
+      const connected = guard()
+      const current = () => connected(binding) && !ctx.experimental_signal.aborted
       if (ctx.experimental_caller.kind !== 'client' || !current())
         return 'unavailable' as const
       try {
@@ -1124,15 +1288,13 @@ export function register(
     async mirror(input, ctx) {
       if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
         return null
-      const revision = epoch
+      const connected = guard()
       try {
         const result = await connect(async (api) => {
           const snapshot = await api.history()
           const current = async () =>
             (await read()).some((c) => matches(c, input.binding)) &&
-            !disposed &&
-            !editing &&
-            revision === epoch &&
+            connected(input.binding) &&
             !ctx.experimental_signal.aborted
           const [collection] = collectionsFor(api.space)
           const ref = { repo: input.repo, collection, rkey: input.rkey }
@@ -1344,7 +1506,7 @@ export function register(
         await edit((configs) => {
           if (!configs.some((c) => matches(c, input))) throw Error()
           return configs.filter((c) => !matches(c, input))
-        })
+        }, input)
         if (input.remember) {
           await kv.set(key(input.connectionId), saved)
           changed()
@@ -1360,9 +1522,23 @@ export function register(
         groups: await sharing.list(),
         lookups: await reading.list(),
         ended: await sharing.ended().catch(() => []),
+        // Without the field if bb can't tell, because it refuses an answer with an undefined one.
+        ...(await read().then(
+          (configs) => ({
+            spaces: configs.map((config) => {
+              const takeBack = takeBackPage(config)
+              return {
+                target: address(config),
+                ...(takeBack && { takeBack }),
+                ...(config.manage && { manage: config.manage }),
+              }
+            }),
+          }),
+          () => ({}),
+        )),
       }
     },
-    async state(_, ctx): Promise<z.infer<typeof output>> {
+    async state(only, ctx): Promise<z.infer<typeof output>> {
       const empty = {
         account: null,
         snapshot: null,
@@ -1379,16 +1555,15 @@ export function register(
         const saved = await shortcuts(configs)
         if (!configs.length)
           return { ...empty, saved, status: 'setup', groups: await sharing.list() }
-        const spaces: State[] = []
         // A failed sidebar lookup must not block access to Space history.
         const mirrors = await mirrorIndex(bb.sdk.threads).catch(() => new Map())
         const watched = await watches.list()
-        for (const config of configs) {
+        const look = async (config: Config): Promise<State> => {
           const target = address(config)
           const takeBack = takeBackPage(config)
           try {
-            const read = await connect(async (api) => {
-              const { agreement: found, returning, ...snapshot } = await api.history()
+            const read = await connectAndRead(async (api, history) => {
+              const { agreement: found, returning, ...snapshot } = history
               if (snapshot.space !== api.space) throw Error()
               // Without an answer, the history stays readable, and turning on checks again.
               const needed =
@@ -1476,7 +1651,7 @@ export function register(
               }
             }
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
-              return empty
+              throw Error()
             // Apart from the members, so that neither takes the other's place.
             const [others, handled] = await Promise.all([
               labels(snapshot.cannotShare ?? []),
@@ -1491,8 +1666,8 @@ export function register(
             ])
             const handles = { ...others, ...handled }
             if (ctx.experimental_signal.aborted || disposed || revision !== epoch)
-              return empty
-            spaces.push({
+              throw Error()
+            return {
               ...(canManage && { canManage }),
               saved,
               target,
@@ -1514,19 +1689,24 @@ export function register(
               bindings,
               groups: enabled,
               lookups: empty.lookups,
-            })
+            }
           } catch (error) {
             const problem = error instanceof SpaceStopped ? { problem: error.message } : {}
-            spaces.push({
+            return {
               ...empty,
               ...problem,
+              ...(isSilent(error) && { silent: true as const }),
               ...(takeBack && { takeBack }),
               saved,
               target,
               groups: await sharing.list(),
-            })
+            }
           }
         }
+        const asked = only
+          ? configs.filter((c) => address(c).connectionId === only.connectionId)
+          : configs
+        const spaces = await Promise.all(asked.map(look))
         const groups = await sharing.list()
         if (JSON.stringify(await read()) !== JSON.stringify(configs)) return empty
         if (
@@ -1545,7 +1725,7 @@ export function register(
     async enable(input, ctx) {
       if (ctx.experimental_caller.kind !== 'client') return false
       try {
-        if (input.consent !== true || editing) return false
+        if (input.consent !== true || !ends.open(accountId(input))) return false
         const { projectId, agrees, returns, consent, ...account } = input
         const agreed = agrees === terms
         return await sharing.enable(projectId, account, undefined, agreed, returns)
@@ -1556,7 +1736,7 @@ export function register(
     async agree({ binding, agrees, returns }, ctx) {
       if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
         return 'unsaved'
-      if (editing || agrees !== terms) return 'unsaved'
+      if (!ends.open(accountId(binding)) || agrees !== terms) return 'unsaved'
       try {
         await sharing.agree(binding, returns)
         return 'agreed'
@@ -1567,7 +1747,7 @@ export function register(
     async confirm({ binding, returns }, ctx) {
       if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
         return false
-      if (editing) return false
+      if (!ends.open(accountId(binding))) return false
       try {
         await sharing.confirm(binding, returns)
         return true
@@ -1581,7 +1761,7 @@ export function register(
       const unsaved = { state: 'unsaved' as const }
       if (ctx.experimental_caller.kind !== 'client' || ctx.experimental_signal.aborted)
         return unsaved
-      if (editing) return unsaved
+      if (!ends.open(accountId(binding))) return unsaved
       try {
         return await sharing.readers(binding, readers, projects)
       } catch {
@@ -1591,8 +1771,8 @@ export function register(
       }
     },
     async scope(input, ctx) {
-      if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
-        return false
+      if (ctx.experimental_caller.kind !== 'client' || input.consent !== true) return false
+      if (!ends.open(accountId(input))) return false
       try {
         return await sharing.scope(
           input.projectId,
@@ -1605,8 +1785,8 @@ export function register(
       }
     },
     async filter(input, ctx) {
-      if (ctx.experimental_caller.kind !== 'client' || editing || input.consent !== true)
-        return false
+      if (ctx.experimental_caller.kind !== 'client' || input.consent !== true) return false
+      if (!ends.open(accountId(input))) return false
       // Nothing to change must not look like a change that was saved.
       if (!Object.keys(input.policy).length) return false
       try {
@@ -1625,7 +1805,7 @@ export function register(
       if (ctx.experimental_caller.kind !== 'client') return false
       try {
         if (!input.on) await reading.disable(input.projectId)
-        else if (editing || input.consent !== true) return false
+        else if (input.consent !== true || !ends.open(accountId(input.target))) return false
         else return await reading.enable(input.projectId, input.target, input.writers)
         return true
       } catch {

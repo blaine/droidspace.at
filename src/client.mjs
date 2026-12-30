@@ -96,8 +96,17 @@ export function bindProject(
         if (target !== space) throw Error('Unexpected Space')
         return Object.freeze({
           snapshot: () => api.snapshot(),
-          snapshotWithCollections: (schemas, discover = undefined) =>
-            api.snapshotWithCollections(schemas, discover),
+          async snapshotWithCollections(schemas, discover = undefined, options = {}) {
+            const { making } = options
+            const more = making === undefined ? [] : [{ making }]
+            // It can't prove to anybody else that this account may read either.
+            const { present, ...read } = await api.snapshotWithCollections(
+              schemas,
+              discover,
+              ...more,
+            )
+            return read
+          },
         })
       },
     }),
@@ -111,12 +120,15 @@ export function bindProject(
       // may write again can answer, and is still missing.
       const former = silentWriters(result).length
       const unavailable = (result.unavailable ?? 0) - (lasting ? 1 : 0) - former
+      // Its own records can be missing also when that lasts, so nobody may take them for none.
+      const ownMissing = excluded.some((row) => !row.collection && row.repo === repo)
       const there = new Set(snapshot.records.map((row) => row.repo))
       const left = cannotShare(result).filter((did) => there.has(did))
       return {
         ...snapshot,
         ...(omitted && { omitted }),
         ...(unavailable && { unavailable }),
+        ...(ownMissing && { ownMissing }),
         ...formerWriters(result),
         // Without an answer to look at, this says only what can't be read.
         ...keptWriters(result),

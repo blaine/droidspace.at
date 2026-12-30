@@ -104,6 +104,17 @@ Space and reads a fresh authorized snapshot. No tool changes project data or
 permissions, runs shell commands, opens Git links or accepts a path, credentials
 or command line.
 
+If you set `DROIDSPACE_SEARCH`, `search` and `evidence` also send the question to
+[the search service that you named](../docs/memory.md#ask-a-search-service-too). Without it, no
+question leaves this computer.
+
+**The server keeps what it read in memory for a while**, so that the next call only gets what
+changed and answers sooner. Every call still asks the Space for access first, and shows every
+change until then. Whoever loses access gets nothing of what was kept. It is dropped ten
+minutes after the last call, when a call finds the sign-in gone, and when the server stops. Nothing of it is
+written to disk. [How it works](../docs/sync.md#incremental-reads). The largest Spaces take
+up to about 300 MB of memory in that time.
+
 Listing the tools works offline, so it proves nothing. Call `brief` to check
 the connection.
 
@@ -114,12 +125,12 @@ but a call says that the Space can't be reached. That can start only when the
 sign-in next has to be refreshed.
 
 - **Files.** Read access to the Droidspace directory with both `node_modules`,
-  and to the file in `DROIDSPACE_LENSES` if you set it. Read and write access to
+  and to the files in `DROIDSPACE_LENSES` and `DROIDSPACE_SEARCH` if you set them. Read and write access to
   `~/.droidspace/profiles`, because the sign-in is refreshed there and locked
   while that happens. `HOME` must be the home of the person who signed in.
 - **Network.** DNS and direct HTTPS on port 443 to the reader's own server, the
   Space owner's server, the server of every member who has shared something, and
-  `plc.directory`. Requests for Space data don't use `HTTPS_PROXY` and refuse
+  `plc.directory`, and to the search service if you named one. Requests for Space data don't use `HTTPS_PROXY` and refuse
   private addresses. If only one member's server is blocked, calls succeed without
   that member's records. Each answer then says in `incomplete` whose are missing and why.
   `brief` also lists the member under `leftOut` as `unavailable`. Members can join or

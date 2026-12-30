@@ -15,7 +15,7 @@ the place where a team manages the others.
 prototype** means it passes with synthetic data and has not been used for a
 team's work. **Planned** means it does not exist.
 
-The newest public preview is 0.10.0-preview.19. It contains every change to Droidspace that the results
+The newest public preview is 0.10.0-preview.20. It contains every change to Droidspace that the results
 below describe.
 Our Linear and GitHub apps aren't public yet.
 

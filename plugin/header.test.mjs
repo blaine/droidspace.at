@@ -177,7 +177,7 @@ test('a thread that shares says to whom, and what can still stop it', async (t) 
   )
   assert.match(
     page.details(),
-    /To stop, move this thread to a section that doesn’t share, or choose “Stop sharing…” in Droidspace\. A write/,
+    /To stop, move this thread to a section that doesn’t share, or choose “Stop sharing…” in Droidspace\. A message that is already being sent can still arrive\./,
   )
   assert.deepEqual(page.segment(), ['Sharing · lab', 'Sharing on · lab'])
   assert.match(page.row()[0], /^Sharing · lab$/)
@@ -525,26 +525,44 @@ test('“stays here” ends within seconds when the section has its name back', 
 })
 
 test('the notice and its stop button wait for no Space', async (t) => {
-  const never = new Promise(() => {})
-  const since = Date.UTC(2026, 11, 24)
-  const sharing = stored([on({ since })])
-  const page = await open(t, { state: never, sharing, panel: true })
   const notice = () => document.querySelector('.ds-notice')
-  assert.match(notice().textContent, /Sharing was turned on for Garden/)
-  assert.match(notice().textContent, /Who can read them can’t be checked right now/)
-  answers.stop = () => true
-  const stop = [...notice().querySelectorAll('button')].find(
-    (b) => b.textContent === 'Stop sharing',
-  )
-  await act(async () => stop.click())
-  assert.equal(calls.at(-1), 'stop')
-  assert.match(notice().textContent, /^Sharing stopped for Garden/)
-  answers.sharing = () => stored([])
-  await page.send('changed')
-  assert.match(notice().textContent, /^Sharing stopped for Garden/)
-  assert.match(page.says(), stays)
-  await act(async () => notice().querySelector('button').click())
-  assert(!notice())
+  // As somebody sees it. A short wait only keeps the place of what comes.
+  const shown = () => {
+    const copy = notice().cloneNode(true)
+    copy.querySelectorAll('[aria-hidden]').forEach((e) => e.remove())
+    return copy.textContent
+  }
+  // bb says at once which Spaces there are.
+  const spaces = [{ target: { space, did: me, connectionId: 'local' } }]
+  for (const [day, wait] of [
+    [24, 0],
+    [25, 2100],
+  ]) {
+    const sharing = { ...stored([on({ since: Date.UTC(2026, 11, day) })]), spaces }
+    const state = new Promise(() => {})
+    const page = await open(t, { state, sharing, panel: true })
+    const stop = [...notice().querySelectorAll('button')].find(
+      (b) => b.textContent === 'Stop sharing',
+    )
+    assert.match(shown(), /Sharing was turned on for Garden/)
+    assert.doesNotMatch(shown(), /Who can read/)
+    if (wait) {
+      await page.tick(wait)
+      assert.match(shown(), /Who can read them is still being checked\./)
+    }
+    assert.doesNotMatch(shown(), /can’t be checked/)
+    answers.stop = () => true
+    await act(async () => stop.click())
+    assert.equal(calls.at(-1), 'stop')
+    assert.match(shown(), /^Sharing stopped for Garden/)
+    answers.sharing = () => ({ ...stored([]), spaces })
+    await page.send('changed')
+    assert.match(shown(), /^Sharing stopped for Garden/)
+    assert.match(page.says(), stays)
+    await act(async () => notice().querySelector('button').click())
+    assert(!notice())
+    page.close()
+  }
 })
 
 test('a thread of another project says that its section was opened', async (t) => {
@@ -751,6 +769,39 @@ test('a thread says beside “Published” that one message wasn’t shared, and
   assert.deepEqual(tags(), ['1 recent message wasn’t shared'])
 })
 
+test('a thread that doesn’t share now says that writing it again isn’t enough', async (t) => {
+  const elsewhere = { rows: [thread('t', 'private')] }
+  const paused = { state: view({ groups: [on({ enabled: false, paused: 'readers' })] }) }
+  const rows = [skippedRow({ reason: 'disconnected' })]
+  for (const [more, count, end] of [
+    [elsewhere, 1, 'If others need it, write it again once this thread shares again. '],
+    [
+      elsewhere,
+      2,
+      'If others need one of them, write it again once this thread shares again. ',
+    ],
+    [paused, 1, 'If others need it, write it again once this thread shares again. '],
+    [{}, 1, 'If others need it, write it again. '],
+  ]) {
+    const { page, show, list } = await told(t, { rows: [{ ...rows[0], count }], more })
+    await show()
+    assert.match(
+      list()[1],
+      /: the Space was disconnected before the message could be shared\.$/,
+    )
+    assert.equal(list()[2], end + 'If the reason is in the message, change that first.')
+    page.close()
+  }
+})
+
+test('a message that stays here is told at once, although nothing changed in the Space', async (t) => {
+  const { page, tags } = await told(t, { rows: [skippedRow()] })
+  answers.unshared = () => ({ automatic: false, rows: [skippedRow({ count: 2 })] })
+  await page.send('updated')
+  await page.tick(0)
+  assert.deepEqual(tags(), ['2 recent messages weren’t shared'])
+})
+
 test('several that weren’t shared are counted, the newest first', async (t) => {
   const rows = [
     skippedRow({ reason: 'readers', count: 8, text: 'Please check the …' }),
@@ -808,6 +859,32 @@ test('a thread with a copy says that messages can be missing from it', async (t)
   )
 })
 
+test('a copy stays although sharing is off, and a thread without one says where bb looked', async (t) => {
+  const target = { space, repo: me, collection: 'at.droidspace.thread', rkey: 'copy' }
+  const value = { title: 'A thread', createdAt: new Date(early).toISOString() }
+  const more = {
+    rows: [thread('t', null)],
+    state: view({
+      snapshot: { space, records: [{ ...target, value }] },
+      bindings: [{ id: 't', projectId: 'garden', target }],
+    }),
+  }
+  const { page, show } = await told(t, { rows: [skippedRow()], more })
+  await show()
+  assert.match(
+    page.details(),
+    /There is a copy of this thread in lab, but messages can be missing from it\. It stays there, although sharing is off\./,
+  )
+  assert.doesNotMatch(page.details(), /If you stop sharing/)
+  page.close()
+  const none = await told(t, { rows: [], more: { rows: [thread('t', null)] } })
+  await none.show()
+  assert.match(
+    none.page.details(),
+    /No copy of this thread found in lab\. bb looked only there, so another Space can still have one\./,
+  )
+})
+
 test('another thread never gets what was said about the one before it', async (t) => {
   const more = { rows: [thread('t', 'shared'), thread('u', 'shared')] }
   const { page, tags } = await told(t, { rows: [skippedRow()], more })
@@ -826,4 +903,10 @@ test('nothing is said where nothing was skipped, or where bb can’t tell', asyn
   await page.send('changed')
   await page.tick(0)
   assert.deepEqual([tags(), list()], [[], []])
+})
+
+test('before bb has said which Spaces there are, nothing is said about copies', async (t) => {
+  const never = new Promise(() => {})
+  const page = await open(t, { state: never, sharing: never })
+  assert.doesNotMatch(page.details(), /cop(y|ies)/)
 })

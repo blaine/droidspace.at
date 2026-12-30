@@ -7,8 +7,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { AgreementNeeded, agreementText, terms } from '../src/agreement.mjs'
 import { HiddenReturns, withChange } from '../src/coming-back.mjs'
-import { afterSending, refusal } from '../src/refusal.mjs'
+import { afterSending, NotApproved, refusal } from '../src/refusal.mjs'
 import { SpaceStopped } from '../src/room.mjs'
+import { due, turn } from '../src/turns.mjs'
+import { asBbDoes } from '../test/rpc-answers.mjs'
 import { pairing } from './pair.ts'
 import { connections, contract, register } from './server.ts'
 
@@ -29,20 +31,26 @@ function fixture(
   resolveNames = false,
   directory = undefined,
   quick = undefined,
+  // What bb still has after a restart: another fixture.
+  before = undefined,
 ) {
   let quickUpdates = true
   const published = []
   let service
-  let connection = JSON.stringify(initial),
+  // With `connection` in it, it is the setting itself, which can also fail to load.
+  let connection = 'connection' in initial ? initial.connection : JSON.stringify(initial),
     rpc,
     change
-  const kv = new Map(),
-    sections = [],
-    threads = new Map(),
+  const kv = before?.kv ?? new Map(),
+    sections = before?.all ?? [],
+    threads = before?.threads ?? new Map(),
     sent = [],
     events = {}
   const settings = {
-    get: async () => ({ connection, quickUpdates }),
+    get: async () => {
+      if (initial.fails) throw Error('The disk is away')
+      return { connection, quickUpdates }
+    },
     experimental_set: async (value) => {
       const previous = { connection, quickUpdates }
       if ('connection' in value) connection = value.connection ?? undefined
@@ -103,7 +111,7 @@ function fixture(
           : fn
       },
     },
-    rpc: { register: (_, handlers) => (rpc = handlers) },
+    rpc: { register: (c, handlers) => (rpc = asBbDoes(c, handlers)) },
     storage: {
       ...(directory && {
         experimental_directory: () => {
@@ -226,6 +234,7 @@ function fixture(
       }
       hooks.opened = (hooks.opened ?? 0) + 1
       hooks.open?.()
+      await hooks.server?.(c.space, 'open')
       if (hooks.stopped === c.space) throw new SpaceStopped('did:web:owner.example', false)
       const roster = [{ did: c.identifier, read: true, write: !hooks.reader }]
       roster.push(...(hooks.roster ?? []))
@@ -234,7 +243,10 @@ function fixture(
         did: hooks.wrong === c.space ? a.identifier : c.identifier,
         space: c.space,
         canManage: hooks.manage,
-        members: async () => roster,
+        members: async () => {
+          await hooks.members?.(c.space)
+          return roster
+        },
         registration: async () => hooks.registration(c),
         state: async () => hooks.projectState(c),
         publish: async (rows, allowed) => {
@@ -242,7 +254,7 @@ function fixture(
           assert.equal(await allowed(roster, hooks.projectState(c)), true)
         },
         history: async () => {
-          await hooks.history?.()
+          await hooks.history?.(c.space)
           ;(hooks.read ??= []).push(c.profile)
           return {
             space: c.space,
@@ -257,6 +269,7 @@ function fixture(
         close: async () => hooks.close?.(),
         mayAgree: !hooks.older,
         ownAgreement: async () => {
+          await hooks.server?.(c.space, 'asking')
           if (hooks.silent) throw Error('Connection lost')
           return { state: hooks.agreement ?? 'agreed' }
         },
@@ -274,11 +287,13 @@ function fixture(
         },
         append: async (draft, allowed, ...more) => {
           await hooks.dispatch?.()
+          await hooks.server?.(c.space, 'write')
           if (!hooks.confirmed) assert.deepEqual(more, [undefined])
           if (hooks.agreement === 'needed') throw new AgreementNeeded(c.space)
-          if (!(await allowed(roster))) throw Error()
+          if (!(await allowed(roster))) throw new NotApproved()
           comeBack(more[0]?.returns)
           await hooks.write?.()
+          await hooks.server?.(c.space, 'sending')
           hooks.draft = draft
           sent.push([c.space, draft.prompt])
         },
@@ -317,6 +332,7 @@ function fixture(
     imports,
     tools,
     kv,
+    all: sections,
     hooks,
     rpc,
     sent,
@@ -1197,17 +1213,19 @@ test('what is turned on is told without asking a Space, even while one never ans
   const f = fixture()
   const [left] = (await f.state()).spaces
   const id = await f.enable('one', left.account)
-  const opened = f.hooks.opened
   const never = Promise.withResolvers()
-  f.hooks.history = () => never.promise
+  let reads = 0
+  f.hooks.history = () => (reads++, never.promise)
   const waiting = f.state()
+  await until(() => reads === 2)
+  const opened = f.hooks.opened
   const [group] = (await f.rpc.sharing(null, ctx)).groups
   assert.deepEqual([group.projectId, group.sectionId, group.name], ['one', id, group.name])
   assert.ok(group.since)
   assert.deepEqual((await f.rpc.sharing(null, ctx)).lookups, [])
-  assert.ok(f.hooks.opened <= opened + 1, 'only the read that waits')
   const other = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
   assert.deepEqual(await f.rpc.sharing(null, other), { groups: [], lookups: [] })
+  assert.equal(f.hooks.opened, opened, 'asks no Space')
   never.resolve()
   delete f.hooks.history
   await waiting
@@ -2094,7 +2112,9 @@ test('whoever can no longer share keeps their name, also beside many members', a
   f.hooks.records = [
     { ...thread, value: { title: 'Pears' } },
     message('ask', 'user'),
-    message('say', 'assistant', { replyTo: { ...thread, ...message('ask') } }),
+    message('say', 'assistant', {
+      replyTo: { ...thread, collection: message().collection, rkey: 'ask' },
+    }),
   ]
   const named = async () => (await f.state()).handles
   assert(!(gone in (await named())))
@@ -2149,6 +2169,32 @@ test('a Space that has stopped says why, and the others stay readable', async ()
   const request = { action: 'read', me: a.identifier, target }
   const answer = await f.rpc.conversation({ binding: stopped.target, request }, ctx)
   assert.deepEqual(answer, { refused: stopped.problem })
+})
+
+test('a Space whose server is silent says so, and one that refuses does not', async () => {
+  const f = fixture([a, b])
+  const lost = Object.assign(Error('fetch failed'), {
+    cause: Object.assign(Error('secret'), { code: 'ECONNREFUSED' }),
+  })
+  for (const [error, silent] of [
+    [new DOMException('Timed out', 'TimeoutError'), true],
+    [lost, true],
+    [Object.assign(Error('Down'), { status: 503 }), true],
+    [Object.assign(Error('No'), { status: 403 }), undefined],
+    [Error('Something else'), undefined],
+  ]) {
+    f.hooks.history = async (space) => {
+      if (space === a.space) throw error
+    }
+    const answer = await f.state()
+    const [first, second] = contract.state.output.parse(answer).spaces
+    assert.deepEqual(
+      [first.status, first.silent, second.status, second.silent],
+      ['unavailable', silent, 'connected', undefined],
+      String(error),
+    )
+    assert.doesNotMatch(JSON.stringify(first), /secret/)
+  }
 })
 
 test('sharing is turned on only with the agreement, if the account has to agree', async () => {
@@ -2373,6 +2419,25 @@ test('hidden records stay hidden until a person confirms, and only while the acc
   assert.deepEqual(f.sent, [])
   await f.turn(f.thread('third', 'two'))
   assert.deepEqual(f.sent, [[a.space, 'third']])
+})
+
+test('a confirmation ends with the write access, also if the history can’t be read then', async () => {
+  const f = fixture([a])
+  await f.enable('one', (await f.state()).account)
+  f.hooks.returning = { state: 'hidden', id: 'r1' }
+  const { target: binding } = await f.state()
+  assert.equal(await f.rpc.confirm({ binding, returns: 'r1' }, ctx), true)
+  const confirmed = () => [...f.kv.keys()].filter((key) => key.startsWith('returns:'))
+  assert.equal(confirmed().length, 1)
+  f.hooks.history = () => {
+    throw Error('Connection lost')
+  }
+  // A failed read alone says nothing about the access.
+  await f.state()
+  assert.equal(confirmed().length, 1)
+  f.hooks.reader = true
+  await f.state()
+  assert.deepEqual(confirmed(), [])
 })
 
 test('with an agreement missing too, bb shows only that, with what comes back', async () => {
@@ -2794,7 +2859,7 @@ test('a message from the pause says that nobody had confirmed the readers', asyn
   const f = await shared()
   const recent = async () => (await f.see()).of('garden').recent[0]
   const words =
-    /^Exchange skipped: the people who can read this Space had changed, and you hadn’t confirmed them yet\. Do that in Settings → Project sharing\. It isn’t sent later\.$/
+    /^Exchange skipped: the people who can read this Space had changed, and you hadn’t confirmed them yet\. Do that in Settings → Project sharing\. The skipped exchange isn’t sent later\.$/
   f.hooks.roster = [kim, mika]
   assert.equal(await f.turn(), false)
   assert.equal((await recent()).reason, 'readers')
@@ -2812,4 +2877,1308 @@ test('a message from the pause says that nobody had confirmed the readers', asyn
   await f.turn()
   f.hooks.reader = false
   assert.equal((await recent()).reason, 'access')
+})
+
+// Two Spaces, each with a project that shares there. From `at` on, the server of the one on the
+// right never answers, unless the test lets it in the end.
+async function twoSpaces(t, at = 'open', other = b) {
+  const f = fixture([other, a])
+  const [right, left] = (await f.state()).spaces
+  const sections = {
+    two: await f.enable('two', right.account),
+    one: await f.enable('one', left.account),
+  }
+  const never = Promise.withResolvers()
+  const asked = Promise.withResolvers()
+  f.hooks.server = (space, step) => {
+    if (space !== b.space || step !== at) return
+    asked.resolve()
+    return never.promise
+  }
+  t.after(() => never.resolve())
+  return Object.assign(f, {
+    ...{ sections, left: left.target, right: right.target },
+    accounts: { left: left.account, right: right.account },
+    asked: asked.promise,
+    answer: () => never.resolve(),
+    // A change of the settings in the Space whose server hangs.
+    change: (projectId = 'two', { account } = right) =>
+      f.rpc.filter(
+        {
+          ...{ projectId, sectionId: sections[projectId], ...account },
+          ...{ policy: { 'local-path': 'redact' }, consent: true },
+        },
+        ctx,
+      ),
+    changeLeft: () => f.change('one', left),
+  })
+}
+// Nothing else here takes time, so a second means that it waits for the other server.
+async function soon(work, what) {
+  const late = Symbol()
+  let timer
+  const limit = new Promise((resolve) => (timer = setTimeout(resolve, 1000, late)))
+  const result = await Promise.race([work, limit])
+  clearTimeout(timer)
+  assert.notEqual(result, late, what + ' waits for the server that hangs')
+  return result
+}
+
+for (const at of ['open', 'write'])
+  test(`a server that hangs at the ${at} holds up no message to another Space`, async (t) => {
+    const f = await twoSpaces(t, at)
+    const waiting = f.turn(f.thread('to the right', 'two'))
+    await f.asked
+    await soon(f.turn(f.thread('to the left', 'one')), 'The message')
+    assert.deepEqual(f.sent, [[a.space, 'to the left']])
+    f.answer()
+    await waiting
+    assert.deepEqual(f.sent, [
+      [a.space, 'to the left'],
+      [b.space, 'to the right'],
+    ])
+  })
+
+test('a server that hangs holds up nobody who reads a conversation of another Space', async (t) => {
+  const f = await twoSpaces(t)
+  void f.turn(f.thread('to the right', 'two'))
+  await f.asked
+  const read = f.rpc.syncMirror(
+    { binding: f.left, id: 'missing', projectId: 'one', upgrade: false },
+    ctx,
+  )
+  await soon(read, 'The conversation')
+})
+
+test('sharing stops at once, whichever server hangs', async (t) => {
+  for (const projectId of ['one', 'two'])
+    for (const work of ['change', 'message'])
+      await t.test(`${projectId}, while a ${work} waits`, async (t) => {
+        const f = await twoSpaces(t)
+        const message = f.thread('to the right', 'two')
+        const waiting = work === 'change' ? f.change() : f.turn(message)
+        await f.asked
+        const stop = { projectId, sectionId: f.sections[projectId] }
+        assert.equal(await soon(f.rpc.stop(stop, ctx), 'Stop sharing'), true)
+        // Also after a restart.
+        assert.equal(f.kv.has('share:' + projectId), false)
+        f.answer()
+        await waiting
+        assert.equal(f.kv.has('share:' + projectId), false)
+        assert.deepEqual(
+          f.sent,
+          projectId === 'one' && work === 'message' ? [[b.space, 'to the right']] : [],
+        )
+      })
+})
+
+test('a confirmation that was still waiting counts for nothing after Stop sharing', async (t) => {
+  const f = await twoSpaces(t)
+  f.hooks.returning = { state: 'hidden', id: 'first' }
+  const waiting = f.rpc.confirm({ binding: f.right, returns: 'first' }, ctx)
+  await f.asked
+  const stop = { projectId: 'two', sectionId: f.sections.two }
+  assert.equal(await soon(f.rpc.stop(stop, ctx), 'Stop sharing'), true)
+  f.answer()
+  assert.equal(await waiting, false)
+  // Whoever turns sharing on again is asked again.
+  assert.deepEqual(
+    [...f.kv.keys()].filter((key) => key.startsWith('returns:')),
+    [],
+  )
+})
+
+test('a server that hangs holds up no change of the settings for another Space', async (t) => {
+  for (const work of ['change', 'message'])
+    await t.test(`while a ${work} waits`, async (t) => {
+      const f = await twoSpaces(t)
+      const waiting = work === 'change' ? f.change() : f.turn(f.thread('right', 'two'))
+      await f.asked
+      assert.ok(await soon(f.changeLeft(), 'The filter'))
+      assert.equal(f.kv.get('share:one').policy['local-path'], 'redact')
+      f.answer()
+      await waiting
+    })
+})
+
+test('a Space whose server hangs can be disconnected, and the other goes on', async (t) => {
+  const f = await twoSpaces(t)
+  const waiting = f.change()
+  await f.asked
+  const gone = f.rpc.disconnect(f.right, ctx)
+  assert.equal(await soon(gone, 'Disconnect'), true)
+  await soon(f.turn(f.thread('to the left', 'one')), 'The message')
+  assert.deepEqual(f.sent, [[a.space, 'to the left']])
+  assert.equal(f.kv.has('share:two'), false)
+  f.answer()
+  assert.equal(await waiting, false)
+  assert.equal(f.kv.has('share:two'), false)
+})
+
+// What the order is for.
+test('messages to one Space go out in order and once, however late its server answers', async (t) => {
+  const f = await twoSpaces(t, 'write')
+  const [first, second] = ['first', 'second'].map((id) => f.thread(id, 'two'))
+  const waiting = [f.turn(first)]
+  await f.asked
+  waiting.push(f.turn(second), f.idle(first))
+  f.answer()
+  await Promise.all(waiting)
+  assert.deepEqual(f.sent, [
+    [b.space, 'first'],
+    [b.space, 'second'],
+  ])
+})
+
+test('two accounts in one Space take turns there', async () => {
+  const other = { ...b, space: a.space }
+  const f = fixture([a, other])
+  const { spaces } = await f.state()
+  assert.equal(spaces.length, 2)
+  let open = 0
+  let most = 0
+  f.hooks.server = async () => {
+    most = Math.max(most, ++open)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  f.hooks.close = () => open--
+  await Promise.all(
+    spaces.map(({ target }) =>
+      f.rpc.syncMirror(
+        { binding: target, id: 'missing', projectId: 'one', upgrade: false },
+        ctx,
+      ),
+    ),
+  )
+  assert.deepEqual([most, open], [1, 0])
+})
+
+test('Stop sharing during a write says what became of it, and nothing follows', async (t) => {
+  const states = (f) =>
+    f.kv.get('publication:receipts:v1').map(({ state, reason }) => [state, reason])
+  for (const [at, sent, receipt] of [
+    // The check right before the write says no.
+    ['write', [], ['skipped', 'sharing-stopped']],
+    // Nobody can call back what is on its way.
+    ['sending', [[b.space, 'first']], ['published', undefined]],
+  ])
+    await t.test(at, async (t) => {
+      const f = await twoSpaces(t, at)
+      const [first, second] = ['first', 'second'].map((id) => f.thread(id, 'two'))
+      const waiting = f.turn(first)
+      await f.asked
+      f.start(second)
+      const stop = { projectId: 'two', sectionId: f.sections.two }
+      assert.equal(await soon(f.rpc.stop(stop, ctx), 'Stop sharing'), true)
+      assert.deepEqual(states(f), [['unconfirmed', undefined]])
+      f.answer()
+      await Promise.all([waiting, f.idle(second)])
+      assert.deepEqual(f.sent, sent)
+      // The second was only being answered.
+      assert.deepEqual(
+        states(f).toSorted(),
+        [receipt, ['skipped', 'sharing-stopped']].toSorted(),
+      )
+      await f.turn(f.thread('to the left', 'one'))
+      assert.deepEqual(f.sent, [...sent, [a.space, 'to the left']])
+    })
+})
+
+test('one account in two Spaces waits, pauses and stops in each by itself', async (t) => {
+  const f = await twoSpaces(t, 'open', { ...b, identifier: a.identifier })
+  assert.equal(f.left.did, f.right.did)
+  const waiting = f.turn(f.thread('to the right', 'two'))
+  await f.asked
+  await soon(f.turn(f.thread('to the left', 'one')), 'The message')
+  // What they confirm in one Space says nothing about the other.
+  f.hooks.returning = { state: 'hidden', id: 'first' }
+  const { started } = f.kv.get('share:two')
+  const confirm = f.rpc.confirm({ binding: f.left, returns: 'first' }, ctx)
+  assert.equal(await soon(confirm, 'The confirmation'), true)
+  assert.equal(f.kv.get('share:two').started, started)
+  const confirmed = [...f.kv.keys()].filter((key) => key.startsWith('returns:'))
+  assert.equal(confirmed.length, 1)
+  delete f.hooks.returning
+  const stop = { projectId: 'one', sectionId: f.sections.one }
+  assert.equal(await soon(f.rpc.stop(stop, ctx), 'Stop sharing'), true)
+  assert.deepEqual([f.kv.has('share:one'), f.kv.has('share:two')], [false, true])
+  f.answer()
+  await waiting
+  await f.turn(f.thread('too late', 'one', null, f.sections.one))
+  assert.deepEqual(f.sent, [
+    [a.space, 'to the left'],
+    [b.space, 'to the right'],
+  ])
+})
+
+test('the messages of a thread stay in order, also if it moves to another Space in between', async (t) => {
+  for (const [at, arrives] of [
+    ['sending', true],
+    // It has left the section before anything was sent.
+    ['write', false],
+  ])
+    await t.test(at, async (t) => {
+      const f = await twoSpaces(t, at)
+      const scope = { projectId: 'one', sectionId: f.sections.one, anyProject: true }
+      assert.ok(
+        await f.rpc.scope({ ...f.accounts.left, ...scope, consent: true }, ctx),
+        'open to any project',
+      )
+      const moved = f.thread('moved', 'two')
+      const first = f.turn(moved)
+      await f.asked
+      moved.sectionId = f.sections.one
+      const second = f.turn(moved)
+      // Another thread there waits for neither.
+      await soon(f.turn(f.thread('to the left', 'one')), 'The message')
+      assert.deepEqual(f.sent, [[a.space, 'to the left']])
+      f.answer()
+      await Promise.all([first, second])
+      assert.deepEqual(f.sent, [
+        [a.space, 'to the left'],
+        ...(arrives ? [[b.space, 'moved']] : []),
+        [a.space, 'moved'],
+      ])
+    })
+})
+
+// Whoever stops doesn't wait for a server any more, so its answer can come after that.
+// What somebody can change in the settings of the Space on the right.
+const consent = true
+const settings = {
+  filter: (f) => f.change(),
+  scope: (f) =>
+    f.rpc.scope(
+      {
+        ...{ ...f.accounts.right, projectId: 'two', sectionId: f.sections.two },
+        ...{ anyProject: true, consent },
+      },
+      ctx,
+    ),
+  readers: (f) => {
+    f.hooks.roster = [{ did: 'did:web:new.invalid', read: true, write: false }]
+    const { sectionId, started } = f.kv.get('share:two')
+    return f.rpc.confirmReaders(
+      {
+        binding: f.right,
+        readers: [b.identifier, 'did:web:new.invalid'],
+        projects: [{ projectId: 'two', sectionId, started }],
+      },
+      ctx,
+    )
+  },
+  agree: (f) => {
+    f.hooks.agreement = 'needed'
+    return f.rpc.agree({ binding: f.right, agrees: terms }, ctx)
+  },
+  confirm: (f) => {
+    f.hooks.returning = { state: 'hidden', id: 'first' }
+    return f.rpc.confirm({ binding: f.right, returns: 'first' }, ctx)
+  },
+  lookups: (f) =>
+    f.rpc.lookups(
+      { on: true, projectId: 'two', target: f.right, writers: [b.identifier], consent },
+      ctx,
+    ),
+  // Stopped before there is anything to delete.
+  enable: (f) => {
+    f.hooks.agreement = 'needed'
+    return f.rpc.enable(
+      { projectId: 'three', ...f.accounts.right, consent, agrees: terms },
+      ctx,
+    )
+  },
+}
+
+test('nothing is saved or written once sharing has stopped, whatever was waiting', async (t) => {
+  const notSaved = {
+    readers: ({ saved, id }) => assert.deepEqual([saved, id], [[], undefined]),
+    agree: (answer) => assert.equal(answer, 'unsaved'),
+  }
+  for (const [name, change] of Object.entries(settings))
+    for (const at of ['open', 'asking']) {
+      // These ask nothing more once they are connected.
+      if (at === 'asking' && ['filter', 'scope', 'lookups'].includes(name)) continue
+      await t.test(`${name}, while the server hangs at ${at}`, async (t) => {
+        const f = await twoSpaces(t, at)
+        const waiting = change(f)
+        await f.asked
+        const projectId = name === 'enable' ? 'three' : 'two'
+        const stop =
+          name === 'lookups'
+            ? f.rpc.lookups({ on: false, projectId }, ctx)
+            : f.rpc.stop(
+                { projectId, sectionId: f.kv.get('share:' + projectId)?.sectionId },
+                ctx,
+              )
+        assert.equal(await soon(stop, 'Stopping'), true)
+        f.answer()
+        const answer = await soon(waiting, 'The change')
+        ;(notSaved[name] ?? ((answer) => assert.equal(answer, false)))(answer)
+        const left = [...f.kv.keys()].filter((key) => /^(share|returns|lookup):/.test(key))
+        assert.deepEqual(
+          left,
+          name === 'lookups'
+            ? ['share:two', 'share:one']
+            : [...(name === 'enable' ? ['share:two'] : []), 'share:one'],
+        )
+        assert.deepEqual(
+          [f.hooks.agreed ?? [], f.hooks.tried ?? false, f.sent],
+          [[], false, []],
+        )
+      })
+    }
+})
+
+test('sharing can be turned on again right after it was stopped', async (t) => {
+  const f = await twoSpaces(t)
+  const stopping = f.rpc.stop({ projectId: 'one', sectionId: f.sections.one }, ctx)
+  const again = f.enable('one', f.accounts.left)
+  assert.equal(await stopping, true)
+  const id = await again
+  assert.equal(f.kv.get('share:one').sectionId, id)
+  assert.notEqual(id, f.sections.one)
+})
+
+test('nobody agrees in a Space for a project that another window has turned on elsewhere', async (t) => {
+  const f = await twoSpaces(t, 'asking')
+  const turnOn = (account) =>
+    f.rpc.enable({ projectId: 'three', ...account, consent: true, agrees: terms }, ctx)
+  f.hooks.agreement = 'needed'
+  const waiting = turnOn(f.accounts.right)
+  await f.asked
+  assert.ok(await soon(turnOn(f.accounts.left), 'Turning on'))
+  f.hooks.agreement = 'needed'
+  f.answer()
+  assert.equal(await waiting, false)
+  assert.deepEqual(f.hooks.agreed, [a.space])
+  assert.equal(f.kv.get('share:three').space, a.space)
+})
+
+test('the window that turned sharing on first decides where a project shares', async (t) => {
+  const f = await twoSpaces(t)
+  const waiting = f.enable('three', f.accounts.right)
+  await f.asked
+  const id = await soon(f.enable('three', f.accounts.left), 'Turning on')
+  f.answer()
+  assert.equal(await waiting, false)
+  const { space, sectionId } = f.kv.get('share:three')
+  assert.deepEqual([space, sectionId], [a.space, id])
+})
+
+test('a panel that shows an old section hears so without waiting for the server', async (t) => {
+  const f = await twoSpaces(t)
+  void f.turn(f.thread('to the right', 'two'))
+  await f.asked
+  const old = { ...f.accounts.right, projectId: 'two', sectionId: 'old' }
+  const change = f.rpc.scope({ ...old, anyProject: true, consent: true }, ctx)
+  assert.equal(await soon(change, 'The scope'), false)
+})
+
+test('the minute check leaves out only the Space whose server hangs', async (t) => {
+  const f = fixture([b, a])
+  const spaces = (await f.state()).spaces
+  const ref = { rkey: 'thread', collection: 'at.droidspace.project.thread' }
+  const repos = [a.identifier, b.identifier]
+  f.hooks.records = repos.map((repo) => ({ ...ref, repo, value: { title: 'Example' } }))
+  for (const [i, { target: binding }] of spaces.entries()) {
+    const watch = { projectId: 'garden', repo: repos[i], rkey: ref.rkey, title: 'Example' }
+    assert.ok(await f.rpc.mirror({ ...watch, binding, consent: true, watch: true }, ctx))
+  }
+  let never = Promise.withResolvers()
+  let asked = []
+  f.hooks.server = (space, step) => {
+    if (step !== 'open') return
+    asked.push(space)
+    if (space === b.space) return never.promise
+  }
+  f.hooks.read = []
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const turns = async (ready) => {
+    for (let i = 0; i < 1000 && !ready(); i++) await new Promise(setImmediate)
+    assert.ok(ready())
+  }
+  // bb starts the next one only once this one has ended.
+  const minute = async (reads) => {
+    const check = f.sweep()
+    // Reported later, once it has failed.
+    check.catch(() => {})
+    await turns(() => f.hooks.read.length === reads)
+    t.mock.timers.tick(30000)
+    await check
+  }
+  await minute(1)
+  await minute(2)
+  assert.deepEqual(asked, [b.space, a.space, a.space])
+  assert.deepEqual(f.hooks.read, [a.profile, a.profile])
+  const ended = never
+  never = Promise.withResolvers()
+  never.resolve()
+  ended.reject(Error('Timed out'))
+  for (let i = 0; i < 100; i++) await new Promise(setImmediate)
+  assert.equal(asked.length, 3, 'no second check of it has waited')
+  // Its error is reported once, and it takes part again.
+  asked = []
+  await assert.rejects(minute(4), /Could not refresh/)
+  assert.deepEqual(asked, [b.space, a.space])
+  await minute(6)
+})
+
+// What is read of a large Space stays in memory, and the check of its members already loads the
+// owner's part. The other half of this is in line.test.mjs.
+for (const [name, read] of [
+  ['the panel', (f) => f.state()],
+  ['the minute check', (f) => f.sweep()],
+])
+  test(`${name} reads one large Space at a time from its first step, and none that hangs keeps its place`, async (t) => {
+    const spaces = ['one', 'two', 'three'].map(config)
+    const f = fixture(spaces)
+    const theirs = { repo: 'did:web:kim.invalid', rkey: 'thread' }
+    const collection = 'at.droidspace.project.thread'
+    f.hooks.records = [{ ...theirs, collection, value: { title: 'Example' } }]
+    const watch = { ...theirs, projectId: 'garden', title: 'Example', watch: true }
+    for (const { target: binding } of (await f.state()).spaces)
+      assert.ok(await f.rpc.mirror({ ...watch, binding, consent: true }, ctx))
+    const [hangs] = spaces
+    const never = Promise.withResolvers()
+    t.after(() => never.resolve())
+    const steps = []
+    const work = async (space) => {
+      for (let i = 0; i < 50; i++) {
+        const from = performance.now()
+        while (performance.now() - from < 2);
+        steps.push(space)
+        if (due()) await turn()
+      }
+    }
+    f.hooks.members = work
+    f.hooks.history = async (space) => {
+      await work(space)
+      if (space === hangs.space) await never.promise
+      await work(space)
+    }
+    const waiting = read(f)
+    const others = spaces.slice(1).map(({ space }) => space)
+    const done = (space) => steps.filter((step) => step === space).length === 150
+    for (let i = 0; i < 2000 && !others.every(done); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.ok(others.every(done), 'The others wait for the one that hangs')
+    const order = steps.filter((space, i) => space !== steps[i - 1])
+    assert.deepEqual(order, [hangs.space, ...others], 'two were read at the same time')
+    never.resolve()
+    await waiting
+  })
+
+test('a Space that was disconnected while its read was in line is not read', async (t) => {
+  const f = fixture([a, b])
+  const never = Promise.withResolvers()
+  t.after(() => never.resolve())
+  const [first, asked] = [Promise.withResolvers(), []]
+  f.hooks.members = (space) => {
+    asked.push(space)
+    first.resolve()
+    return never.promise
+  }
+  const waiting = f.state()
+  await first.promise
+  assert.deepEqual(asked, [a.space], 'the other one is in line')
+  await f.settings.experimental_set({ connection: JSON.stringify([a]) })
+  never.resolve()
+  await waiting
+  assert.ok(!asked.includes(b.space))
+})
+
+test('a small Space is not behind a large one, and one that has grown gets in line', async () => {
+  const spaces = ['large', 'small', 'grown'].map(config)
+  const f = fixture(spaces)
+  await f.state()
+  const { cache } = f.hooks
+  for (const [i, bytes] of [40e6, 1e6, 1e6].entries()) {
+    const { identifier, space } = spaces[i]
+    const repos = new Map([[identifier, { bytes }]])
+    cache.set(cacheKey(identifier, space), { repos }, new Set(), cache.generation())
+  }
+  const steps = []
+  const took = { large: 500, small: 10, grown: 500 }
+  f.hooks.history = async (space) => {
+    const name = space.split('/').at(-1)
+    for (let i = 0; i < took[name]; i++) {
+      const from = performance.now()
+      while (performance.now() - from < 2);
+      steps.push(name)
+      if (due()) await turn()
+    }
+  }
+  await f.state()
+  const end = (name) => steps.lastIndexOf(name)
+  assert.ok(end('small') < end('large') / 4, 'the small one waited')
+  // From then on it no longer alternates with the large one.
+  const own = steps.flatMap((step, i) => (step === 'grown' ? [i] : []))
+  assert.ok(own.at(-100) > end('large'), 'both were read at the same time')
+})
+
+test('bb names whose sign-in may manage members, without asking the Space', async () => {
+  const f = fixture([{ ...a, manage: true }, b])
+  const { spaces } = contract.sharing.output.parse(await f.rpc.sharing(null, ctx))
+  assert.deepEqual(
+    spaces.map(({ target, manage }) => [target.space, manage]),
+    [
+      [a.space, true],
+      [b.space, undefined],
+    ],
+  )
+})
+
+test('what is turned on is still listed if bb can’t read which Spaces there are', async (t) => {
+  const f = await twoSpaces(t)
+  t.mock.method(f.settings, 'get', async () => {
+    throw Error()
+  })
+  const { groups, spaces } = await f.rpc.sharing(null, ctx)
+  assert.equal(groups.length, 2)
+  assert.equal(spaces, undefined)
+})
+
+test('the panel can ask for one Space, and bb says itself which there are', async (t) => {
+  const f = await twoSpaces(t)
+  const { spaces, groups } = contract.sharing.output.parse(await f.rpc.sharing(null, ctx))
+  assert.deepEqual(
+    spaces.map(({ target }) => target),
+    [f.right, f.left],
+  )
+  assert.equal(groups.length, 2)
+  const one = ({ connectionId }) =>
+    f.rpc.state(contract.state.input.parse({ connectionId }), ctx)
+  const waiting = one(f.right)
+  await f.asked
+  const left = await soon(one(f.left), 'The panel')
+  assert.deepEqual([left.status, left.target], ['connected', f.left])
+  assert.equal(left.spaces, undefined)
+  // One that is no longer connected, and somebody who isn't a person's page.
+  const gone = await one({ connectionId: 'gone' })
+  assert.deepEqual(
+    [gone.status, gone.account, gone.target],
+    ['unavailable', null, undefined],
+  )
+  const other = { ...ctx, experimental_caller: { kind: 'plugin', pluginId: 'other' } }
+  assert.equal((await f.rpc.sharing(null, other)).spaces, undefined)
+  assert.equal(
+    (await f.rpc.state({ connectionId: f.left.connectionId }, other)).account,
+    null,
+  )
+  f.answer()
+  assert.equal((await waiting).status, 'connected')
+})
+
+// What a person sees who disconnects or adds a Space while an agent answers elsewhere.
+// `during` is that change, and each of these puts it at another moment of the message.
+const moments = {
+  'is being answered': async (f, t, during) => {
+    await f.start(t)
+    await settled()
+    await during()
+    await f.idle(t)
+  },
+  'was just begun': async (f, t, during) => {
+    const begun = f.start(t)
+    const done = during()
+    await begun
+    await done
+    await f.idle(t)
+  },
+  'is being sent': async (f, t, during) => {
+    await f.start(t)
+    let done = false
+    f.hooks.server = async (space, step) => {
+      if (done || step !== 'write') return
+      done = true
+      await during()
+    }
+    await f.idle(t)
+    delete f.hooks.server
+  },
+  // Whether it may be shared at all.
+  'is asked about': async (f, t, during) => {
+    let done = false
+    f.hooks.server = async (space, step) => {
+      if (done || step !== 'asking') return
+      done = true
+      await during()
+    }
+    await f.start(t)
+    await settled()
+    delete f.hooks.server
+    assert.ok(done)
+    await f.idle(t)
+  },
+  'begins meanwhile': async (f, t, during) => {
+    const done = during()
+    await f.start(t)
+    await done
+    await f.idle(t)
+  },
+}
+async function settled() {
+  for (let i = 0; i < 30; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+const connect = (f, ...configs) =>
+  f.settings.experimental_set({ connection: JSON.stringify(configs) })
+const told = async (f, thread) =>
+  (await f.rpc.unshared({ threadId: thread.id, texts: false }, ctx)).rows.map((row) => [
+    row.reason,
+    row.count,
+  ])
+const c = config('gamma')
+// The same account in the same Space, with another sign-in.
+const again = { ...b, profile: 'another' }
+// Another account in the Space on the right.
+const second = { ...b, identifier: 'did:web:second.invalid', profile: 'private-second' }
+
+for (const [when, message] of Object.entries(moments)) {
+  for (const [what, change] of [
+    ['disconnecting another Space', (f) => f.rpc.disconnect(f.right, ctx)],
+    ['adding a Space', (f) => connect(f, b, a, c)],
+    [
+      'disconnecting one and adding another',
+      async (f) => {
+        await f.rpc.disconnect(f.right, ctx)
+        await connect(f, a, c)
+      },
+    ],
+    [
+      'a change that can’t be saved',
+      async (f) => {
+        const save = f.settings.experimental_set
+        f.settings.experimental_set = async () => {
+          throw Error('The disk is full')
+        }
+        assert.equal(await f.rpc.disconnect(f.right, ctx), false)
+        f.settings.experimental_set = save
+      },
+    ],
+  ])
+    test(`a message that ${when} is shared in spite of ${what}`, async (t) => {
+      const f = await twoSpaces(t, 'none')
+      // As in sections from before connections had an ID.
+      if (when === 'is being answered') delete f.kv.get('share:one').connectionId
+      const left = f.thread('to the left', 'one')
+      await message(f, left, () => change(f))
+      assert.deepEqual(f.sent, [[a.space, 'to the left']])
+      assert.deepEqual(await told(f, left), [])
+      // The next one too, and what Settings say about the last one is still there.
+      await f.turn(f.thread('next', 'one'))
+      assert.equal(f.sent.length, 2)
+      const [group] = (await f.rpc.sharing(null, ctx)).groups.filter(
+        (g) => g.space === a.space,
+      )
+      assert.match(group.note, /^Last exchange published\./)
+    })
+
+  for (const [what, end, reason] of [
+    ['its Space is disconnected', (f) => f.rpc.disconnect(f.right, ctx), 'disconnected'],
+    [
+      'its Space is disconnected and added again',
+      async (f) => {
+        await f.rpc.disconnect(f.right, ctx)
+        await connect(f, a, b)
+      },
+      'disconnected',
+    ],
+    [
+      'its Space is added again with another sign-in',
+      async (f) => {
+        await connect(f, a)
+        await connect(f, a, again)
+      },
+      'disconnected',
+    ],
+    ['its sign-in is replaced at once', (f) => connect(f, a, again), 'disconnected'],
+    ['sharing is stopped', (f) => f.stop(), 'sharing-stopped'],
+    [
+      'sharing is stopped and turned on again',
+      async (f) => {
+        await f.stop()
+        // Not waited for here, because the message may have the Space's turn.
+        f.enabled = f.enable('two', f.accounts.right)
+      },
+      'sharing-stopped',
+    ],
+    [
+      'the settings can’t be read',
+      async (f) => {
+        await f.settings.experimental_set({ connection: 'nothing' })
+        await connect(f, a, b)
+      },
+      'access',
+    ],
+    [
+      'only the rights of its sign-in change',
+      (f) => connect(f, a, { ...b, manage: true }),
+      'access',
+    ],
+  ])
+    for (const old of [false, true])
+      test(`a message that ${when} stays here if ${what}${old ? ', in an old section' : ''}`, async (t) => {
+        const f = await twoSpaces(t, 'none')
+        f.stop = () => f.rpc.stop({ projectId: 'two', sectionId: f.sections.two }, ctx)
+        if (old) delete f.kv.get('share:two').connectionId
+        const right = f.thread('to the right', 'two')
+        await message(f, right, () => end(f))
+        if (f.enabled) assert.ok(await f.enabled)
+        await settled()
+        assert.deepEqual(f.sent, [])
+        assert.deepEqual(await told(f, right), [[reason, 1]])
+        // Nothing sends it later.
+        await f.idle(right)
+        assert.deepEqual(f.sent, [])
+        assert.equal((await told(f, right)).length, 1)
+      })
+}
+
+test('a message that bb reports twice keeps what it had when it began', async (t) => {
+  for (const [end, reason] of [
+    [(f) => f.rpc.disconnect(f.right, ctx), 'disconnected'],
+    [
+      (f) => f.rpc.stop({ projectId: 'two', sectionId: f.sections.two }, ctx),
+      'sharing-stopped',
+    ],
+  ]) {
+    const f = await twoSpaces(t, 'none')
+    const [left, right] = [f.thread('left', 'one'), f.thread('right', 'two')]
+    await Promise.all([f.start(left), f.start(right)])
+    await settled()
+    await end(f)
+    f.start(left)
+    f.start(right)
+    await settled()
+    await Promise.all([f.idle(left), f.idle(right)])
+    assert.deepEqual(f.sent, [[a.space, 'left']])
+    assert.deepEqual(await told(f, right), [[reason, 1]])
+  }
+})
+
+test('of two accounts in one Space, only the one that is disconnected stops', async (t) => {
+  for (const [end, sent] of [
+    [(f) => f.rpc.disconnect(f.left, ctx), ['two']],
+    [(f) => f.rpc.disconnect(f.right, ctx), ['one']],
+  ]) {
+    const f = fixture([a, { ...second, space: a.space }])
+    const [left, right] = (await f.state()).spaces
+    Object.assign(f, { left: left.target, right: right.target })
+    assert.ok(await f.enable('one', left.account))
+    assert.ok(await f.enable('two', right.account))
+    const rows = ['one', 'two'].map((id) => f.thread(id, id))
+    rows.map(f.start)
+    await settled()
+    assert.equal(await end(f), true)
+    await Promise.all(rows.map(f.idle))
+    assert.deepEqual(
+      f.sent,
+      sent.map((id) => [a.space, id]),
+    )
+    for (const row of rows)
+      assert.deepEqual(
+        await told(f, row),
+        sent.includes(row.id) ? [] : [['disconnected', 1]],
+      )
+  }
+})
+
+test('what a person asked of another Space goes on while one is disconnected', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const during = (space, step) => {
+    let done = false
+    f.hooks.server = async (at, what) => {
+      if (done || at !== space || what !== step) return
+      done = true
+      await f.rpc.disconnect(f.right, ctx)
+      await connect(f, a, b)
+    }
+  }
+  f.hooks.agreement = 'needed'
+  during(a.space, 'asking')
+  assert.equal(await f.rpc.agree({ binding: f.left, agrees: terms }, ctx), 'agreed')
+  f.hooks.returning = { state: 'hidden', id: 'first' }
+  f.hooks.confirmed = true
+  during(a.space, 'asking')
+  assert.equal(await f.rpc.confirm({ binding: f.left, returns: 'first' }, ctx), true)
+  during(a.space, 'open')
+  assert.ok(await f.changeLeft())
+  during(a.space, 'open')
+  assert.ok(await f.enable('three', f.accounts.left))
+  // Of the Space itself, nothing is saved.
+  for (const step of ['open', 'asking']) {
+    f.hooks.agreement = 'needed'
+    assert.ok(await f.enable('two', f.accounts.right).then(() => true))
+    during(b.space, step)
+    assert.equal(await f.rpc.agree({ binding: f.right, agrees: terms }, ctx), 'unsaved')
+  }
+})
+
+test('a disconnect sends no notice that sharing was turned off', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const right = f.thread('right', 'two')
+  await f.turn(right)
+  f.start(right)
+  await settled()
+  await f.rpc.disconnect(f.right, ctx)
+  await f.idle(right)
+  assert.deepEqual((await f.rpc.sharing(null, ctx)).ended, [])
+})
+
+test('sharing that can’t be forgotten after a disconnect stays refused until it can', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const { delete: remove } = f.kv
+  f.kv.delete = function (id) {
+    if (id === 'share:two') throw Error('The disk is full')
+    return remove.call(this, id)
+  }
+  await connect(f, a)
+  await connect(f, a, b)
+  await settled()
+  // Its old section is still stored, and must not be used again.
+  assert.ok(f.kv.has('share:two'))
+  await f.turn(f.thread('right', 'two'))
+  await f.turn(f.thread('left', 'one'))
+  assert.deepEqual(f.sent, [[a.space, 'left']])
+  f.kv.delete = remove
+  await connect(f, b, a)
+  await settled()
+  assert.equal(f.kv.has('share:two'), false)
+  assert.ok(await f.enable('two', f.accounts.right))
+  await f.turn(f.thread('again', 'two'))
+  assert.equal(f.sent.length, 2)
+})
+
+// The store can't delete what was turned on in the Space on the right. `heal` repairs it.
+async function forgetful(t) {
+  const f = await twoSpaces(t, 'none')
+  f.kv.set('lookup:two', { projectId: 'two', ...f.right, id: 'old', since: 1 })
+  const { delete: remove } = f.kv
+  f.kv.delete = function (id) {
+    if (/^(share|lookup):two$/.test(id)) throw Error('The disk is full')
+    return remove.call(this, id)
+  }
+  return Object.assign(f, { heal: () => (f.kv.delete = remove) })
+}
+const restarted = async (f, ...configs) => {
+  const next = fixture(configs, undefined, false, undefined, undefined, f)
+  await settled()
+  return next
+}
+// Nothing goes to the Space on the right for what was turned on before it was disconnected.
+async function nothingCounts(f) {
+  await f.turn(f.thread('to the right', 'two', null, f.kv.get('share:two')?.sectionId))
+  assert.deepEqual(f.sent, [])
+  const lookup = await f.tools.droidspace_evidence.execute(
+    { question: 'pump' },
+    { threadId: 'to the right', projectId: 'two', signal: new AbortController().signal },
+  )
+  assert.equal(f.hooks.read, undefined, JSON.stringify(lookup))
+}
+for (const [name, steps] of Object.entries({
+  'a restart before the Space is back, and the store still fails': async (f) => {
+    await connect(f, a)
+    await settled()
+    const next = await restarted(f, a)
+    await connect(next, a, b)
+    return next
+  },
+  'a restart after which the store works, and a change while bb is off': async (f) => {
+    await connect(f, a)
+    await settled()
+    f.heal()
+    await restarted(f, a)
+    return restarted(f, a, b)
+  },
+  'a restart with a store that works again a minute later': async (f) => {
+    await connect(f, a)
+    await settled()
+    const next = await restarted(f, a)
+    f.heal()
+    await next.sweep()
+    return restarted(f, a, b)
+  },
+  'a restart after the Space is back, a minute after the store works again': async (f) => {
+    await connect(f, a)
+    await connect(f, a, b)
+    await settled()
+    f.heal()
+    await f.sweep()
+    return restarted(f, a, b)
+  },
+}))
+  test('what couldn’t be forgotten doesn’t count again after ' + name, async (t) => {
+    const f = await forgetful(t)
+    const next = await steps(f)
+    await nothingCounts(next)
+    f.heal()
+    await next.sweep()
+    await settled()
+    assert.deepEqual(
+      [...f.kv.keys()].filter((key) => /^(share|lookup):/.test(key)),
+      ['share:one'],
+    )
+    // And it can be turned on anew.
+    const account = (await next.state()).spaces.find((s) => s.target.space === b.space)
+    assert.ok(await next.enable('two', account.account))
+    await next.turn(next.thread('anew', 'two'))
+    assert.deepEqual(next.sent, [[b.space, 'anew']])
+  })
+
+// What is stored as turned on, by the project.
+const stored = (f) => [...f.kv.keys()].filter((key) => /^(share|lookup):/.test(key)).sort()
+for (const [name, setting] of Object.entries({
+  'fails to load': () => ({ fails: true, connection: JSON.stringify([a, b]) }),
+  'isn’t valid JSON': () => ({ connection: '[{' }),
+}))
+  test(`a list of connections that ${name} deletes nothing that was turned on`, async (t) => {
+    const f = await twoSpaces(t, 'none')
+    f.kv.set('lookup:two', { projectId: 'two', ...f.right, id: 'on', since: 1 })
+    const before = stored(f)
+    assert.deepEqual(before, ['lookup:two', 'share:one', 'share:two'])
+    const next = fixture(setting(), undefined, false, undefined, undefined, f)
+    await settled()
+    assert.deepEqual(stored(next), before)
+    await next.sweep()
+    await settled()
+    assert.deepEqual(stored(next), before)
+    // Once it can be read again, sharing goes on.
+    const well = await restarted(f, a, b)
+    await well.turn(well.thread('later', 'two'))
+    assert.deepEqual(well.sent, [[b.space, 'later']])
+  })
+
+for (const connection of [undefined, ''])
+  test(`a start with ${connection === '' ? 'an empty' : 'no'} setting forgets what the store kept`, async (t) => {
+    const f = fixture([b])
+    const { account } = await f.state()
+    const section = await f.enable('two', account)
+    const { delete: remove } = f.kv
+    f.kv.delete = () => {
+      throw Error('The disk is full')
+    }
+    await connect(f)
+    await settled()
+    assert.deepEqual(stored(f), ['share:two'])
+    f.kv.delete = remove
+    const next = fixture({ connection }, undefined, false, undefined, undefined, f)
+    await settled()
+    assert.deepEqual(stored(next), [])
+    // The connection comes back while bb is off.
+    const back = await restarted(f, b)
+    await back.turn(back.thread('back', 'two', null, section))
+    assert.deepEqual(back.sent, [])
+  })
+
+test('one row that the store can’t delete keeps no other', async (t) => {
+  for (const kind of ['share', 'lookup']) {
+    const f = await twoSpaces(t, 'none')
+    for (const id of ['one', 'two'])
+      f.kv.set('lookup:' + id, {
+        ...{ projectId: id, ...f[id === 'one' ? 'left' : 'right'] },
+        ...{ id: 'on', since: 1 },
+      })
+    const { delete: remove } = f.kv
+    // Whichever comes first.
+    const stuck = stored(f).find((key) => key.startsWith(kind))
+    f.kv.delete = function (id) {
+      if (id === stuck) throw Error('The disk is full')
+      return remove.call(this, id)
+    }
+    await connect(f)
+    await settled()
+    assert.deepEqual(stored(f), [stuck])
+    f.kv.delete = remove
+    await f.sweep()
+    await settled()
+    assert.deepEqual(stored(f), [])
+  }
+})
+
+test('while the store still fails, panels keep what somebody types, and other Spaces share', async (t) => {
+  const f = await forgetful(t)
+  await connect(f, a)
+  await connect(f, a, b)
+  await settled()
+  f.published.length = 0
+  await f.sweep()
+  assert.deepEqual(f.published, [])
+  await f.turn(f.thread('left', 'one'))
+  assert.deepEqual(f.sent, [[a.space, 'left']])
+  f.heal()
+  f.published.length = 0
+  await f.sweep()
+  // The second time once it can be used again.
+  assert.deepEqual(f.published, ['updated', 'updated'])
+  // And then there is nothing left to do.
+  f.published.length = 0
+  await f.sweep()
+  assert.deepEqual(f.published, [])
+})
+
+test('a thread still tells what stayed here before its Space was disconnected', async (t) => {
+  for (const [name, end] of Object.entries({
+    'by Disconnect': (f) => f.rpc.disconnect(f.right, ctx),
+    'in the settings': (f) => connect(f, a),
+  }))
+    await t.test(name, async (t) => {
+      const f = await twoSpaces(t, 'none')
+      const lost = f.thread('lost', 'two')
+      const [fine] = [f.thread('fine', 'two')]
+      await f.turn(fine)
+      f.hooks.reader = true
+      await f.turn(lost)
+      f.hooks.reader = false
+      const before = await told(f, lost)
+      assert.deepEqual(before, [['access', 1]])
+      await end(f)
+      await settled()
+      assert.deepEqual(await told(f, lost), before)
+      assert.deepEqual(await told(f, fine), [])
+      // Another Space's section is still on, and this is no notice.
+      const rows = [...f.kv.keys()].filter((key) => /^(stopped|ended):/.test(key))
+      assert.deepEqual(rows, ['stopped:' + f.kv.get(rows[0]).sectionId])
+    })
+})
+
+test('nothing is saved or written for a Space that was disconnected, also if it is back', async (t) => {
+  const message = (f) => f.turn(f.thread('to the right', 'two')).then(() => false)
+  for (const [name, change] of Object.entries({ ...settings, message }))
+    for (const at of ['open', 'asking'])
+      for (const waits of [false, true]) {
+        if (at === 'asking' && (waits || ['filter', 'scope', 'lookups'].includes(name)))
+          continue
+        const when = waits ? 'behind another one' : 'while the server hangs at ' + at
+        await t.test(`${name}, ${when}`, async (t) => {
+          const f = await twoSpaces(t, at)
+          const first = waits && f.turn(f.thread('first', 'two'))
+          const waiting = change(f)
+          await f.asked
+          await settled()
+          const { opened } = f.hooks
+          assert.equal(await soon(f.rpc.disconnect(f.right, ctx), 'Disconnect'), true)
+          await connect(f, a, b)
+          await settled()
+          f.answer()
+          const answer = await soon(waiting, name)
+          await first
+          if (name === 'readers') assert.equal(answer.id, undefined)
+          else if (name === 'agree') assert.equal(answer, 'unsaved')
+          else assert.equal(answer, false)
+          // Nobody asks the server for something that counts for nothing.
+          assert.equal(f.hooks.opened, opened)
+          assert.deepEqual(
+            [...f.kv.keys()].filter((key) => /^(share|returns|lookup):/.test(key)),
+            ['share:one'],
+          )
+          assert.deepEqual(
+            [f.hooks.agreed ?? [], f.hooks.tried ?? false, f.sent],
+            [[], false, []],
+          )
+        })
+      }
+})
+
+test('what Settings say about the last message stays when another Space goes', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  await f.turn(f.thread('left', 'one'))
+  await f.rpc.disconnect(f.right, ctx)
+  const [group] = (await f.rpc.sharing(null, ctx)).groups
+  assert.equal(group.note, 'Last exchange published.')
+})
+
+test('who begins to copy a conversation gets no copy once its Space was disconnected', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const [repo, rkey] = [a.identifier, 'remote']
+  f.hooks.records = [{ repo, rkey, collection: 'at.droidspace.project.thread' }]
+  f.hooks.history = async () => {
+    f.hooks.history = undefined
+    await f.rpc.disconnect(f.right, ctx)
+    await connect(f, a, b)
+  }
+  const copy = (binding) =>
+    f.rpc.mirror(
+      { binding, projectId: 'garden', repo, rkey, title: 'A title', consent: true },
+      ctx,
+    )
+  assert.equal(await copy(f.right), null)
+  assert.equal(f.threads.size, 0)
+  // Of another Space, it goes on.
+  const g = await twoSpaces(t, 'none')
+  g.hooks.records = [{ ...f.hooks.records[0], repo: b.identifier }]
+  g.hooks.history = async () => {
+    g.hooks.history = undefined
+    await g.rpc.disconnect(g.right, ctx)
+  }
+  const made = await g.rpc.mirror(
+    {
+      ...{ binding: g.left, projectId: 'garden', repo: b.identifier, rkey },
+      ...{ title: 'A title', consent: true },
+    },
+    ctx,
+  )
+  assert.equal(made?.created, true)
+})
+
+test('a Space that is disconnected while bb opens it is asked nothing more', async (t) => {
+  const f = await twoSpaces(t)
+  const asked = []
+  f.hooks.members = (space) => asked.push(space)
+  const waiting = f.turn(f.thread('to the right', 'two'))
+  await f.asked
+  assert.equal(await f.rpc.disconnect(f.right, ctx), true)
+  f.answer()
+  await waiting
+  assert.deepEqual(asked, [])
+  assert.deepEqual(f.sent, [])
+})
+
+test('a copy gets nothing new once its Space was disconnected, also if it is back', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const [repo, rkey] = [a.identifier, 'remote']
+  f.hooks.records = [{ repo, rkey, collection: 'at.droidspace.project.thread' }]
+  const what = { binding: f.right, projectId: 'garden' }
+  const { id } = await f.rpc.mirror(
+    { ...what, repo, rkey, title: 'A title', consent: true },
+    ctx,
+  )
+  const sync = () => f.rpc.syncMirror({ ...what, id }, ctx)
+  assert.notEqual(await sync(), 'unavailable')
+  f.hooks.history = async () => {
+    f.hooks.history = undefined
+    await f.rpc.disconnect(f.right, ctx)
+    await connect(f, a, b)
+  }
+  assert.equal(await sync(), 'unavailable')
+  assert.notEqual(await sync(), 'unavailable')
+})
+
+test('nothing begins in a Space while its disconnect is being saved', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const [saving, saved] = [Promise.withResolvers(), Promise.withResolvers()]
+  const save = f.settings.experimental_set
+  f.settings.experimental_set = async (value) => {
+    saving.resolve()
+    await saved.promise
+    return save(value)
+  }
+  const gone = f.rpc.disconnect(f.right, ctx)
+  await saving.promise
+  const { opened } = f.hooks
+  assert.equal(await f.enable('three', f.accounts.right), false)
+  assert.equal(await settings.agree(f), 'unsaved')
+  assert.equal(await settings.lookups(f), false)
+  assert.equal(f.hooks.opened, opened)
+  delete f.hooks.agreement
+  assert.ok(await f.enable('three', f.accounts.left))
+  saved.resolve()
+  assert.equal(await gone, true)
+})
+
+// A page asks something of a conversation, first for a preview and then with its approval.
+async function asking(t) {
+  const f = await twoSpaces(t, 'none')
+  f.hooks.publish = f.hooks.extra = true
+  f.hooks.projectState = (c) => {
+    const target = {
+      ...{ space: c.space, repo: c.identifier, rkey: 'example' },
+      collection: 'at.droidspace.project.thread',
+    }
+    const { space, ...record } = target
+    const value = {
+      ...{ $type: target.collection, title: 'Demo' },
+      createdAt: '2026-02-01T00:00:00.000Z',
+    }
+    return {
+      snapshot: { space, records: [{ ...record, value }] },
+      revisions: new Map([[identity(target), 'revision']]),
+    }
+  }
+  const to = 'did:web:reader.invalid'
+  f.hooks.roster = [{ did: to, read: true, write: false }]
+  delete f.hooks.extra
+  f.ask = ({ connectionId, space, did }, approval) => {
+    const target = { space, repo: did, rkey: 'example' }
+    return f.rpc.conversation(
+      {
+        binding: { connectionId, space, did },
+        request: {
+          ...{ action: 'ask', me: did, to, text: 'Why?', ...(approval && { approval }) },
+          target: { ...target, collection: 'at.droidspace.project.thread' },
+        },
+      },
+      ctx,
+    )
+  }
+  return f
+}
+test('a preview from before a disconnect counts for nothing, and for another Space it does', async (t) => {
+  const f = await asking(t)
+  const [left, right] = [await f.ask(f.left), await f.ask(f.right)]
+  assert.ok(left.approval && right.approval)
+  await f.rpc.disconnect(f.right, ctx)
+  await connect(f, a, b)
+  await settled()
+  assert.equal((await f.ask(f.left, left.approval)).published, true)
+  assert.notEqual((await f.ask(f.right, right.approval))?.published, true)
+})
+
+test('an answer that is being shared stops if its Space is disconnected', async (t) => {
+  for (const side of ['left', 'right']) {
+    const f = await asking(t)
+    const { approval } = await f.ask(f[side])
+    const look = f.hooks.projectState
+    let done = false
+    f.hooks.projectState = async (c) => {
+      if (!done) {
+        done = true
+        await f.rpc.disconnect(f.right, ctx)
+        await connect(f, a, b)
+      }
+      // The check right before the write gets the same.
+      f.hooks.projectState = look
+      return look(c)
+    }
+    const answer = await f.ask(f[side], approval)
+    assert.equal(answer?.published === true, side === 'left', side)
+  }
+})
+
+test('a disconnect that can’t be saved is not told as one', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const right = f.thread('to the right', 'two')
+  await f.start(right)
+  await settled()
+  f.settings.experimental_set = async () => {
+    throw Error('The disk is full')
+  }
+  assert.equal(await f.rpc.disconnect(f.right, ctx), false)
+  await f.idle(right)
+  assert.deepEqual(f.sent, [])
+  // Its section is off all the same, and the thread still says it.
+  assert.equal(f.kv.has('share:two'), false)
+  assert.deepEqual(await told(f, right), [['access', 1]])
+  assert.ok(await f.enable('two', f.accounts.right))
+})
+
+test('panels hear when a replaced sign-in can be asked again', async (t) => {
+  const f = await twoSpaces(t, 'none')
+  const lookups = { projectId: 'two', target: f.right, writers: [b.identifier] }
+  assert.ok(await f.rpc.lookups({ on: true, ...lookups, consent: true }, ctx))
+  const slow = Promise.withResolvers()
+  const { delete: remove } = f.kv
+  f.kv.delete = async function (id) {
+    if (id === 'lookup:two') await slow.promise
+    return remove.call(this, id)
+  }
+  await connect(f, a, again)
+  await settled()
+  const right = async () => (await f.state()).spaces[1].status
+  assert.equal(await right(), 'unavailable')
+  f.published.length = 0
+  slow.resolve()
+  await settled()
+  assert.deepEqual(f.published, ['updated'])
+  assert.equal(await right(), 'connected')
 })

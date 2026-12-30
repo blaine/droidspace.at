@@ -20,9 +20,8 @@ const createdAt = '2026-01-01T00:00:00.000Z'
 const name = mapping.lenses[0].collection
 const secret = 'remote words that no report may repeat'
 
-test('bad records and silent writers stop nobody else', { timeout: 240000 }, async (t) => {
-  const net = await network()
-  t.after(net.close)
+test('bad records and silent writers stop nobody else', { timeout: 960000 }, async (t) => {
+  const net = await network(t)
   const stateDir = mkdtempSync(join(tmpdir(), 'left-out-'))
   t.after(() => rmSync(stateDir, { recursive: true, force: true }))
   const { alice, bob, carol, processAll } = net

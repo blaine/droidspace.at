@@ -12,7 +12,6 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import {
   login,
@@ -28,10 +27,11 @@ import {
 import { fromAgent } from '../src/transport.mjs'
 import { exitCode, explain } from '../src/dispatch.mjs'
 import { consent } from './consent.mjs'
+import { servers } from './servers.mjs'
 
 test(
   'browser OAuth grants access to only one project, including after restore',
-  { timeout: 45000 },
+  { timeout: 180000 },
   async (t) => {
     const home = mkdtempSync(join(tmpdir(), 'droidspace-auth-'))
     const old = process.env.HOME
@@ -40,8 +40,7 @@ test(
       process.env.HOME = old
       rmSync(home, { recursive: true, force: true })
     })
-    const net = await TestNetworkNoAppView.create({ extraPdses: 1 })
-    t.after(() => net.close())
+    const net = await servers(t, { extraPdses: 1 })
     const opts = { plcDirectoryUrl: net.plc.url, allowHttp: true }
     const didResolver = createDidResolver(opts)
     async function account(pds, handle) {

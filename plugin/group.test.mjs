@@ -5,7 +5,9 @@ import { AgreementNeeded } from '../src/agreement.mjs'
 import { HiddenReturns } from '../src/coming-back.mjs'
 import { afterSending, NotApproved } from '../src/refusal.mjs'
 import { OwnerFull, SpaceStopped, WriterFull } from '../src/room.mjs'
+import { accountId, endings } from './ends.ts'
 import { groups } from './group.ts'
+import { skipNote, skipReasons } from './skip-reason.ts'
 
 // With the storage of another one, it is bb after a restart.
 function fixture(before) {
@@ -39,6 +41,7 @@ function fixture(before) {
     list: async (prefix) => [...data.keys()].filter((key) => key.startsWith(prefix)),
   }
   const hooks = {}
+  const ends = endings()
   const threads = {
     get: async () => thread,
     events: {
@@ -146,6 +149,8 @@ function fixture(before) {
       })
     },
     () => {},
+    undefined,
+    ends,
   )
   let scope
   function add(type, data = {}) {
@@ -155,6 +160,7 @@ function fixture(before) {
   }
   return {
     hooks,
+    ends,
     thread,
     sent,
     replies,
@@ -360,6 +366,28 @@ test('an idle without a completion cannot borrow one from later in the queue', a
   assert.deepEqual(f.sent, [])
 })
 
+test('the messages of a thread go out in order, although the first takes longer to read', async () => {
+  const f = fixture()
+  const gate = Promise.withResolvers()
+  f.hooks.message = () => {
+    delete f.hooks.message
+    return gate.promise
+  }
+  const writes = []
+  for (const text of ['One', 'Two']) {
+    f.request()
+    f.active()
+    await settle()
+    f.complete(text)
+    writes.push(f.idle())
+    await settle()
+  }
+  assert.deepEqual(f.sent, [])
+  gate.resolve()
+  await Promise.all(writes)
+  assert.deepEqual(f.sent, ['Prompt 1', 'Prompt 5'])
+})
+
 test('leaving and returning cannot renew consent for the same request', async () => {
   const f = fixture()
   f.account.writer = false
@@ -540,7 +568,7 @@ test('a message in a renamed section is skipped with a note, and sharing goes on
   assert.deepEqual(f.recent()[0], ['skipped', 'section-renamed'])
   assert.match(
     await f.note(),
-    /^Exchange skipped: the section was renamed\. It won’t be sent later/,
+    /^Exchange skipped: the section was renamed\. New exchanges .* The skipped exchange isn’t sent later\.$/,
   )
   await complete(f)
   // In one line, or they would push out what was shared.
@@ -573,7 +601,7 @@ test('a thread that shared says so when its section was deleted, and a private o
   assert.deepEqual(f.recent()[0], ['skipped', 'section-deleted'])
   assert.match(
     await f.note(),
-    /^Exchange skipped: the section was deleted\. It won’t be sent later/,
+    /^Exchange skipped: the section was deleted\. To share again, .* The skipped exchange isn’t sent later\.$/,
   )
   await complete(f)
   assert.equal(f.rows()[0].more, 1)
@@ -629,7 +657,7 @@ test('an automatic share never agrees for anybody, and nothing that was skipped 
   assert.equal(f.rows()[0].more, 1)
   assert.match(
     await f.note(),
-    /^Exchange skipped: you hadn’t agreed to what stays readable if you are removed or made a reader\. It isn’t sent later\.$/,
+    /^Exchange skipped: you hadn’t agreed to what stays readable if you are removed or made a reader\. The skipped exchange isn’t sent later\.$/,
   )
   // Somebody agrees elsewhere while the agent answers. The prompt was written before that.
   await complete(f, () => (f.hooks.needed = false))
@@ -760,7 +788,7 @@ test('nothing goes out by itself if it would make hidden records readable again'
   assert.deepEqual(f.recent()[0], skipped)
   assert.match(
     await f.note(),
-    /^Exchange skipped: what you shared here before is hidden, and sharing this would have made all of it readable again\. Confirm that first in Settings → Project sharing\. It isn’t sent later\.$/,
+    /^Exchange skipped: what you shared here before is hidden, and sharing this would have made all of it readable again\. Confirm that first in Settings → Project sharing\. The skipped exchange isn’t sent later\.$/,
   )
   const again = fixture(f)
   again.hooks.returning = hidden('first')
@@ -1062,7 +1090,7 @@ test('a text that was edited before the write never goes out', async () => {
 
 test('while the next message runs, everything that stops the one before it still does', async () => {
   const stops = {
-    stop: [(f) => f.stop(), 'access'],
+    stop: [(f) => f.stop(), 'sharing-stopped'],
     move: [(f) => (f.thread.sectionId = 'elsewhere'), 'thread-changed'],
     archive: [(f) => (f.thread.archivedAt = 1), 'thread-changed'],
     delete: [(f) => (f.thread.deletedAt = 1), 'thread-changed'],
@@ -1098,7 +1126,7 @@ test('while the next message runs, everything that stops the one before it still
 
 test('what stops an exchange after its receipt began and before the write leaves it skipped', async () => {
   for (const [name, stop, reason] of [
-    ['stop', (f) => void f.stop(), 'access'],
+    ['stop', (f) => void f.stop(), 'sharing-stopped'],
     ['rename', (f) => (f.hooks.sections = [{ id: 's', name: 'Other' }]), 'section-renamed'],
   ]) {
     const f = fixture()
@@ -1120,7 +1148,7 @@ test('stopping during the last question before the write still stops it', async 
   }
   await again(f)
   assert.deepEqual(f.sent, [])
-  assert.deepEqual(states(f), ['skipped: access'])
+  assert.deepEqual(states(f), ['skipped: sharing-stopped'])
 })
 
 test('an answer that belongs to a later message is never taken for this one', async () => {
@@ -1467,6 +1495,39 @@ test('what a thread tells survives a gap, a move and the end of sharing', async 
   assert.deepEqual(await f.sharing.unshared('other'), { automatic: false, rows: [] })
 })
 
+test('a thread also tells of what an older or a newer version stored without a reason it knows', async () => {
+  const f = fixture()
+  const left = async (message) => {
+    await again(f, message)
+    return f.rows()[0]
+  }
+  // As a version leaves it that didn't know the reason, once it has saved receipts itself.
+  const forgotten = await left({ text: 'Where is the valve?', mentions: [{}] })
+  delete forgotten.reason
+  await again(f)
+  const unknown = await left({ text: 'And the pump?', mentions: [{}] })
+  unknown.reason = 'from-a-later-version'
+  const known = await left({ text: 'And the hose?', mentions: [{}] })
+  assert.equal(known.reason, 'mention')
+
+  const { rows } = await f.sharing.unshared('t', true)
+  assert.deepEqual(
+    rows.map(({ reason, count, text }) => [reason, count, text]),
+    [
+      ['mention', 1, 'And the hose?'],
+      [undefined, 1, 'And the pump?'],
+      [undefined, 1, 'Where is the valve?'],
+    ],
+  )
+  // bb refuses the whole answer if a field in it is undefined.
+  for (const texts of [true, false]) {
+    const answer = await f.sharing.unshared('t', texts)
+    assert.deepEqual(answer, JSON.parse(JSON.stringify(answer)))
+  }
+  const listed = await f.sharing.list()
+  assert.deepEqual(listed, JSON.parse(JSON.stringify(listed)))
+})
+
 test('a message that no person wrote doesn’t replace what Settings say about one that is lost', async () => {
   const f = fixture()
   await again(f, { mentions: [{}] })
@@ -1518,7 +1579,200 @@ test('a message that is gone without an edit is a loss', async () => {
   assert.deepEqual(states(f), ['skipped: thread-changed'])
   assert.match(
     await f.note(),
-    /^Exchange skipped: the thread was moved, archived or changed/,
+    /^Exchange skipped: the thread was moved, archived or changed before the message could be shared\. The skipped exchange isn’t sent later\.$/,
   )
   assert.equal((await f.sharing.unshared('t')).rows.length, 1)
+})
+
+test('the note says that a message isn’t sent later, and the reason itself doesn’t', () => {
+  for (const text of Object.values(skipReasons)) assert.doesNotMatch(text, /sent later/)
+  for (const reason of [
+    ...['sharing-stopped', 'disconnected', 'thread-changed', 'section-renamed'],
+    ...['section-deleted', 'agreement', 'returning', 'readers'],
+  ]) {
+    assert.match(skipNote(reason), /[^.]\. The skipped exchange isn’t sent later\.$/)
+    assert.match(skipNote(reason, 2), /[^.]\. The skipped exchanges aren’t sent later\.$/)
+  }
+})
+
+test('a message says so if its thread was moved out before the answer was there', async () => {
+  const reasons = async (f) => (await f.sharing.unshared('t')).rows.map((r) => r.reason)
+  const f = fixture()
+  await begin(f)
+  f.complete()
+  f.thread.sectionId = 'elsewhere'
+  await f.idle()
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(await reasons(f), ['thread-changed'])
+  // Moving it back doesn't renew what it had, also if bb reports the same message twice.
+  for (const back of [true, false]) {
+    const g = fixture()
+    await begin(g)
+    g.thread.sectionId = 'elsewhere'
+    g.active()
+    await settle()
+    if (back) g.thread.sectionId = 's'
+    g.active()
+    await settle()
+    g.complete()
+    await g.idle()
+    assert.deepEqual(g.sent, [])
+    assert.deepEqual(await reasons(g), ['thread-changed'])
+  }
+  // Nobody misses what no person wrote.
+  const other = fixture()
+  await begin(other, automatic.agent)
+  other.complete()
+  other.thread.sectionId = 'elsewhere'
+  await other.idle()
+  assert.deepEqual(await reasons(other), [])
+})
+
+test('a thread that was moved out tells for 14 days what stayed here, and one inside longer', async () => {
+  const f = fixture()
+  await begin(f)
+  f.complete()
+  f.thread.sectionId = 'elsewhere'
+  await f.idle()
+  const day = 24 * 60 * 60000
+  const [row] = f.rows()
+  for (const [days, section, count] of [
+    [13, 'elsewhere', 1],
+    [15, 'elsewhere', 0],
+    [15, 's', 1],
+  ]) {
+    row.updatedAt = Date.now() - days * day
+    f.thread.sectionId = section
+    assert.equal((await f.sharing.unshared('t')).rows.length, count, days + section)
+  }
+})
+
+test('what was stopped is known for 14 days after its section is off, and no longer', async () => {
+  const f = fixture()
+  await begin(f)
+  await f.stop()
+  f.complete()
+  await f.idle()
+  assert.deepEqual(
+    (await f.sharing.unshared('t')).rows.map(({ reason, count }) => [reason, count]),
+    [['sharing-stopped', 1]],
+  )
+  // Only this names the section, because nobody recorded when it was turned on.
+  const [key] = [...f.data.keys()].filter((id) => !id.startsWith('publication:'))
+  assert.deepEqual(Object.keys(f.data.get(key)).sort(), [
+    ...['at', 'did', 'projectId', 'sectionId', 'space'],
+  ])
+  // That is no notice that sharing has ended.
+  assert.deepEqual(await f.sharing.ended(), [])
+  f.data.get(key).at -= 15 * 24 * 60 * 60000
+  assert.deepEqual((await f.sharing.unshared('t')).rows, [])
+  assert.equal(f.data.has(key), false)
+})
+
+test('what stayed here is still told after its section is off, but only if there is something', async () => {
+  for (const end of ['stop', 'reset'])
+    for (const [message, count] of [
+      [{ mentions: [{}] }, 1],
+      [undefined, 0],
+      [automatic.agent, 0],
+    ]) {
+      const f = fixture()
+      await again(f, message)
+      await (end === 'stop' ? f.stop() : f.sharing.reset(() => false))
+      assert.equal((await f.sharing.unshared('t')).rows.length, count, end)
+      const kept = [...f.data.keys()].filter((id) => /^(stopped|ended):/.test(id))
+      assert.equal(kept.length, count, end)
+      if (!count) continue
+      f.rows()[0].updatedAt -= 15 * 24 * 60 * 60000
+      assert.equal((await f.sharing.unshared('t')).rows.length, 0)
+      f.data.get(kept[0]).at -= 15 * 24 * 60 * 60000
+      await f.sharing.unshared('t')
+      assert.equal(f.data.has(kept[0]), false)
+    }
+})
+
+test('sharing that can’t be turned off in the store shares nothing, and the thread says why', async () => {
+  const f = fixture()
+  const { delete: remove } = f.data
+  f.data.delete = () => {
+    throw Error('The disk is full')
+  }
+  await assert.rejects(f.stop())
+  f.data.delete = remove
+  await again(f)
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.recent(), [['skipped', 'sharing-stopped']])
+})
+
+test('a stop that names another section says no more than it knows', async () => {
+  const f = fixture()
+  await begin(f)
+  await assert.rejects(f.sharing.stop('p', 'old'))
+  f.complete()
+  await f.idle()
+  assert.deepEqual(f.recent(), [['skipped', 'access']])
+  await again(f)
+  assert.equal(f.sent.length, 1)
+})
+
+test('while a Space is being disconnected, nothing about sharing there changes or counts', async () => {
+  const f = fixture()
+  f.hooks.returning = { state: 'hidden', id: 'first' }
+  const change = () => f.sharing.filter('p', 's', f.account, { secret: 'skip' })
+  const confirm = () => f.sharing.confirm(f.account, 'first')
+  const release = f.ends.end([accountId(f.account)])
+  await assert.rejects(change())
+  await assert.rejects(confirm())
+  assert.equal(f.data.get('share:p').policy, undefined)
+  assert.equal(
+    [...f.data.keys()].some((key) => key.startsWith('returns:')),
+    false,
+  )
+  release()
+  assert.ok(await change())
+  await confirm()
+})
+
+test('what ended a message counts more than what happened to it afterwards', async () => {
+  const f = fixture()
+  await begin(f)
+  f.ends.end([accountId(f.account)])()
+  f.thread.sectionId = 'elsewhere'
+  f.complete('')
+  await f.idle()
+  assert.deepEqual(f.recent(), [['skipped', 'disconnected']])
+})
+
+test('a message that ends at the first question to bb opens no connection', async () => {
+  const f = fixture()
+  let opened = 0
+  f.hooks.connect = () => opened++
+  f.hooks.events = () => f.ends.end([accountId(f.account)])()
+  f.request()
+  f.active()
+  await settle()
+  delete f.hooks.events
+  f.complete()
+  await f.idle()
+  assert.equal(opened, 0)
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.recent(), [['skipped', 'disconnected']])
+})
+test('a message that ends right after it began asks no server, also if bb reports it twice', async () => {
+  const f = fixture()
+  let asked = 0
+  f.hooks.standing = () => asked++
+  f.hooks.connect = () => f.ends.end([accountId(f.account)])()
+  f.request()
+  f.active()
+  await settle()
+  assert.equal(asked, 0)
+  delete f.hooks.connect
+  f.active()
+  await settle()
+  f.complete()
+  await f.idle()
+  assert.equal(asked, 0)
+  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.recent(), [['skipped', 'disconnected']])
 })

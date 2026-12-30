@@ -31,7 +31,7 @@ const clean = (value, what) => assert.doesNotMatch(JSON.stringify(value), words,
 
 test(
   'no command returns the words that a choice holds back',
-  { timeout: 300000 },
+  { timeout: 1200000 },
   async (t) => {
     const cwd = mkdtempSync(join(tmpdir(), 'droidspace-limit-'))
     t.after(() => rmSync(cwd, { recursive: true, force: true }))

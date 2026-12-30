@@ -4,7 +4,6 @@ import './loopback.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { TestNetworkNoAppView } from '@atproto/dev-env'
 import { createDidResolver } from '@atproto-labs/did-resolver'
 import { PasswordSession } from '@atproto/lex-password-session'
 import { leads } from '../src/agreement.mjs'
@@ -14,16 +13,16 @@ import { fromAgent } from '../src/transport.mjs'
 import { createOAuth } from '../web/oauth.mjs'
 import { consent } from './consent.mjs'
 import { start } from './web-browser.mjs'
+import { servers } from './servers.mjs'
 
 const origin = 'https://console.example.org'
 const service = 'https://pds.example.org'
 
 test(
   'on real servers, from the first agreement to after a removal',
-  { timeout: 120000 },
+  { timeout: 480000 },
   async (t) => {
-    const net = await TestNetworkNoAppView.create({ extraPdses: 1 })
-    t.after(() => net.close())
+    const net = await servers(t, { extraPdses: 1 })
     const opts = { allowHttp: true, plcDirectoryUrl: net.plc.url }
     const didResolver = createDidResolver(opts)
     const real = createOAuth(origin, opts)

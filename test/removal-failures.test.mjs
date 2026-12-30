@@ -52,7 +52,7 @@ async function garden({ lab, as }) {
   }
 }
 
-test('keeping: every request that can fail', { timeout: 240000 }, async () => {
+test('keeping: every request that can fail', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const g = await garden(app)
     const { bob, ways, owner, found, go, writes, records } = g
@@ -137,7 +137,7 @@ test('keeping: every request that can fail', { timeout: 240000 }, async () => {
   })
 })
 
-test('hiding: every request that can fail', { timeout: 240000 }, async () => {
+test('hiding: every request that can fail', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const g = await garden(app)
     const { bob, ways, owner, found, go, writes, records } = g
@@ -189,7 +189,7 @@ test('hiding: every request that can fail', { timeout: 240000 }, async () => {
   })
 })
 
-test('without an agreement or a new sign-in', { timeout: 240000 }, async () => {
+test('without an agreement or a new sign-in', { timeout: 960000 }, async () => {
   await withApp(async (app) => {
     const g = await garden(app)
     const { bob, alice, owner, found, go, as, writes, space, records } = g

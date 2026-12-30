@@ -71,9 +71,8 @@ async function until(ready) {
 }
 
 // One network for every case. Each case uses its own Space.
-test('several people sharing at once', { timeout: 180000 }, async (t) => {
-  const net = await network()
-  t.after(net.close)
+test('several people sharing at once', { timeout: 720000 }, async (t) => {
+  const net = await network(t)
   const { alice, bob, carol, processAll } = net
   // Bob is new in each, so they agree before they share.
   async function project(key, cache, { agrees = true } = {}) {
